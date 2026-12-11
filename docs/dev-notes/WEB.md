@@ -23,7 +23,8 @@ The UI uses only this interface.
 ```js
 /** @typedef {{ gate: string, targets: number[], controls: number[], params: number[] }} Op
  *  gate uses the names of the C++ parser (h, cx, rz, u3, mat, ...). targets[0] is the least
- *  significant bit of the gate's matrix index, as in include/qsim/circuit.hpp. */
+ *  significant bit of the gate's matrix index, as in include/qsim/circuit.hpp. For gate 'mat',
+ *  params holds the 2^k x 2^k matrix itself, row-major, as interleaved re,im pairs. */
 /** @typedef {{ numQubits: number, ops: Op[] }} Circuit */
 /** @typedef {{ line: number, col: number, message: string }} ParseError */
 /** @typedef {{ circuit: Circuit | null, errors: ParseError[] }} ParseResult */

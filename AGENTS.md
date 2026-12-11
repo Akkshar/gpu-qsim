@@ -63,7 +63,7 @@ gh issue create --title "..." --body "..." --label agent:antigravity --label sta
 
 ## Checks before opening a PR
 
-- Web: `node --test web/test/`. Tests that need WebGPU are explained in `web/README.md` once they exist.
+- Web: `node --test web/test/*.test.js` (Node 24 doesn't accept a bare directory here). Tests that need WebGPU are explained in `web/README.md` once they exist.
 - C++ (Claude Code only): `build.ps1`, then `ctest` in the build directory. CI runs a CPU-only build on Linux.
 - Mention anything you couldn't run in the PR body.
 
