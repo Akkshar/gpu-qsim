@@ -1,0 +1,96 @@
+// @ts-check
+// Runs inside the browser page that webgpu.test.js opens: runs circuits on the WebGPU engine and
+// on the CPU reference, and returns the differences for the Node side to assert on.
+
+import { createWebGpuEngine } from '../../src/engine/webgpu.js';
+import { createEngine } from '../../src/engine/api.js';
+import { simulate } from '../../src/engine/cpu.js';
+import { cpuTestCircuits, randomCircuit } from '../circuits.js';
+
+/** @typedef {import('../../src/engine/api.js').Engine} Engine */
+/** @typedef {import('../../src/engine/api.js').Circuit} Circuit */
+
+/** @type {Map<string, Engine>} */
+const engines = new Map();
+
+/** @param {number | undefined} maxWorkgroupsPerDimension */
+async function engineFor(maxWorkgroupsPerDimension) {
+  const key = String(maxWorkgroupsPerDimension);
+  let e = engines.get(key);
+  if (!e) {
+    const created = await createWebGpuEngine({ maxWorkgroupsPerDimension });
+    if (!created) throw new Error('no WebGPU adapter in this browser');
+    engines.set(key, (e = created));
+  }
+  return e;
+}
+
+/** @returns {Promise<{ info: Engine['info'], viaCreateEngine: string, viaPreferCpu: string }>} */
+export async function info() {
+  const e = await engineFor(undefined);
+  const a = await createEngine();
+  const b = await createEngine({ prefer: 'cpu' });
+  const result = { info: e.info, viaCreateEngine: a.info.backend, viaPreferCpu: b.info.backend };
+  a.dispose();
+  b.dispose();
+  return result;
+}
+
+/** Compare one circuit with the CPU reference.
+ *  @param {Circuit} circuit @param {number} [maxWorkgroupsPerDimension] */
+export async function check(circuit, maxWorkgroupsPerDimension) {
+  const r = await (await engineFor(maxWorkgroupsPerDimension)).run(circuit);
+  const state = simulate(circuit);
+  const size = 2 ** circuit.numQubits;
+  const p = (/** @type {number} */ i) => state[2 * i] ** 2 + state[2 * i + 1] ** 2;
+  let maxProbErr = 0, maxAmpErr = 0, expectedTopLen = 0, sorted = true;
+  if (!r.probabilities || r.probabilities.length !== size) throw new Error('missing probabilities');
+  for (let i = 0; i < size; i++) {
+    maxProbErr = Math.max(maxProbErr, Math.abs(r.probabilities[i] - p(i)));
+    if (p(i) >= 1e-12) expectedTopLen++;
+  }
+  r.top.forEach((s, j) => {
+    maxAmpErr = Math.max(maxAmpErr, Math.abs(s.re - state[2 * s.index]),
+      Math.abs(s.im - state[2 * s.index + 1]), Math.abs(s.probability - p(s.index)));
+    if (s.bitstring !== s.index.toString(2).padStart(circuit.numQubits, '0')) sorted = false;
+    const prev = r.top[j - 1];
+    if (prev && (prev.probability < s.probability ||
+                 (prev.probability === s.probability && prev.index > s.index))) sorted = false;
+  });
+  return {
+    maxProbErr, maxAmpErr, sorted,
+    topLen: r.top.length, expectedTopLen: Math.min(32, expectedTopLen),
+    topIndices: r.top.map((s) => s.index), timings: r.timings, counts: r.counts,
+  };
+}
+
+/** @param {string} name */
+export async function checkNamed(name) {
+  const entry = cpuTestCircuits().find((c) => c.name === name);
+  if (!entry) throw new Error(`no circuit named ${name}`);
+  return check(entry.circuit);
+}
+
+/** @param {number} n @param {number} numOps @param {number} seed @param {number} maxMat
+ *  @param {number} [maxWorkgroupsPerDimension] */
+export async function checkRandom(n, numOps, seed, maxMat, maxWorkgroupsPerDimension) {
+  return check(randomCircuit(n, numOps, seed, maxMat), maxWorkgroupsPerDimension);
+}
+
+/** Run without comparing; returns the result minus the big arrays.
+ *  @param {Circuit} circuit @param {{ readback?: boolean }} [opts] */
+export async function runPlain(circuit, opts) {
+  const r = await (await engineFor(undefined)).run(circuit, opts);
+  return { probabilities: r.probabilities === null ? null : r.probabilities.length, top: r.top.length,
+           timings: r.timings, numQubits: r.numQubits };
+}
+
+/** The error message of a failing run, or null if it succeeds. @param {Circuit} circuit */
+export async function runError(circuit) {
+  try {
+    await (await engineFor(undefined)).run(circuit);
+    return null;
+  } catch (err) {
+    return String(/** @type {Error} */ (err).message);
+  }
+}

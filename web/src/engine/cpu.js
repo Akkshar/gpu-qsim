@@ -49,6 +49,15 @@ function applyOp(state, m, op) {
   }
 }
 
+/** The final state, interleaved re,im (length 2^(n+1)). Also the GPU tests' oracle.
+ *  @param {Circuit} circuit @returns {Float64Array} */
+export function simulate(circuit) {
+  const state = new Float64Array(2 * 2 ** circuit.numQubits);
+  state[0] = 1;
+  for (const op of circuit.ops) applyOp(state, gateMatrix(op.gate, op.params), op);
+  return state;
+}
+
 /** @returns {Engine} */
 export function createCpuEngine() {
   return {
@@ -66,9 +75,7 @@ export function createCpuEngine() {
       if (n > MAX_QUBITS)
         throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
       const size = 1 << n;
-      const state = new Float64Array(2 * size);
-      state[0] = 1;
-      for (const op of circuit.ops) applyOp(state, gateMatrix(op.gate, op.params), op);
+      const state = simulate(circuit);
 
       if (opts.readback === false)
         return {

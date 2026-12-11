@@ -59,3 +59,24 @@ jobs:
 
       - name: Web tests (node:test)
         run: node --test web/test/*.test.js
+
+  # The WebGPU engine against the CPU reference, in headless Chromium on SwiftShader (no GPU here).
+  web-gpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Playwright and Chromium
+        run: |
+          npm ci --prefix web
+          npx --prefix web playwright install --with-deps chromium
+
+      - name: WebGPU tests (SwiftShader)
+        env:
+          QSIM_SWIFTSHADER: "1"
+          QSIM_BROWSER_CHANNEL: chromium
+        run: node --test web/test/gpu/*.test.js
