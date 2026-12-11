@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpu-qsim</title>
+</head>
+<body>
+  <h1>gpu-qsim</h1>
+  <p>Placeholder page. The UI ticket replaces it.</p>
+  <pre id="out">Running...</pre>
+  <script type="module">
+    import { createEngine } from './src/engine/api.js';
+
+    const engine = await createEngine();
+    /** @type {import('./src/engine/api.js').Circuit} */
+    const bell = {
+      numQubits: 2,
+      ops: [
+        { gate: 'h', targets: [0], controls: [], params: [] },
+        { gate: 'cx', targets: [1], controls: [0], params: [] },
+      ],
+    };
+    const result = await engine.run(bell);
+    const lines = [`Backend: ${engine.info.backend} (${engine.info.adapter})`, 'Bell circuit:'];
+    for (const s of result.top) lines.push(`  |${s.bitstring}>  ${s.probability.toFixed(4)}`);
+    lines.push(`Total: ${result.timings.totalMs.toFixed(2)} ms`);
+    document.getElementById('out').textContent = lines.join('\n');
+  </script>
+</body>
+</html>
