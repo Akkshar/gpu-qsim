@@ -145,6 +145,21 @@ test('no readback above 20 qubits', async () => {
   assert.equal(r.top, 0);
 });
 
+test('seeded shot counts are identical on the WebGPU and CPU engines', async () => {
+  const h = (/** @type {number} */ q) => ({ gate: 'h', targets: [q], controls: [], params: [] });
+  const cx = (/** @type {number} */ t, /** @type {number} */ c) => ({ gate: 'cx', targets: [t], controls: [c], params: [] });
+  const circuits = [
+    { numQubits: 2, ops: [h(0), cx(1, 0)] },
+    { numQubits: 4, ops: [h(0), cx(1, 0), cx(2, 1), cx(3, 2)] },
+  ];
+  for (const circuit of circuits)
+    for (const seed of [1, 42]) {
+      const r = await call('sampleBoth', circuit, 10000, seed);
+      assert.ok(r.gpu && r.cpu);
+      assert.deepEqual(r.gpu, r.cpu, `${circuit.numQubits} qubits, seed ${seed}`);
+    }
+});
+
 test('bad circuits throw clear errors', async () => {
   const { info } = await call('info');
   assert.match(await call('runError', { numQubits: info.maxQubits + 1, ops: [] }),
