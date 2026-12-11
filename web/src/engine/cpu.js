@@ -3,6 +3,7 @@
 // Fallback when WebGPU is missing, stand-in for the UI, and the test oracle for the GPU engine.
 
 import { gateMatrix } from './gates.js';
+import { parse as parseQasm } from './qasm.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -54,9 +55,7 @@ export function createCpuEngine() {
   return {
     info: { backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: MAX_QUBITS },
 
-    parse() {
-      throw new Error('parse() not implemented yet (ticket #3)');
-    },
+    parse: parseQasm,
 
     /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
      *  @returns {Promise<RunResult>} */
