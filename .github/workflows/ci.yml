@@ -47,3 +47,15 @@ jobs:
           name: failing-circuits
           path: tests/failures/
           if-no-files-found: ignore
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Web tests (node:test)
+        run: node --test web/test/*.test.js
