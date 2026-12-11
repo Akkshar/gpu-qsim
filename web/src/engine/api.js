@@ -26,12 +26,18 @@
  *  }} Engine */
 
 import { createCpuEngine } from './cpu.js';
+import { createWebGpuEngine } from './webgpu.js';
 
 /** Returns the WebGPU engine if available, otherwise the CPU reference engine.
  *  @param {{ prefer?: 'webgpu' | 'cpu' }} [opts] @returns {Promise<Engine>} */
 export async function createEngine(opts) {
-  // TODO(ticket #4): when opts?.prefer !== 'cpu' and WebGPU is available, create and return the
-  // WebGPU engine here, falling back to the CPU engine if the adapter or device request fails.
-  void opts;
+  if (opts?.prefer !== 'cpu') {
+    try {
+      const engine = await createWebGpuEngine();
+      if (engine) return engine;
+    } catch (err) {
+      console.warn('WebGPU engine unavailable, using the CPU engine:', err);
+    }
+  }
   return createCpuEngine();
 }

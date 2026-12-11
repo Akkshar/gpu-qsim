@@ -1,15 +1,14 @@
 // @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCpuEngine } from '../src/engine/cpu.js';
+import { createCpuEngine, simulate } from '../src/engine/cpu.js';
 import { createEngine } from '../src/engine/api.js';
+import { createWebGpuEngine } from '../src/engine/webgpu.js';
 import { gateMatrix } from '../src/engine/gates.js';
+import { op, qftOps, randomCircuit } from './circuits.js';
 
 const engine = createCpuEngine();
 const EPS = 1e-9;
-
-/** @param {string} gate @param {number[]} targets @param {number[]} [controls] @param {number[]} [params] */
-const op = (gate, targets, controls = [], params = []) => ({ gate, targets, controls, params });
 
 /** Run and return complex amplitudes (zero for states not in `top`), length 2^n. */
 async function amplitudes(/** @type {number} */ n, /** @type {any[]} */ ops) {
@@ -43,9 +42,20 @@ test('engine info', () => {
   assert.deepEqual(engine.info, { backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: 16 });
 });
 
-test('createEngine returns the CPU engine', async () => {
+test('without WebGPU (Node), createEngine falls back to the CPU engine', async () => {
+  assert.equal(await createWebGpuEngine(), null);
   const e = await createEngine();
   assert.equal(e.info.backend, 'cpu');
+  assert.equal((await createEngine({ prefer: 'cpu' })).info.backend, 'cpu');
+});
+
+test('random circuits (the GPU tests use them) keep the state normalised', () => {
+  for (let seed = 1; seed <= 5; seed++) {
+    const state = simulate(randomCircuit(8, 60, seed, 6));
+    let norm = 0;
+    for (const x of state) norm += x * x;
+    near(norm, 1, `seed ${seed}`, 1e-9);
+  }
 });
 
 test('GHZ-3', async () => {
@@ -53,17 +63,6 @@ test('GHZ-3', async () => {
   assert.deepEqual(r.top.map((s) => s.bitstring), ['000', '111']);
   for (const s of r.top) near(s.probability, 0.5);
 });
-
-/** Textbook QFT (Qiskit little-endian, with the final swaps). */
-function qftOps(/** @type {number} */ n) {
-  const ops = [];
-  for (let j = n - 1; j >= 0; j--) {
-    ops.push(op('h', [j]));
-    for (let k = j - 1; k >= 0; k--) ops.push(op('cp', [j], [k], [Math.PI / 2 ** (j - k)]));
-  }
-  for (let i = 0; i < Math.floor(n / 2); i++) ops.push(op('swap', [i, n - 1 - i]));
-  return ops;
-}
 
 test('QFT-4 on |0000> is uniform', async () => {
   const { r } = await amplitudes(4, qftOps(4));

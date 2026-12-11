@@ -11,3 +11,4 @@ python/qsim/_qsim*.so
 bench/results/
 bench/circuits/
 tests/failures/
+node_modules/
