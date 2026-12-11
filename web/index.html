@@ -3,29 +3,134 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>gpu-qsim</title>
+  <title>gpu-qsim — Quantum Circuit Simulator</title>
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <h1>gpu-qsim</h1>
-  <p>Placeholder page. The UI ticket replaces it.</p>
-  <pre id="out">Running...</pre>
-  <script type="module">
-    import { createEngine } from './src/engine/api.js';
+  <a class="skip-link" href="#main-content">Skip to simulator</a>
 
-    const engine = await createEngine();
-    /** @type {import('./src/engine/api.js').Circuit} */
-    const bell = {
-      numQubits: 2,
-      ops: [
-        { gate: 'h', targets: [0], controls: [], params: [] },
-        { gate: 'cx', targets: [1], controls: [0], params: [] },
-      ],
-    };
-    const result = await engine.run(bell);
-    const lines = [`Backend: ${engine.info.backend} (${engine.info.adapter})`, 'Bell circuit:'];
-    for (const s of result.top) lines.push(`  |${s.bitstring}>  ${s.probability.toFixed(4)}`);
-    lines.push(`Total: ${result.timings.totalMs.toFixed(2)} ms`);
-    document.getElementById('out').textContent = lines.join('\n');
-  </script>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1>gpu-qsim</h1>
+        <p class="subtitle">State-vector quantum circuit simulator (OpenQASM 2.0)</p>
+      </div>
+      <div class="header-meta">
+        <span id="backend-badge" class="badge" aria-live="polite">Initializing…</span>
+        <a class="header-link" href="https://github.com/Akkshar/gpu-qsim" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container">
+    <div id="cpu-notice" class="notice" role="status" hidden>
+      <p>
+        <strong>CPU reference mode:</strong> This page is running on the JavaScript CPU engine
+        (up to <span id="cpu-max-qubits">16</span> qubits). WebGPU is not active in this build or browser.
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
+           target="_blank" rel="noopener noreferrer">Learn about WebGPU browser support</a>.
+      </p>
+    </div>
+
+    <div class="workspace">
+      <section class="panel editor-panel" aria-labelledby="editor-heading">
+        <div class="panel-head">
+          <h2 id="editor-heading">QASM Editor</h2>
+          <span class="hint">Qubit order: q(n−1)…q0 (Qiskit)</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="field field-example">
+            <label for="example-select">Example circuit</label>
+            <select id="example-select"></select>
+          </div>
+
+          <div class="run-controls">
+            <div class="field field-num">
+              <label for="shots-input">Shots <span class="label-sub">(0 = none)</span></label>
+              <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric">
+            </div>
+
+            <div class="field field-num">
+              <label for="seed-input">Seed</label>
+              <input id="seed-input" type="number" step="1" value="7" inputmode="numeric">
+            </div>
+
+            <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+          </div>
+        </div>
+
+        <p id="example-description" class="example-desc"></p>
+
+        <div class="editor-label-row">
+          <label for="qasm-editor">OpenQASM 2.0 source</label>
+          <span class="shortcut-hint">Ctrl/⌘ + Enter to run</span>
+        </div>
+
+        <div class="editor-shell">
+          <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
+          <textarea
+            id="qasm-editor"
+            class="qasm-editor"
+            rows="18"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            wrap="off"
+          ></textarea>
+        </div>
+
+        <div id="error-panel" class="error-panel" role="alert" hidden></div>
+      </section>
+
+      <div class="results-col">
+        <section class="panel" aria-labelledby="telemetry-heading">
+          <div class="panel-head">
+            <h2 id="telemetry-heading">Engine &amp; Run Info</h2>
+          </div>
+          <div id="telemetry" class="telemetry-grid"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="histogram-heading">
+          <div class="panel-head">
+            <h2 id="histogram-heading">State Probabilities</h2>
+            <span id="histogram-meta" class="hint"></span>
+          </div>
+          <div id="histogram" class="histogram"></div>
+        </section>
+
+        <section id="counts-section" class="panel" aria-labelledby="counts-heading" hidden>
+          <div class="panel-head">
+            <h2 id="counts-heading">Sampled Counts</h2>
+            <span id="counts-meta" class="hint"></span>
+          </div>
+          <div id="counts-body" class="histogram"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="amplitudes-heading">
+          <div class="panel-head">
+            <h2 id="amplitudes-heading">Top Amplitudes</h2>
+            <span class="hint">Sorted by probability</span>
+          </div>
+          <div class="table-wrap">
+            <table class="amp-table">
+              <thead>
+                <tr>
+                  <th scope="col">State</th>
+                  <th scope="col" class="num">Probability</th>
+                  <th scope="col" class="num">Re</th>
+                  <th scope="col" class="num">Im</th>
+                </tr>
+              </thead>
+              <tbody id="amplitudes-tbody"></tbody>
+            </table>
+          </div>
+          <p id="amplitudes-empty" class="empty-note" hidden>No amplitudes to display.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="./src/ui/app.js"></script>
 </body>
 </html>
