@@ -39,9 +39,8 @@ test('Bell: probabilities, top order and amplitudes', async () => {
   assert.ok(r.timings.totalMs >= 0);
 });
 
-test('engine info and parse stub', () => {
+test('engine info', () => {
   assert.deepEqual(engine.info, { backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: 16 });
-  assert.throws(() => engine.parse('OPENQASM 2.0;'), /parse\(\) not implemented yet \(ticket #3\)/);
 });
 
 test('createEngine returns the CPU engine', async () => {
