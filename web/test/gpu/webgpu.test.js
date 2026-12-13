@@ -103,6 +103,24 @@ test('mat with 6 targets', async () => {
     assertMatches(await call('checkRandom', 8, 30, seed, 6), `seed ${seed}`);
 });
 
+test('WebGPU fused (K = 2..6) matches the unfused CPU reference', async () => {
+  for (let k = 2; k <= 6; k++)
+    for (let seed = 301; seed <= 303; seed++) {
+      const r = await call('checkRandom', 10, 80, seed, 3, undefined, k);
+      assertMatches(r, `fuse ${k}, seed ${seed}`);
+      assert.equal(r.fusion.maxQubits, k);
+      assert.equal(r.fusion.opsIn, 80);
+      assert.ok(r.fusion.opsOut <= 80);
+    }
+});
+
+test('benchmark() with fuse reports fusion and runs the fused op count', async () => {
+  const circuit = randomCircuit(10, 60, 5, 3);
+  const r = await call('benchmarkFused', circuit, 5);
+  assert.equal(r.opsRun, r.fusion.opsOut);
+  assert.equal(r.fusion.opsIn, 60);
+});
+
 test('2D dispatch (workgroup limit lowered to 3 per dimension) matches the CPU reference', async () => {
   for (let seed = 201; seed <= 205; seed++)
     assertMatches(await call('checkRandom', 10, 60, seed, 5, 3), `seed ${seed}`);

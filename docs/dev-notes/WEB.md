@@ -61,11 +61,12 @@ The UI uses only this interface.
  *    gpuMs: number[] | null,  // per repetition, from timestamp queries (NaN where one is unusable); null when info.gpuTimestamps is false
  *    medianMs: number,        // median of wallMs (the number to compare with CUDA)
  *    minMs: number,           // min of wallMs
+ *    fusion: FusionInfo | null,  // null when fuse is 0; opsRun equals fusion.opsOut otherwise
  *  }} BenchmarkResult */
 /** @typedef {{
  *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
- *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
+ *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean, fuse?: number }): Promise<RunResult>,
  *    benchmark(circuit: Circuit, opts?: BenchmarkOptions): Promise<BenchmarkResult>,
  *    dispose(): void,
  *  }} Engine */
@@ -83,6 +84,10 @@ export async function createEngine(opts) {}
 - `CUDA_REFERENCE`: `{ meta: { gpu, date, precision, fuse, fuseMode, rounds, method }, backends }`, where `backends` maps each id to its label.
 
 `engine/m4-reference.js` and `test/fixtures/bench-circuits.json` are generated: run `python bench/export_web.py` from the repository root after `docs/m4_results.json` or `bench/circuits.py` changes. `test/bench.test.js` checks the JS generators against the fixture and the reference numbers against `docs/m4_results.json`.
+### Fusion
+
+`run(circuit, { fuse })` and `benchmark(circuit, { fuse })` take `fuse`: 0 = off (the default), 1 to 6 = the most qubits per fused block, strategy `best` (as `qsim_cli --fuse K`). Other values throw. The result's `fusion` is `{ maxQubits, opsIn, opsOut, ms }`, or `null` when `fuse` is 0. `ms` is the host time spent fusing and is included in `run()`'s `timings.totalMs`. `benchmark()` fuses once per call, outside the timed repetitions, and `opsRun` equals `opsOut`. Fused ops are `mat` ops with ascending targets and no controls; a block of one op is left unchanged. The pass is in `engine/fusion.js` (`fuseCircuit`, `passCost`), a port of `src/fusion/fuse.cpp`.
+
 ### Timing method
 
 `run()`'s `timings.totalMs` comes from one cold run. It includes buffer allocation, the matrix upload, the dispatch, the readback and building the top states, so it should not be compared with the CUDA numbers. Use `benchmark()` for that comparison.
@@ -114,6 +119,6 @@ export async function createEngine(opts) {}
 
 ### W2: speed and comparison (ticketed later)
 
-- Port the fusion pass (`src/fusion/fuse.cpp`).
+- Port the fusion pass (`src/fusion/fuse.cpp`) (done, see Fusion).
 - Reductions on the GPU (top-k and sampling) for n > 20.
 - An in-browser benchmark against the CUDA numbers in `docs/m4_results.json`, plus a comparison page.
