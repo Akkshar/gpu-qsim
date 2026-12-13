@@ -245,3 +245,4 @@ These are asked on the PR; the plan doesn't guess them.
 3. **#43 order.** #43 isn't blocked by this plan, so it may land on the old layout before #55. Should it wait for #56 instead (add `blocked-by` on #43)?
 4. **#31 and #30.** The brief puts #31 in Phase 3 and #30 in Phase 4, but #31 is blocked by #30. Keep that order (fusion first), or drop the blocker?
 5. **Phase 5.** File the optional items now, or wait?
+6. **#53.** It is a CI ticket rather than an engine hook, but the story page can't be published or checked without it. Keep it, or fold it into #42?
