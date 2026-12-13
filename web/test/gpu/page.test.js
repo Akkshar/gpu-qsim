@@ -1,0 +1,79 @@
+// @ts-check
+// Page smoke test: load the real page, /index.html (WebGPU) and /index.html?cpu, in headless Chromium
+// and check that it starts, runs its first circuit and reports a bad statement. See web/README.md.
+// Server and browser launch, and the environment variables, are in harness.js.
+//
+// Element ids this test relies on (UI changes that rename them need a test update from the test owner):
+//   backend-badge  names the backend: "WebGPU", or "CPU (?cpu)" / "CPU fallback"
+//   run-btn        disabled while a run is in progress
+//   qasm-editor    the OpenQASM source textarea
+//   error-panel    hidden unless there is an error; shows "Line <n>, Col <m>: ..." for a parse error
+//   telemetry      the engine and run info; not empty once the page has started
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, launchBrowser } from './harness.js';
+
+const FIRST_RUN_MS = 30_000;
+
+const { server, origin } = await startServer();
+
+/** @type {import('playwright').Browser} */
+let browser;
+
+before(async () => {
+  browser = await launchBrowser();
+});
+
+after(async () => {
+  await browser?.close();
+  server.close();
+});
+
+/** @param {string} path @param {RegExp} badge */
+async function smoke(path, badge) {
+  const page = await browser.newPage();
+  try {
+    /** @type {string[]} */
+    const problems = [];
+    page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
+
+    await page.goto(`${origin}${path}`);
+
+    // The first run starts right after the badge is set, with no await in between, so once the badge
+    // has changed an enabled run button means that run has finished.
+    try {
+      await page.waitForFunction(() => {
+        const el = document.getElementById('backend-badge');
+        const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('run-btn'));
+        return el && el.textContent !== 'Initializing…' && btn && !btn.disabled;
+      }, null, { timeout: FIRST_RUN_MS });
+    } catch (err) {
+      const panel = await page.textContent('#error-panel');
+      assert.fail(`the first run did not finish in ${FIRST_RUN_MS} ms; error panel: ${JSON.stringify(panel)}; `
+        + `page problems: ${JSON.stringify(problems)}`);
+    }
+    assert.deepEqual(problems, []);
+
+    assert.match((await page.textContent('#backend-badge')) ?? '', badge);
+    assert.ok(((await page.textContent('#telemetry')) ?? '').trim().length > 0, 'telemetry is empty');
+    assert.equal(await page.isHidden('#error-panel'), true, 'error panel is visible after the first run');
+
+    await page.fill('#qasm-editor', 'OPENQASM 2.0;\nqreg q[2];\nfoo q[0];\n');
+    await page.click('#run-btn');
+    await page.waitForSelector('#error-panel:not([hidden])', { timeout: 5000 });
+    assert.match((await page.textContent('#error-panel')) ?? '', /Line 3\b/);
+    assert.deepEqual(problems, []);
+  } finally {
+    await page.close();
+  }
+}
+
+test('/index.html starts on WebGPU, runs, and reports a bad statement', async () => {
+  await smoke('/index.html', /^WebGPU$/);
+});
+
+test('/index.html?cpu starts on the CPU engine, runs, and reports a bad statement', async () => {
+  await smoke('/index.html?cpu', /^CPU \(\?cpu\)$/);
+});

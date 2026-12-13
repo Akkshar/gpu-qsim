@@ -46,3 +46,14 @@ or `npm run test:gpu` inside `web/`.
   `QSIM_SWIFTSHADER=1` forces Chrome's SwiftShader software adapter, which is what CI uses
   (the `web-gpu` job in `.github/workflows/ci.yml`).
 - The run fails, rather than skips, when the browser has no WebGPU adapter.
+
+### Page smoke test
+
+`web/test/gpu/page.test.js` opens the real page, `/index.html` and `/index.html?cpu`, and checks
+that it loads without a page error or console error, that the backend badge names the expected
+backend, that the first automatic run finishes within 30 s, and that a broken statement typed into
+the editor shows an error with a line number. Server and browser launch code is shared with the
+engine tests in `web/test/gpu/harness.js`.
+
+The test relies on these element ids: `backend-badge`, `run-btn`, `qasm-editor`, `error-panel` and
+`telemetry`. UI changes that rename these ids need a test update from the test owner.

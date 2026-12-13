@@ -2,38 +2,16 @@
 // WebGPU engine tests: serve web/, open it in headless Chromium through Playwright, and compare the
 // GPU engine with the CPU reference to 1e-5. See web/README.md for how to run them.
 //
-// Environment:
-//   QSIM_BROWSER_CHANNEL  Playwright channel: 'chromium' (Playwright's own build), 'chrome' or 'msedge';
-//                         unset, the first of these that launches
-//   QSIM_SWIFTSHADER=1    force Chrome's SwiftShader software adapter (what CI uses)
+// Server and browser launch, and the environment variables, are in harness.js.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, join, normalize, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { startServer, launchBrowser } from './harness.js';
 import { cpuTestCircuits } from '../circuits.js';
 
 const TOL = 1e-5;
-const WEB_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.json': 'application/json' };
 
-const server = createServer(async (req, res) => {
-  const path = normalize(join(WEB_ROOT, decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)));
-  if (!path.startsWith(WEB_ROOT) || path.includes(`${sep}node_modules${sep}`)) {
-    res.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(path);
-    res.writeHead(200, { 'content-type': TYPES[/** @type {keyof TYPES} */ (extname(path))] ?? 'application/octet-stream' });
-    res.end(body);
-  } catch {
-    res.writeHead(404).end();
-  }
-});
+const { server, origin } = await startServer();
 
 /** @type {import('playwright').Browser} */
 let browser;
@@ -49,28 +27,10 @@ function call(fn, ...args) {
 }
 
 before(async () => {
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  const args = ['--enable-unsafe-webgpu'];
-  if (process.platform === 'linux') args.push('--enable-features=Vulkan');
-  if (process.env.QSIM_SWIFTSHADER === '1')
-    args.push('--use-webgpu-adapter=swiftshader', '--use-vulkan=swiftshader', '--use-angle=swiftshader');
-  // Without a channel set, use Playwright's Chromium, else an installed Chrome or Edge.
-  const channels = process.env.QSIM_BROWSER_CHANNEL ? [process.env.QSIM_BROWSER_CHANNEL]
-    : ['chromium', 'chrome', 'msedge'];
-  for (const channel of channels) {
-    try {
-      browser = await chromium.launch({ channel, args });
-      console.log(`browser: ${channel} ${browser.version()}`);
-      break;
-    } catch (err) {
-      if (channel === channels[channels.length - 1]) throw err;
-    }
-  }
+  browser = await launchBrowser();
   page = await browser.newPage();
   page.on('console', (msg) => { if (msg.type() === 'error') console.error('[page]', msg.text()); });
-  await page.goto(`http://127.0.0.1:${port}/test/gpu/blank.html`);
+  await page.goto(`${origin}/test/gpu/blank.html`);
   const ok = await page.evaluate(async () => {
     const gpu = /** @type {any} */ (navigator).gpu;
     return Boolean(gpu && (await gpu.requestAdapter()));
