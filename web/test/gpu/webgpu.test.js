@@ -160,6 +160,18 @@ test('seeded shot counts are identical on the WebGPU and CPU engines', async () 
     }
 });
 
+test('parse() works on the WebGPU engine and matches the CPU engine', async () => {
+  const ok = await call('parseBoth', 'OPENQASM 2.0;\nqreg q[2];\nh q[0];\ncx q[0],q[1];\n');
+  assert.deepEqual(ok.gpu, ok.cpu);
+  assert.equal(ok.gpu.errors.length, 0);
+  assert.equal(ok.gpu.circuit?.numQubits, 2);
+  assert.equal(ok.gpu.circuit?.ops.length, 2);
+  const bad = await call('parseBoth', 'OPENQASM 2.0;\nqreg q[2];\nfoo q[0];\n');
+  assert.deepEqual(bad.gpu, bad.cpu);
+  assert.equal(bad.gpu.circuit, null);
+  assert.equal(bad.gpu.errors.length, 1);
+});
+
 test('bad circuits throw clear errors', async () => {
   const { info } = await call('info');
   assert.match(await call('runError', { numQubits: info.maxQubits + 1, ops: [] }),

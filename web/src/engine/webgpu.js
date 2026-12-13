@@ -6,6 +6,7 @@
 // module (through api.js) without a GPU.
 
 import { gateMatrix } from './gates.js';
+import { parse as parseQasm } from './qasm.js';
 import { checkShots, sampleCounts } from './random.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
@@ -211,9 +212,7 @@ export async function createWebGpuEngine(opts = {}) {
   return {
     info: { backend: 'webgpu', adapter: adapterName, maxQubits },
 
-    parse() {
-      throw new Error('parse() not implemented yet (ticket #3)');
-    },
+    parse: parseQasm,
 
     /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
      *  @returns {Promise<RunResult>} */
