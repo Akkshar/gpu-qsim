@@ -39,13 +39,25 @@ test('Bell: probabilities, top order and amplitudes', async () => {
 });
 
 test('engine info', () => {
-  assert.deepEqual(engine.info, {
+  const { stateBytes, ...rest } = engine.info;
+  assert.deepEqual(rest, {
     backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: 16, maxReadbackQubits: 16,
-    maxTopQubits: 16, maxSamplingQubits: 16, gpuTimestamps: false,
+    maxTopQubits: 16, maxSamplingQubits: 16, defaultMaxQubits: 16, optInMaxQubits: 16,
+    lost: false, gpuTimestamps: false,
   });
+  assert.equal(stateBytes(10), 8192);
+  assert.equal(stateBytes(28), 2 ** 31);
+  assert.throws(() => stateBytes(-1), /numQubits/);
   const { maxQubits, maxReadbackQubits, maxTopQubits, maxSamplingQubits } = engine.info;
   assert.ok(maxReadbackQubits <= maxTopQubits && maxTopQubits <= maxQubits);
   assert.ok(maxSamplingQubits <= maxQubits);
+});
+
+test('createEngine accepts the opt-in caps 24, 26 and 28 and rejects other values', async () => {
+  for (const maxQubits of [undefined, 24, 26, 28])
+    assert.equal((await createEngine({ prefer: 'cpu', maxQubits })).info.backend, 'cpu');
+  await assert.rejects(createEngine({ maxQubits: 25 }), /maxQubits must be 24, 26, 28/);
+  await assert.rejects(createEngine({ maxQubits: 30 }), /maxQubits must be/);
 });
 
 test('without WebGPU (Node), createEngine falls back to the CPU engine', async () => {

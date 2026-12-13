@@ -4,7 +4,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
-import { hostLimits } from './limits.js';
+import { hostLimits, sizeInfo } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 
@@ -66,7 +66,8 @@ export function simulate(circuit) {
 export function createCpuEngine() {
   /** @type {Engine['info']} */
   const info = {
-    backend: 'cpu', adapter: 'CPU reference (JS)', ...hostLimits(MAX_QUBITS), gpuTimestamps: false,
+    backend: 'cpu', adapter: 'CPU reference (JS)', ...hostLimits(MAX_QUBITS), ...sizeInfo(MAX_QUBITS),
+    lost: false, gpuTimestamps: false,
   };
   return {
     info,

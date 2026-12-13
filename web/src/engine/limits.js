@@ -25,3 +25,38 @@ export function hostLimits(maxQubits) {
   const n = Math.min(HOST_QUBITS, maxQubits);
   return { maxQubits, maxReadbackQubits: n, maxTopQubits: n, maxSamplingQubits: n };
 }
+
+/** `maxQubits` of a GPU engine unless the caller opts in to more: 2^24 amplitudes is 128 MiB.
+ *  @type {number} */
+export const DEFAULT_MAX_QUBITS = 24;
+
+/** The caps a caller may opt in to (`maxQubits` in createEngine): 26 qubits is 512 MiB, 28 is 2 GiB.
+ *  @type {readonly number[]} */
+export const OPT_IN_QUBITS = [26, 28];
+
+/** Bytes of an n-qubit f32 (complex64) state vector.
+ *  @param {number} n @returns {number} */
+export function stateBytes(n) {
+  if (!Number.isInteger(n) || n < 0) throw new RangeError(`numQubits must be >= 0, got ${n}`);
+  return 8 * 2 ** n;
+}
+
+/** Check the opt-in cap passed to createEngine(); undefined means the default.
+ *  @param {number | undefined} requested @returns {number} */
+export function checkedMaxQubits(requested) {
+  if (requested === undefined) return DEFAULT_MAX_QUBITS;
+  if (requested === DEFAULT_MAX_QUBITS || OPT_IN_QUBITS.includes(requested)) return requested;
+  throw new Error(
+    `maxQubits must be ${[DEFAULT_MAX_QUBITS, ...OPT_IN_QUBITS].join(', ')} (or omitted), got ${requested}`);
+}
+
+/** The size fields of `info` for an engine whose device can hold `deviceMaxQubits`.
+ *  @param {number} deviceMaxQubits
+ *  @returns {{ defaultMaxQubits: number, optInMaxQubits: number, stateBytes: (n: number) => number }} */
+export function sizeInfo(deviceMaxQubits) {
+  return {
+    defaultMaxQubits: Math.min(DEFAULT_MAX_QUBITS, deviceMaxQubits),
+    optInMaxQubits: Math.min(OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1], deviceMaxQubits),
+    stateBytes,
+  };
+}

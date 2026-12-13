@@ -7,7 +7,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
-import { hostLimits } from './limits.js';
+import { hostLimits, sizeInfo, checkedMaxQubits, stateBytes } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 
@@ -25,6 +25,22 @@ const TOP_K = 32;
 const MIN_PROBABILITY = 1e-12;
 const WORKGROUP_SIZE = 64;
 const PARAMS_BYTES = 80; // size of struct Params below
+// One command buffer gets at most this much work, in amplitudes touched (2^n per one-target op, 2^(k-1)
+// times that for a dense k-target op). 2^32 amplitudes of 8 B, read and written, is 64 GiB of memory
+// traffic: about 0.2 s to 0.7 s on a GPU with 100 to 400 GB/s, under a typical 2 s OS watchdog. That
+// is an estimate from bandwidth; it has not been timed on a 28-qubit QFT (see the QSIM_LARGE test).
+const SUBMIT_BUDGET = 2 ** 32;
+
+/** Thrown by engine calls when the GPU device is lost (driver reset, watchdog, dispose()).
+ *  Recognise it by `err.name === 'DeviceLostError'`. */
+export class DeviceLostError extends Error {
+  /** @param {string} [reason] @param {string} [detail] */
+  constructor(reason = 'unknown', detail = '') {
+    super(`${LOST_MESSAGE} (${reason}${detail ? `: ${detail}` : ''})`);
+    this.name = 'DeviceLostError';
+    this.reason = reason;
+  }
+}
 
 const SHADER = /* wgsl */ `
 struct Params {
@@ -159,8 +175,9 @@ function topStates(amps, prob, n) {
 /** Create the WebGPU engine, or return null when there is no WebGPU adapter.
  *  `maxWorkgroupsPerDimension` lowers the 2D-dispatch threshold; tests use it to reach the 2D path
  *  with small circuits. `testMaxQubits` raises `maxQubits` past the device limit so tests can force
- *  a real GPU error; createEngine() never sets it.
- *  @param {{ maxWorkgroupsPerDimension?: number, testMaxQubits?: number }} [opts] @returns {Promise<Engine | null>} */
+ *  a real GPU error; createEngine() never sets it. `maxQubits` is the opt-in cap (24, 26 or 28), within
+ *  the device limits. `submitBudget` lowers SUBMIT_BUDGET so tests can split small circuits.
+ *  @param {{ maxQubits?: number, maxWorkgroupsPerDimension?: number, testMaxQubits?: number, submitBudget?: number }} [opts] @returns {Promise<Engine | null>} */
 export async function createWebGpuEngine(opts = {}) {
   /** @type {any} */
   const gpu = /** @type {any} */ (globalThis.navigator)?.gpu;
@@ -177,11 +194,23 @@ export async function createWebGpuEngine(opts = {}) {
     },
   });
   let lost = false;
-  device.lost.then(() => { lost = true; });
+  /** @type {DeviceLostError | null} */
+  let lostError = null;
+  // Rejects with DeviceLostError when the device is lost, so calls in flight don't wait on a dead queue.
+  const lostRejection = device.lost.then((/** @type {any} */ l) => {
+    lost = true;
+    lostError = new DeviceLostError(l?.reason, l?.message);
+    throw lostError;
+  });
+  lostRejection.catch(() => {});
 
   const limits = device.limits;
-  const maxQubits = opts.testMaxQubits ?? Math.floor(
+  const deviceMaxQubits = Math.floor(
     Math.log2(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 8));
+  const sizes = sizeInfo(deviceMaxQubits);
+  const maxQubits = opts.testMaxQubits ??
+    Math.min(deviceMaxQubits, checkedMaxQubits(opts.maxQubits));
+  const submitBudget = opts.submitBudget ?? SUBMIT_BUDGET;
   const maxPerDim = Math.min(
     opts.maxWorkgroupsPerDimension ?? Infinity, limits.maxComputeWorkgroupsPerDimension);
   const align = limits.minUniformBufferOffsetAlignment;
@@ -222,8 +251,61 @@ export async function createWebGpuEngine(opts = {}) {
 
   /** @type {Engine['info']} */
   const info = {
-    backend: 'webgpu', adapter: adapterName, ...hostLimits(maxQubits), gpuTimestamps: timestamps,
+    backend: 'webgpu', adapter: adapterName, ...hostLimits(maxQubits), ...sizes,
+    get lost() { return lost; },
+    gpuTimestamps: timestamps,
   };
+
+  /** Split ops into runs that each stay within the submit budget; one run when they all fit.
+   *  @param {Op[]} ops @param {number} n @returns {[number, number][]} [start, end) per command buffer */
+  function splitOps(ops, n) {
+    /** @type {[number, number][]} */
+    const runs = [];
+    let start = 0, work = 0;
+    ops.forEach((op, i) => {
+      const cost = 2 ** n * 2 ** (op.targets.length - 1);
+      if (i > start && work + cost > submitBudget) {
+        runs.push([start, i]);
+        start = i;
+        work = 0;
+      }
+      work += cost;
+    });
+    runs.push([start, ops.length]);
+    return runs;
+  }
+
+  /** Encode and submit the ops, one compute pass per command buffer. The timestamps span the first
+   *  pass's start to the last pass's end. Between buffers it waits for the GPU, so a long circuit
+   *  never queues more than one buffer's work.
+   *  @param {Op[]} ops @param {number} n @param {any} bindGroup @param {any} querySet
+   *  @param {(encoder: any) => void} finish adds commands to the last buffer */
+  async function submitOps(ops, n, bindGroup, querySet, finish) {
+    const runs = splitOps(ops, n);
+    for (const [r, [start, end]] of runs.entries()) {
+      if (lost) throw lostError ?? new DeviceLostError();
+      const first = r === 0, last = r === runs.length - 1;
+      const encoder = device.createCommandEncoder();
+      /** @type {Record<string, any>} */
+      const desc = {};
+      if (querySet && (first || last)) {
+        desc.timestampWrites = { querySet };
+        if (first) desc.timestampWrites.beginningOfPassWriteIndex = 0;
+        if (last) desc.timestampWrites.endOfPassWriteIndex = 1;
+      }
+      const pass = encoder.beginComputePass(desc);
+      for (let j = start; j < end; j++) {
+        const k = ops[j].targets.length;
+        pass.setPipeline(k === 1 ? pipe1 : pipeK);
+        pass.setBindGroup(0, bindGroup, [j * paramsStride]);
+        pass.dispatchWorkgroups(...grid(2 ** (n - k)));
+      }
+      pass.end();
+      if (last) finish(encoder);
+      device.queue.submit([encoder.finish()]);
+      if (!last) await device.queue.onSubmittedWorkDone();
+    }
+  }
 
   /** Matrices (f32, concatenated) and one uniform slot per op.
    *  @param {Op[]} ops @param {number} n */
@@ -253,7 +335,7 @@ export async function createWebGpuEngine(opts = {}) {
    *  @template T @param {number} n @param {string} what @param {() => Promise<T>} body
    *  @returns {Promise<T>} */
   async function inErrorScopes(n, what, body) {
-    if (lost) throw new Error(LOST_MESSAGE);
+    if (lost) throw lostError ?? new DeviceLostError();
     const scopes = /** @type {const} */ (['out-of-memory', 'validation', 'internal']);
     for (const s of scopes) device.pushErrorScope(s);
     /** @type {T | undefined} */
@@ -261,14 +343,15 @@ export async function createWebGpuEngine(opts = {}) {
     /** @type {unknown} */
     let failure;
     try {
-      result = await body();
+      result = await Promise.race([body(), lostRejection]);
     } catch (err) {
       failure = err;
     }
+    if (failure instanceof DeviceLostError) throw failure;
     /** @type {Record<string, any>} */
     const errors = {};
     for (const s of [...scopes].reverse()) errors[s] = await device.popErrorScope().catch(() => null);
-    if (lost) throw new Error(LOST_MESSAGE);
+    if (lost) throw lostError ?? new DeviceLostError();
     if (errors['out-of-memory'])
       throw new Error(`Not enough GPU memory for a ${n}-qubit state (${formatBytes(8 * 2 ** n)})`);
     if (errors.validation)
@@ -330,24 +413,14 @@ export async function createWebGpuEngine(opts = {}) {
       const gpuMs = [];
       for (let i = 0; i < warmup + reps; i++) {
         checkAborted(signal);
+        if (lost) throw lostError ?? new DeviceLostError();
         await reset();
         const t0 = performance.now();
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass(querySet ? {
-          timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
-        } : {});
-        ops.forEach((op, j) => {
-          const k = op.targets.length;
-          pass.setPipeline(k === 1 ? pipe1 : pipeK);
-          pass.setBindGroup(0, bindGroup, [j * paramsStride]);
-          pass.dispatchWorkgroups(...grid(2 ** (n - k)));
-        });
-        pass.end();
-        if (querySet) {
+        await submitOps(ops, n, bindGroup, querySet, (encoder) => {
+          if (!querySet) return;
           encoder.resolveQuerySet(querySet, 0, 2, resolve, 0);
           encoder.copyBufferToBuffer(resolve, 0, queryRead, 0, 16);
-        }
-        device.queue.submit([encoder.finish()]);
+        });
         await device.queue.onSubmittedWorkDone();
         const ms = performance.now() - t0;
         if (queryRead && i >= warmup) {
@@ -402,37 +475,26 @@ export async function createWebGpuEngine(opts = {}) {
           ],
         });
 
-        const encoder = device.createCommandEncoder();
-        let querySet = null, queryRead = null;
+        /** @type {any} */
+        let querySet = null, queryRead = null, stateRead = null;
         if (timestamps) {
           querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
           temps.push(querySet);
         }
-        const pass = encoder.beginComputePass(querySet ? {
-          timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
-        } : {});
-        ops.forEach((op, i) => {
-          const k = op.targets.length;
-          pass.setPipeline(k === 1 ? pipe1 : pipeK);
-          pass.setBindGroup(0, bindGroup, [i * paramsStride]);
-          pass.dispatchWorkgroups(...grid(2 ** (n - k)));
+        await submitOps(ops, n, bindGroup, querySet, (encoder) => {
+          if (querySet) {
+            const resolve = device.createBuffer({ size: 16, usage: B.QUERY_RESOLVE | B.COPY_SRC });
+            queryRead = device.createBuffer({ size: 16, usage: B.MAP_READ | B.COPY_DST });
+            temps.push(resolve, queryRead);
+            encoder.resolveQuerySet(querySet, 0, 2, resolve, 0);
+            encoder.copyBufferToBuffer(resolve, 0, queryRead, 0, 16);
+          }
+          if (readback) {
+            stateRead = device.createBuffer({ size: bytes, usage: B.MAP_READ | B.COPY_DST });
+            temps.push(stateRead);
+            encoder.copyBufferToBuffer(state, 0, stateRead, 0, bytes);
+          }
         });
-        pass.end();
-
-        if (querySet) {
-          const resolve = device.createBuffer({ size: 16, usage: B.QUERY_RESOLVE | B.COPY_SRC });
-          queryRead = device.createBuffer({ size: 16, usage: B.MAP_READ | B.COPY_DST });
-          temps.push(resolve, queryRead);
-          encoder.resolveQuerySet(querySet, 0, 2, resolve, 0);
-          encoder.copyBufferToBuffer(resolve, 0, queryRead, 0, 16);
-        }
-        let stateRead = null;
-        if (readback) {
-          stateRead = device.createBuffer({ size: bytes, usage: B.MAP_READ | B.COPY_DST });
-          temps.push(stateRead);
-          encoder.copyBufferToBuffer(state, 0, stateRead, 0, bytes);
-        }
-        device.queue.submit([encoder.finish()]);
 
         const M = /** @type {any} */ (globalThis).GPUMapMode;
         await Promise.all([
