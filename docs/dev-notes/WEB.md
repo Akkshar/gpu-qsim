@@ -8,7 +8,9 @@
 - **Language:** plain ES modules, typed with `// @ts-check` and JSDoc. Pure-logic tests run with `node --test`. Tests that need a GPU run in headless Chrome through Playwright, which is a dev dependency only.
 - **Precision:** f32 (complex64) only, because WGSL has no f64. The CUDA f32 numbers are the ones to compare against.
 - **Size limits:**
-  - `maxQubits` comes from the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` (the smaller one), at 8 bytes per amplitude, and both are requested at startup.
+  - The device allows `floor(log2(min(maxStorageBufferBindingSize, maxBufferSize) / 8))` qubits (8 bytes per amplitude), and both limits are requested at startup. `maxQubits` is capped below that for safety: **24 by default** (128 MiB of state). `createEngine({ maxQubits: 26 })` (512 MiB) or `{ maxQubits: 28 }` (2 GiB) opts in to more, still within the device limits; other values throw. `info` reports `defaultMaxQubits`, `optInMaxQubits` (the largest opt-in, at most 28) and `stateBytes(n)`.
+  - A long circuit is split across command buffers so none gets more than about 2^33 amplitude-visits of work (4 GiB of state read and written), far under a typical 2 s OS GPU watchdog. A circuit under that budget is one submit, so `benchmark()` timings stay comparable with the CUDA numbers. Between buffers the engine waits for the GPU, so the page never queues more than one buffer of work.
+  - When the device is lost (driver reset, watchdog, `dispose()`), calls in flight reject with an error named `DeviceLostError`, and `info.lost` becomes true. That engine stays dead; `createEngine()` gives a fresh one in the same page.
   - The dense kernel takes up to 6 targets (k = 6 only through `mat`).
   - In W1, full results (probabilities, top states and shot sampling) cover only **n ≤ 20**. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
   - `run()` rejects when the GPU reports an out-of-memory, validation or internal error, or when the device is lost, instead of resolving with timings.
@@ -35,7 +37,11 @@ The UI uses only this interface.
 /** @typedef {{
  *    backend: 'webgpu' | 'cpu',
  *    adapter: string,
- *    maxQubits: number,          // largest numQubits run() accepts
+ *    maxQubits: number,          // largest numQubits run() accepts: the default cap, or the opt-in cap, within the device limits
+ *    defaultMaxQubits: number,   // the cap without an opt-in: 24 (128 MiB of state), less on a small device
+ *    optInMaxQubits: number,     // the largest cap createEngine({ maxQubits }) can opt in to: 28 (2 GiB), less on a small device
+ *    stateBytes(n: number): number, // bytes of an n-qubit f32 state vector: 8 * 2^n
+ *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
  *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
  *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0

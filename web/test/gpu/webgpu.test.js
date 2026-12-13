@@ -189,6 +189,51 @@ test('benchmark() rejects bad reps, warmup and circuits', async () => {
     new RegExp(`at most ${info.maxQubits} qubits`));
 });
 
+test('maxQubits defaults to 24, opts in to 26 or 28 within the device limits', async () => {
+  const c = await call('caps');
+  const dev = c.undefined.optInMaxQubits;
+  assert.equal(c.undefined.maxQubits, Math.min(24, dev));
+  assert.equal(c['24'].maxQubits, Math.min(24, dev));
+  assert.equal(c['26'].maxQubits, Math.min(26, dev));
+  assert.equal(c['28'].maxQubits, Math.min(28, dev));
+  assert.equal(c.undefined.defaultMaxQubits, Math.min(24, dev));
+  assert.ok(dev <= 28 && dev >= 24, `optInMaxQubits ${dev}`);
+  assert.equal(c.undefined.bytes24, 8 * 2 ** 24);
+  assert.equal(c.undefined.bytes28, 2 ** 31);
+  assert.match(c.invalid, /maxQubits must be 24, 26, 28/);
+});
+
+test('circuits split across command buffers match the CPU reference', async () => {
+  const n = 8;
+  const circuit = randomCircuit(n, 40, 11, 4);
+  for (const budget of [2 ** n, 4 * 2 ** n, 2 ** 33]) {
+    const r = await call('checkSplit', circuit, budget);
+    assert.ok(r.maxProbErr < TOL, `budget ${budget}: probability error ${r.maxProbErr}`);
+    assert.equal(r.opsRun, 40);
+  }
+});
+
+test('device loss: in-flight calls reject with DeviceLostError, info.lost, a fresh engine works', async () => {
+  const r = await call('deviceLoss');
+  assert.equal(r.lostBefore, false);
+  assert.equal(r.lostAfter, true);
+  assert.equal(r.flight.name, 'DeviceLostError', r.flight.message);
+  assert.match(r.flight.message, /device was lost/);
+  assert.equal(r.after, 'DeviceLostError');
+  assert.equal(r.freshBackend, 'webgpu');
+  assert.equal(r.freshLost, false);
+  assert.ok(Math.abs(r.freshProb - 0.5) < TOL);
+});
+
+// A 28-qubit QFT needs 2 GiB of GPU memory and takes a while; run it with QSIM_LARGE=1.
+test('28-qubit QFT on the opt-in cap', { skip: !process.env.QSIM_LARGE }, async () => {
+  const { info } = await call('info');
+  if (info.optInMaxQubits < 28) return;
+  const r = await call('benchmarkQft', 28, 28, 2);
+  console.log(`qft28 medianMs ${r.medianMs.toFixed(0)} (${r.opsRun} ops)`);
+  assert.ok(r.medianMs > 0);
+});
+
 test('bad circuits throw clear errors', async () => {
   const { info } = await call('info');
   assert.match(await call('runError', { numQubits: info.maxQubits + 1, ops: [] }),

@@ -14,7 +14,11 @@
 /** @typedef {{
  *    backend: 'webgpu' | 'cpu',
  *    adapter: string,
- *    maxQubits: number,          // largest numQubits run() accepts
+ *    maxQubits: number,          // largest numQubits run() accepts: the default cap, or the opt-in cap, within the device limits
+ *    defaultMaxQubits: number,   // the cap without an opt-in: 24 (128 MiB of state), less on a small device
+ *    optInMaxQubits: number,     // the largest cap createEngine({ maxQubits }) can opt in to: 28 (2 GiB), less on a small device
+ *    stateBytes(n: number): number, // bytes of an n-qubit f32 state vector: 8 * 2^n
+ *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
  *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
  *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
@@ -51,16 +55,26 @@
 
 import { createCpuEngine } from './cpu.js';
 import { createWebGpuEngine } from './webgpu.js';
+import { checkedMaxQubits } from './limits.js';
+
+export { DeviceLostError } from './webgpu.js';
 
 export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, CUDA_REFERENCE } from './bench.js';
 /** @typedef {import('./bench.js').BenchFamily} BenchFamily */
 
 /** Returns the WebGPU engine if available, otherwise the CPU reference engine.
- *  @param {{ prefer?: 'webgpu' | 'cpu' }} [opts] @returns {Promise<Engine>} */
+ *  `maxQubits` is the opt-in to a larger state: 24 (the default), 26 (512 MiB) or 28 (2 GiB), still
+ *  within the device limits (see info.optInMaxQubits). The CPU engine ignores it.
+ *
+ *  When the GPU device is lost (a driver reset, the watchdog, dispose()), calls in flight reject with
+ *  an Error whose `name` is 'DeviceLostError', and `info.lost` becomes true. That engine stays
+ *  unusable; call createEngine() again for a fresh one in the same page.
+ *  @param {{ prefer?: 'webgpu' | 'cpu', maxQubits?: number }} [opts] @returns {Promise<Engine>} */
 export async function createEngine(opts) {
+  const maxQubits = checkedMaxQubits(opts?.maxQubits);
   if (opts?.prefer !== 'cpu') {
     try {
-      const engine = await createWebGpuEngine();
+      const engine = await createWebGpuEngine({ maxQubits });
       if (engine) return engine;
     } catch (err) {
       console.warn('WebGPU engine unavailable, using the CPU engine:', err);

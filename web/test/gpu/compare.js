@@ -5,7 +5,7 @@
 import { createWebGpuEngine } from '../../src/engine/webgpu.js';
 import { createEngine } from '../../src/engine/api.js';
 import { createCpuEngine, simulate } from '../../src/engine/cpu.js';
-import { cpuTestCircuits, randomCircuit } from '../circuits.js';
+import { cpuTestCircuits, qftOps, randomCircuit } from '../circuits.js';
 
 /** @typedef {import('../../src/engine/api.js').Engine} Engine */
 /** @typedef {import('../../src/engine/api.js').Circuit} Circuit */
@@ -106,7 +106,8 @@ export async function parseBoth(source) {
  *  @param {{ readback?: boolean }} opts */
 export async function forcedGpuError(opts) {
   const real = await engineFor(undefined);
-  const e = await createWebGpuEngine({ testMaxQubits: real.info.maxQubits + 4 });
+  const big = real.info.optInMaxQubits;
+  const e = await createWebGpuEngine({ testMaxQubits: big + 4 });
   if (!e) throw new Error('no WebGPU adapter in this browser');
   const h = (/** @type {number} */ q) => ({ gate: 'h', targets: [q], controls: [], params: [] });
   const attempt = async (/** @type {Circuit} */ circuit) => {
@@ -119,7 +120,7 @@ export async function forcedGpuError(opts) {
   };
   const result = {
     maxQubits: e.info.maxQubits,
-    tooBig: await attempt({ numQubits: real.info.maxQubits + 2, ops: [h(0)] }),
+    tooBig: await attempt({ numQubits: big + 2, ops: [h(0)] }),
     afterwards: await attempt({ numQubits: 4, ops: [h(0)] }),
   };
   e.dispose();
@@ -165,4 +166,75 @@ export async function runError(circuit) {
   } catch (err) {
     return String(/** @type {Error} */ (err).message);
   }
+}
+
+/** The size caps with and without the opt-in, and what an invalid opt-in does. */
+export async function caps() {
+  const out = /** @type {Record<string, any>} */ ({});
+  for (const q of [undefined, 24, 26, 28]) {
+    const e = await createEngine({ maxQubits: q });
+    const { info } = e;
+    out[String(q)] = {
+      backend: info.backend, maxQubits: info.maxQubits, defaultMaxQubits: info.defaultMaxQubits,
+      optInMaxQubits: info.optInMaxQubits, bytes24: info.stateBytes(24), bytes28: info.stateBytes(28),
+    };
+    e.dispose();
+  }
+  try {
+    await createEngine({ maxQubits: 25 });
+    out.invalid = null;
+  } catch (err) {
+    out.invalid = String(/** @type {Error} */ (err).message);
+  }
+  return out;
+}
+
+/** Run a circuit with a tiny submit budget, so it is split across command buffers, and compare it
+ *  with the CPU reference. @param {Circuit} circuit @param {number} budget */
+export async function checkSplit(circuit, budget) {
+  const e = await createWebGpuEngine({ submitBudget: budget });
+  if (!e) throw new Error('no WebGPU adapter in this browser');
+  const r = await e.run(circuit);
+  const b = await e.benchmark(circuit, { reps: 2, warmup: 0 });
+  const state = simulate(circuit);
+  let maxProbErr = 0;
+  for (let i = 0; i < 2 ** circuit.numQubits; i++)
+    maxProbErr = Math.max(maxProbErr,
+      Math.abs(/** @type {Float32Array} */ (r.probabilities)[i] - (state[2 * i] ** 2 + state[2 * i + 1] ** 2)));
+  e.dispose();
+  return { maxProbErr, opsRun: b.opsRun, gpuMs: r.timings.gpuMs };
+}
+
+/** Destroy the device while a benchmark is in flight, then try the dead engine and a fresh one. */
+export async function deviceLoss() {
+  const e = await createWebGpuEngine();
+  if (!e) throw new Error('no WebGPU adapter in this browser');
+  const qft = { numQubits: 20, ops: qftOps(20) };
+  const inFlight = e.benchmark(qft, { reps: 50, warmup: 0 }).then(
+    () => ({ name: null, message: 'resolved' }),
+    (/** @type {Error} */ err) => ({ name: err.name, message: err.message }));
+  await new Promise((r) => setTimeout(r, 20));
+  const lostBefore = e.info.lost;
+  e.dispose();
+  const flight = await inFlight;
+  const after = await e.run({ numQubits: 2, ops: [] }).then(
+    () => null, (/** @type {Error} */ err) => err.name);
+  const fresh = await createEngine();
+  const ok = await fresh.run({ numQubits: 3, ops: [{ gate: 'h', targets: [0], controls: [], params: [] }] });
+  const result = {
+    lostBefore, lostAfter: e.info.lost, flight, after,
+    freshBackend: fresh.info.backend, freshLost: fresh.info.lost, freshProb: ok.probabilities?.[1],
+  };
+  fresh.dispose();
+  return result;
+}
+
+/** Warm benchmark of an n-qubit QFT on an engine with the given opt-in cap.
+ *  @param {number} n @param {number} maxQubits @param {number} reps */
+export async function benchmarkQft(n, maxQubits, reps) {
+  const e = await createWebGpuEngine({ maxQubits });
+  if (!e) throw new Error('no WebGPU adapter in this browser');
+  const r = await e.benchmark({ numQubits: n, ops: qftOps(n) }, { reps, warmup: 1 });
+  e.dispose();
+  return { medianMs: r.medianMs, minMs: r.minMs, wallMs: r.wallMs, opsRun: r.opsRun };
 }
