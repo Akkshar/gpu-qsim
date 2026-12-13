@@ -101,10 +101,21 @@ export function renderError(panelEl, error, sourceText, onJump) {
  *  @param {Circuit | null} circuit
  *  @param {RunResult | null} result */
 export function renderTelemetry(containerEl, info, circuit, result) {
+  const gpuTimeValue = !info.gpuTimestamps
+    ? 'Not measured'
+    : (result ? (result.timings.gpuMs !== null ? formatMs(result.timings.gpuMs) : 'Unavailable') : '—');
+  const gpuTimeSub = info.gpuTimestamps
+    ? 'GPU timestamps: measured'
+    : (info.backend === 'webgpu' ? 'GPU timestamps unavailable' : 'CPU backend');
+
   const items = [
     { label: 'Backend', value: info.backend.toUpperCase() },
     { label: 'Adapter', value: info.adapter },
-    { label: 'Max qubits', value: String(info.maxQubits) },
+    {
+      label: 'Max qubits',
+      value: String(info.maxQubits),
+      sub: `top ≤${info.maxTopQubits}q · shots ≤${info.maxSamplingQubits}q`,
+    },
     {
       label: 'Circuit',
       value: circuit ? `${circuit.numQubits}q · ${circuit.ops.length} ops` : '—',
@@ -115,7 +126,8 @@ export function renderTelemetry(containerEl, info, circuit, result) {
     },
     {
       label: 'GPU time',
-      value: result && result.timings.gpuMs !== null ? formatMs(result.timings.gpuMs) : '—',
+      value: gpuTimeValue,
+      sub: gpuTimeSub,
     },
   ];
 
@@ -133,6 +145,12 @@ export function renderTelemetry(containerEl, info, circuit, result) {
     dd.textContent = item.value;
 
     card.append(dt, dd);
+    if (item.sub) {
+      const sub = document.createElement('span');
+      sub.className = 'metric-sub';
+      sub.textContent = item.sub;
+      card.appendChild(sub);
+    }
     frag.appendChild(card);
   }
   containerEl.replaceChildren(frag);
@@ -183,7 +201,7 @@ export function renderCudaComparison(containerEl, info, benchmark, result) {
       value: formatMs(result.timings.totalMs),
       sub: result.timings.gpuMs !== null
         ? `GPU kernel: ${formatMs(result.timings.gpuMs)}`
-        : 'Wall-clock total',
+        : (info.gpuTimestamps ? 'Wall-clock total' : 'Wall-clock (no GPU timestamps)'),
       isCurrent: true,
     },
     {
@@ -225,7 +243,7 @@ export function renderCudaComparison(containerEl, info, benchmark, result) {
   containerEl.replaceChildren(head, grid);
 }
 
-/** Format byte sizes in MiB or GiB for the >20q benchmark notice.
+/** Format byte sizes in MiB or GiB for the timings-only notice.
  *  @param {number} numQubits @returns {string} */
 function formatStateBytes(numQubits) {
   const bytes = 8 * 2 ** numQubits;
@@ -233,27 +251,28 @@ function formatStateBytes(numQubits) {
   return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
 }
 
-/** Render or hide the explanation when readback is disabled (>20 qubits).
+/** Render or hide the explanation when readback is skipped (`numQubits > info.maxTopQubits`).
  *  @param {HTMLElement} panelEl
  *  @param {HTMLElement} metaEl
  *  @param {HTMLElement} textEl
+ *  @param {Engine['info']} info
  *  @param {RunResult | null} result
  *  @param {number} requestedShots */
-export function renderBenchmarkOnlyNotice(panelEl, metaEl, textEl, result, requestedShots) {
-  if (!result || result.probabilities !== null) {
+export function renderBenchmarkOnlyNotice(panelEl, metaEl, textEl, info, result, requestedShots) {
+  if (!result || result.numQubits <= info.maxTopQubits) {
     panelEl.hidden = true;
     return;
   }
 
   panelEl.hidden = false;
-  metaEl.textContent = `${result.numQubits} qubits · readback: false`;
   const size = formatStateBytes(result.numQubits);
-  const shotsNote = requestedShots > 0
-    ? ' Shot sampling is also skipped above 20 qubits.'
+  metaEl.textContent = `${result.numQubits}q · ${size} state · timings only`;
+  const shotsNote = requestedShots > 0 && result.numQubits > info.maxSamplingQubits
+    ? ` Shot sampling is disabled above ${info.maxSamplingQubits} qubits (${requestedShots.toLocaleString()} requested shots not run).`
     : '';
-  textEl.textContent = `Circuits above 20 qubits run with readback: false and report timings only, `
-    + `skipping the ${size} statevector copy and CPU top-state sorting `
-    + `(GPU-side reductions are planned for W2).${shotsNote}`;
+  textEl.textContent = `Top-state readback is limited to ${info.maxTopQubits} qubits `
+    + `(full statevector readback: ${info.maxReadbackQubits} qubits). `
+    + `This ${result.numQubits}-qubit run skips the ${size} statevector copy and reports timings only.${shotsNote}`;
 }
 
 /** Render the probability histogram for `result.top`.

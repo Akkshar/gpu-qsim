@@ -9,12 +9,15 @@ import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
 import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
+import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
 /** @typedef {import('./api.js').Op} Op */
 /** @typedef {import('./api.js').RunResult} RunResult */
 /** @typedef {import('./api.js').BasisState} BasisState */
+/** @typedef {import('./api.js').BenchmarkOptions} BenchmarkOptions */
+/** @typedef {import('./api.js').BenchmarkResult} BenchmarkResult */
 
 const MAX_TARGETS = 6; // dense kernel: k = 2..6 (k = 6 only reachable through 'mat')
 const LOST_MESSAGE = 'The WebGPU device was lost; create a new engine';
@@ -222,6 +225,146 @@ export async function createWebGpuEngine(opts = {}) {
     backend: 'webgpu', adapter: adapterName, ...hostLimits(maxQubits), gpuTimestamps: timestamps,
   };
 
+  /** Matrices (f32, concatenated) and one uniform slot per op.
+   *  @param {Op[]} ops @param {number} n */
+  function packOps(ops, n) {
+    const matrices = ops.map((op) => checkedMatrix(op, n));
+    const mats = new Float32Array(Math.max(2, matrices.reduce((s, m) => s + m.length, 0)));
+    const params = new ArrayBuffer(Math.max(1, ops.length) * paramsStride);
+    let matOffset = 0;
+    ops.forEach((op, i) => {
+      mats.set(matrices[i], 2 * matOffset);
+      const u = new Uint32Array(params, i * paramsStride, PARAMS_BYTES / 4);
+      const k = op.targets.length;
+      u[0] = k;
+      u[1] = op.controls.reduce((mask, c) => mask | (1 << c), 0) >>> 0;
+      u[2] = matOffset;
+      u[3] = 2 ** (n - k);
+      u.set([...op.targets].sort((a, b) => a - b), 4);
+      u.set(op.targets, 12);
+      matOffset += 4 ** k;
+    });
+    return { mats, params };
+  }
+
+  /** Runs `body` inside GPU error scopes: createBuffer, submit and mapAsync report out-of-memory and
+   *  validation errors there instead of throwing, so without the scopes a call can resolve with
+   *  timings for work that never happened.
+   *  @template T @param {number} n @param {string} what @param {() => Promise<T>} body
+   *  @returns {Promise<T>} */
+  async function inErrorScopes(n, what, body) {
+    if (lost) throw new Error(LOST_MESSAGE);
+    const scopes = /** @type {const} */ (['out-of-memory', 'validation', 'internal']);
+    for (const s of scopes) device.pushErrorScope(s);
+    /** @type {T | undefined} */
+    let result;
+    /** @type {unknown} */
+    let failure;
+    try {
+      result = await body();
+    } catch (err) {
+      failure = err;
+    }
+    /** @type {Record<string, any>} */
+    const errors = {};
+    for (const s of [...scopes].reverse()) errors[s] = await device.popErrorScope().catch(() => null);
+    if (lost) throw new Error(LOST_MESSAGE);
+    if (errors['out-of-memory'])
+      throw new Error(`Not enough GPU memory for a ${n}-qubit state (${formatBytes(8 * 2 ** n)})`);
+    if (errors.validation)
+      throw new Error(`The GPU rejected the ${n}-qubit ${what} (validation error): ${errors.validation.message}`);
+    if (errors.internal)
+      throw new Error(`The GPU failed during the ${n}-qubit ${what} (internal error): ${errors.internal.message}`);
+    if (failure) throw failure;
+    return /** @type {T} */ (result);
+  }
+
+  /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
+  async function timeRepetitions(circuit, opts) {
+    const { reps, warmup, signal } = benchmarkOptions(opts);
+    checkAborted(signal);
+    const n = circuit.numQubits;
+    if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
+    if (n > maxQubits) throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const M = /** @type {any} */ (globalThis).GPUMapMode;
+    const ops = circuit.ops;
+    const { mats, params } = packOps(ops, n);
+    const bytes = 8 * 2 ** n;
+    const state = device.createBuffer({ size: bytes, usage: B.STORAGE | B.COPY_DST });
+    const matBuf = device.createBuffer({ size: mats.byteLength, usage: B.STORAGE | B.COPY_DST });
+    const parBuf = device.createBuffer({ size: params.byteLength, usage: B.UNIFORM | B.COPY_DST });
+    /** @type {any[]} */
+    const temps = [state, matBuf, parBuf];
+    try {
+      device.queue.writeBuffer(matBuf, 0, mats);
+      device.queue.writeBuffer(parBuf, 0, params);
+      const bindGroup = device.createBindGroup({
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: state } },
+          { binding: 1, resource: { buffer: matBuf } },
+          { binding: 2, resource: { buffer: parBuf, size: PARAMS_BYTES } },
+        ],
+      });
+      let querySet = null, resolve = null, queryRead = null;
+      if (timestamps) {
+        querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
+        resolve = device.createBuffer({ size: 16, usage: B.QUERY_RESOLVE | B.COPY_SRC });
+        queryRead = device.createBuffer({ size: 16, usage: B.MAP_READ | B.COPY_DST });
+        temps.push(querySet, resolve, queryRead);
+      }
+
+      /** Reset the state to |0...0> and wait, so the reset is outside the timed region. */
+      const reset = async () => {
+        const encoder = device.createCommandEncoder();
+        encoder.clearBuffer(state);
+        device.queue.submit([encoder.finish()]);
+        device.queue.writeBuffer(state, 0, new Float32Array([1, 0]));
+        await device.queue.onSubmittedWorkDone();
+      };
+
+      /** @type {number[]} */
+      const wallMs = [];
+      /** @type {number[]} */
+      const gpuMs = [];
+      for (let i = 0; i < warmup + reps; i++) {
+        checkAborted(signal);
+        await reset();
+        const t0 = performance.now();
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass(querySet ? {
+          timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+        } : {});
+        ops.forEach((op, j) => {
+          const k = op.targets.length;
+          pass.setPipeline(k === 1 ? pipe1 : pipeK);
+          pass.setBindGroup(0, bindGroup, [j * paramsStride]);
+          pass.dispatchWorkgroups(...grid(2 ** (n - k)));
+        });
+        pass.end();
+        if (querySet) {
+          encoder.resolveQuerySet(querySet, 0, 2, resolve, 0);
+          encoder.copyBufferToBuffer(resolve, 0, queryRead, 0, 16);
+        }
+        device.queue.submit([encoder.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        const ms = performance.now() - t0;
+        if (queryRead && i >= warmup) {
+          await queryRead.mapAsync(M.READ);
+          const [begin, end] = new BigUint64Array(queryRead.getMappedRange());
+          queryRead.unmap();
+          // NaN when the implementation reports no usable timing for this repetition.
+          gpuMs.push(end > begin ? Number(end - begin) / 1e6 : NaN);
+        }
+        if (i >= warmup) wallMs.push(ms);
+      }
+      return benchmarkResult(n, ops.length, wallMs, timestamps ? gpuMs : null);
+    } finally {
+      for (const t of temps) t.destroy();
+    }
+  }
+
   /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} opts
    *  @returns {Promise<RunResult>} */
   async function execute(circuit, opts) {
@@ -238,23 +381,7 @@ export async function createWebGpuEngine(opts = {}) {
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const ops = circuit.ops;
 
-      // Matrices (f32, concatenated) and one uniform slot per op.
-      const matrices = ops.map((op) => checkedMatrix(op, n));
-      const mats = new Float32Array(Math.max(2, matrices.reduce((s, m) => s + m.length, 0)));
-      const params = new ArrayBuffer(Math.max(1, ops.length) * paramsStride);
-      let matOffset = 0;
-      ops.forEach((op, i) => {
-        mats.set(matrices[i], 2 * matOffset);
-        const u = new Uint32Array(params, i * paramsStride, PARAMS_BYTES / 4);
-        const k = op.targets.length;
-        u[0] = k;
-        u[1] = op.controls.reduce((mask, c) => mask | (1 << c), 0) >>> 0;
-        u[2] = matOffset;
-        u[3] = 2 ** (n - k);
-        u.set([...op.targets].sort((a, b) => a - b), 4);
-        u.set(op.targets, 12);
-        matOffset += 4 ** k;
-      });
+      const { mats, params } = packOps(ops, n);
 
       const bytes = 8 * 2 ** n;
       const state = device.createBuffer({ size: bytes, usage: B.STORAGE | B.COPY_SRC | B.COPY_DST });
@@ -348,37 +475,16 @@ export async function createWebGpuEngine(opts = {}) {
 
     parse: parseQasm,
 
-    /** Runs the circuit inside GPU error scopes: createBuffer, submit and mapAsync report
-     *  out-of-memory and validation errors there instead of throwing, so without the scopes a run
-     *  can resolve with timings for work that never happened.
-     *  @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
      *  @returns {Promise<RunResult>} */
-    async run(circuit, opts = {}) {
-      if (lost) throw new Error(LOST_MESSAGE);
-      const scopes = /** @type {const} */ (['out-of-memory', 'validation', 'internal']);
-      for (const s of scopes) device.pushErrorScope(s);
-      /** @type {RunResult | undefined} */
-      let result;
-      /** @type {unknown} */
-      let failure;
-      try {
-        result = await execute(circuit, opts);
-      } catch (err) {
-        failure = err;
-      }
-      /** @type {Record<string, any>} */
-      const errors = {};
-      for (const s of [...scopes].reverse()) errors[s] = await device.popErrorScope().catch(() => null);
-      if (lost) throw new Error(LOST_MESSAGE);
-      const n = circuit.numQubits;
-      if (errors['out-of-memory'])
-        throw new Error(`Not enough GPU memory for a ${n}-qubit state (${formatBytes(8 * 2 ** n)})`);
-      if (errors.validation)
-        throw new Error(`The GPU rejected the ${n}-qubit run (validation error): ${errors.validation.message}`);
-      if (errors.internal)
-        throw new Error(`The GPU failed during the ${n}-qubit run (internal error): ${errors.internal.message}`);
-      if (failure) throw failure;
-      return /** @type {RunResult} */ (result);
+    run(circuit, opts = {}) {
+      return inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts));
+    },
+
+    /** Warm, repeated timing of the gate pass only; see "Timing method" in docs/dev-notes/WEB.md.
+     *  @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
+    benchmark(circuit, opts) {
+      return inErrorScopes(circuit.numQubits, 'benchmark', () => timeRepetitions(circuit, opts));
     },
 
     dispose() {

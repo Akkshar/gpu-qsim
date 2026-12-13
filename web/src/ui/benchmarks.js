@@ -1,8 +1,6 @@
 // @ts-check
 // Generated benchmark circuits (GHZ, QFT) and CUDA f32 reference medians from docs/m4_results.json.
 
-export const MAX_READBACK_QUBITS = 20;
-
 /** @typedef {'ghz' | 'qft'} BenchmarkFamily */
 
 /** @typedef {{

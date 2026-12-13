@@ -7,7 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser } from './harness.js';
-import { cpuTestCircuits } from '../circuits.js';
+import { cpuTestCircuits, qftOps, randomCircuit } from '../circuits.js';
 
 const TOL = 1e-5;
 
@@ -150,6 +150,43 @@ test('parse() works on the WebGPU engine and matches the CPU engine', async () =
   assert.deepEqual(bad.gpu, bad.cpu);
   assert.equal(bad.gpu.circuit, null);
   assert.equal(bad.gpu.errors.length, 1);
+});
+
+test('benchmark(): shape, invariants and gpuMs; run() afterwards still matches the CPU reference', async () => {
+  const circuit = randomCircuit(10, 40, 7, 4);
+  const { result: r, info, after } = await call('benchmarkThenRun', circuit, { reps: 4, warmup: 1 });
+  assert.equal(r.numQubits, 10);
+  assert.equal(r.opsRun, circuit.ops.length);
+  assert.equal(r.reps, 4);
+  assert.equal(r.wallMs.length, 4);
+  assert.ok(r.wallMs.every((/** @type {number} */ ms) => ms >= 0));
+  assert.ok(r.medianMs >= r.minMs);
+  assert.equal(r.minMs, Math.min(...r.wallMs));
+  assert.equal(r.gpuMs === null, !info.gpuTimestamps);
+  if (r.gpuMs) assert.equal(r.gpuMs.length, 4);
+  assertMatches(after, 'run() after benchmark()');
+});
+
+test('benchmark() on a QFT does not change what run() returns', async () => {
+  const circuit = { numQubits: 8, ops: qftOps(8) };
+  const { after } = await call('benchmarkThenRun', circuit, { reps: 3, warmup: 2 });
+  assertMatches(after, 'qft-8');
+});
+
+test('benchmark() rejects with an AbortError when aborted between repetitions', async () => {
+  const circuit = { numQubits: 14, ops: qftOps(14) };
+  const { abortedWith, after } = await call('benchmarkThenRun', circuit, { reps: 3 }, 5);
+  assert.equal(abortedWith, 'AbortError');
+  assertMatches(after, 'run() after an aborted benchmark()');
+});
+
+test('benchmark() rejects bad reps, warmup and circuits', async () => {
+  const circuit = { numQubits: 2, ops: [{ gate: 'h', targets: [0], controls: [], params: [] }] };
+  assert.match(await call('benchmarkError', circuit, { reps: 0 }), /reps must be/);
+  assert.match(await call('benchmarkError', circuit, { warmup: 6 }), /warmup must be/);
+  const { info } = await call('info');
+  assert.match(await call('benchmarkError', { numQubits: info.maxQubits + 1, ops: [] }),
+    new RegExp(`at most ${info.maxQubits} qubits`));
 });
 
 test('bad circuits throw clear errors', async () => {

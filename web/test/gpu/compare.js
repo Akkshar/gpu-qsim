@@ -126,6 +126,37 @@ export async function forcedGpuError(opts) {
   return result;
 }
 
+/** Benchmark a circuit, then run() it and compare with the CPU reference (no state may leak).
+ *  @param {Circuit} circuit @param {import('../../src/engine/api.js').BenchmarkOptions} opts
+ *  @param {number} [abortAfterMs] when set, first start a benchmark that is aborted after this long */
+export async function benchmarkThenRun(circuit, opts, abortAfterMs) {
+  const e = await engineFor(undefined);
+  let abortedWith = null;
+  if (abortAfterMs !== undefined) {
+    const controller = new AbortController();
+    // Fifty repetitions take far longer than the timer, so the abort lands between two of them.
+    setTimeout(() => controller.abort(), abortAfterMs);
+    try {
+      await e.benchmark(circuit, { ...opts, reps: 50, signal: controller.signal });
+    } catch (err) {
+      abortedWith = /** @type {Error} */ (err).name;
+    }
+  }
+  const result = await e.benchmark(circuit, opts);
+  const after = await check(circuit);
+  return { result, abortedWith, info: e.info, after };
+}
+
+/** The error message of a failing benchmark, or null. @param {Circuit} circuit @param {any} opts */
+export async function benchmarkError(circuit, opts) {
+  try {
+    await (await engineFor(undefined)).benchmark(circuit, opts);
+    return null;
+  } catch (err) {
+    return String(/** @type {Error} */ (err).message);
+  }
+}
+
 /** The error message of a failing run, or null if it succeeds. @param {Circuit} circuit */
 export async function runError(circuit) {
   try {

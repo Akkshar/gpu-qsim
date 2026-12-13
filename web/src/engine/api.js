@@ -28,10 +28,24 @@
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
  *    timings: { totalMs: number, gpuMs: number | null },
  *  }} RunResult */
+/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
+ *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
+ *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
+ *  named 'AbortError'. */
+/** @typedef {{
+ *    numQubits: number,
+ *    opsRun: number,          // ops dispatched per repetition
+ *    reps: number,
+ *    wallMs: number[],        // per repetition: host clock from encode/submit to GPU done
+ *    gpuMs: number[] | null,  // per repetition, from timestamp queries (NaN where one is unusable); null when info.gpuTimestamps is false
+ *    medianMs: number,        // median of wallMs (the number to compare with CUDA)
+ *    minMs: number,           // min of wallMs
+ *  }} BenchmarkResult */
 /** @typedef {{
  *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
  *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
+ *    benchmark(circuit: Circuit, opts?: BenchmarkOptions): Promise<BenchmarkResult>,
  *    dispose(): void,
  *  }} Engine */
 
