@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createCpuEngine } from '../src/engine/cpu.js';
 import { looksLikeQasm, parse } from '../src/engine/qasm.js';
+import { PARSE_LIMITS } from '../src/engine/limits.js';
 
 const engine = createCpuEngine();
 const HDR = 'OPENQASM 2.0;\ninclude "qelib1.inc";\n';
@@ -144,6 +145,69 @@ test('QASM: engine.parse is wired in', () => {
   const r = engine.parse(`${HDR}qreg q[1];\nh q[0];`);
   assert.equal(r.circuit?.numQubits, 1);
   assert.deepEqual(r.errors, []);
+});
+
+// ---- Limits on untrusted input (PARSE_LIMITS) ----
+
+/** parse() must return one ParseError and no circuit, without throwing.
+ *  @param {string} text @param {string} fragment @param {number} [maxQubits] */
+function rejected(text, fragment, maxQubits) {
+  const r = parse(text, maxQubits);
+  assert.equal(r.circuit, null);
+  assert.equal(r.errors.length, 1);
+  assert.ok(r.errors[0].line >= 1 && r.errors[0].col >= 1);
+  assert.ok(r.errors[0].message.includes(fragment), `'${r.errors[0].message.slice(0, 200)}' should contain '${fragment}'`);
+}
+
+test('QASM limits: exported for the UI', () => {
+  assert.equal(PARSE_LIMITS.maxQasmBytes, 256 * 1024);
+  assert.equal(PARSE_LIMITS.maxOps, 100000);
+  assert.equal(PARSE_LIMITS.maxExprDepth, 32);
+});
+
+test('QASM limits: text over 256 KiB, including 1 MB of h q[0];', () => {
+  rejected(`${HDR}qreg q[1];\n${'h q[0];\n'.repeat(140000)}`, '256 KiB');
+  // Few UTF-16 units but over the limit in UTF-8 bytes.
+  rejected(`${HDR}qreg q[1];\n// ${'€'.repeat(90000)}\n`, '256 KiB');
+});
+
+test('QASM limits: more than 100,000 ops', () => {
+  assert.equal(circuitOf(`${HDR}qreg q[10];\n${'h q;\n'.repeat(1000)}`).ops.length, 10000);
+  rejected(`${HDR}qreg q[40];\n${'h q;\n'.repeat(3000)}`, '100000 ops', 40);
+});
+
+test('QASM limits: expression depth', () => {
+  const nest = (/** @type {number} */ d) => `${HDR}qreg q[1];\nrz(${'('.repeat(d)}1${')'.repeat(d)}) q[0];`;
+  assert.deepEqual(circuitOf(nest(32)).ops[0].params, [1]);
+  rejected(nest(33), 'nested deeper than 32');
+  rejected(nest(100000), 'nested deeper than 32');
+  rejected(`${HDR}qreg q[1];\nrz(${'-'.repeat(5000)}1) q[0];`, 'nested deeper than 32');
+  rejected(`${HDR}qreg q[1];\nrz(${'1^'.repeat(5000)}1) q[0];`, 'nested deeper than 32');
+  rejected(`${HDR}qreg q[1];\nrz(${'sin('.repeat(5000)}1${')'.repeat(5000)}) q[0];`, 'nested deeper than 32');
+});
+
+test('QASM limits: declared qubits are checked against maxQubits', () => {
+  rejected(`${HDR}qreg q[100000000];`, 'limit of 40 qubits');
+  rejected(`${HDR}qreg a[10];\nqreg b[7];`, 'limit of 16 qubits', 16);
+  assert.equal(engine.parse(`${HDR}qreg q[${engine.info.maxQubits}];`).errors.length, 0);
+  const r = engine.parse(`${HDR}qreg q[${engine.info.maxQubits + 1}];`);
+  assert.equal(r.circuit, null);
+  assert.match(r.errors[0].message, new RegExp(`limit of ${engine.info.maxQubits} qubits`));
+  assert.equal(r.errors[0].line, 3);
+});
+
+test('QASM limits: pathological input gives ParseErrors, never an exception', () => {
+  const inputs = [
+    '', '\0', '\0'.repeat(1000), `${HDR}\0\0\0;`, `${HDR}qreg q[1];\nh\0 q[0];`, `${HDR}qreg q\0[1];`,
+    '('.repeat(200000), `${HDR}qreg q[1];\nrz(${'('.repeat(200000)}`, `${HDR}qreg q[1];\nrz(${')'.repeat(1000)}) q[0];`,
+    ';'.repeat(100000), '{'.repeat(1000), 'OPENQASM 2.0;'.repeat(10000), `${HDR}qreg q[1e999];`,
+    `${HDR}qreg q[${'9'.repeat(10000)}];`, `${HDR}qreg q[1];\nh q[${'9'.repeat(10000)}];`,
+    `${HDR}qreg q[1];\nrz(${'1+'.repeat(20000)}1) q[0];`, // flat and long: allowed or rejected, but no throw
+  ];
+  for (const text of inputs) {
+    const r = engine.parse(text);
+    assert.ok(r.circuit === null ? r.errors.length === 1 : r.errors.length === 0);
+  }
 });
 
 // Expected probabilities in web/test/fixtures/<name>.json are what qsim_cli computes on the CPU
