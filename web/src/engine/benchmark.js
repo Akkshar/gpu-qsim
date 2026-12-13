@@ -4,6 +4,8 @@
 /** @typedef {import('./api.js').BenchmarkOptions} BenchmarkOptions */
 /** @typedef {import('./api.js').BenchmarkResult} BenchmarkResult */
 
+import { checkInteger } from './args.js';
+
 const MAX_REPS = 50;
 const MAX_WARMUP = 5;
 
@@ -11,19 +13,18 @@ const MAX_WARMUP = 5;
  *  @param {BenchmarkOptions | undefined} opts
  *  @returns {{ reps: number, warmup: number, signal: AbortSignal | undefined }} */
 export function benchmarkOptions(opts) {
-  const reps = opts?.reps ?? 5;
-  const warmup = opts?.warmup ?? 1;
-  if (!Number.isInteger(reps) || reps < 1 || reps > MAX_REPS)
-    throw new RangeError(`reps must be an integer from 1 to ${MAX_REPS}, got ${reps}`);
-  if (!Number.isInteger(warmup) || warmup < 0 || warmup > MAX_WARMUP)
-    throw new RangeError(`warmup must be an integer from 0 to ${MAX_WARMUP}, got ${warmup}`);
-  return { reps, warmup, signal: opts?.signal };
+  const reps = opts?.reps === undefined ? 5 : opts.reps;
+  const warmup = opts?.warmup === undefined ? 1 : opts.warmup;
+  const signal = opts?.signal;
+  checkInteger('reps', reps, 1, MAX_REPS);
+  checkInteger('warmup', warmup, 0, MAX_WARMUP);
+  return { reps, warmup, signal };
 }
 
-/** Reject with an 'AbortError' when the signal has been aborted.
- *  @param {AbortSignal | undefined} signal */
-export function checkAborted(signal) {
-  if (signal?.aborted) throw new DOMException('The benchmark was aborted', 'AbortError');
+/** Throw an 'AbortError' when the signal has been aborted.
+ *  @param {AbortSignal | undefined} signal @param {string} [what] */
+export function checkAborted(signal, what = 'The benchmark') {
+  if (signal?.aborted) throw new DOMException(`${what} was aborted`, 'AbortError');
 }
 
 /** @param {number[]} values @returns {number} */

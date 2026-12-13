@@ -28,8 +28,14 @@
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
  *    timings: { totalMs: number, gpuMs: number | null },
  *  }} RunResult */
+/** @typedef {{ shots?: number, seed?: number, readback?: boolean, signal?: AbortSignal }} RunOptions
+ *  shots: integer 0..10,000,000, default 0. seed: integer 0..4294967295, default random.
+ *  readback: default true. signal: checked between submissions; when it is aborted, run() rejects
+ *  with a DOMException named 'AbortError'. A value that is not an integer (NaN, Infinity,
+ *  a fraction, a string) or is out of range rejects with a RangeError. */
 /** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
+ *  Out-of-range or non-integer values reject with a RangeError.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
  *  named 'AbortError'. */
 /** @typedef {{
@@ -44,10 +50,13 @@
 /** @typedef {{
  *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
- *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
+ *    run(circuit: Circuit, opts?: RunOptions): Promise<RunResult>,
  *    benchmark(circuit: Circuit, opts?: BenchmarkOptions): Promise<BenchmarkResult>,
  *    dispose(): void,
- *  }} Engine */
+ *  }} Engine
+ *  numQubits must be an integer from 0 to info.maxQubits, else run() and benchmark() reject with a
+ *  RangeError. An engine runs one call at a time: a run() or benchmark() started while another is
+ *  in flight rejects with an Error and queues no work, so the UI should disable its buttons. */
 
 import { createCpuEngine } from './cpu.js';
 import { createWebGpuEngine } from './webgpu.js';

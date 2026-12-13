@@ -7,6 +7,7 @@ import { parse as parseQasm } from './qasm.js';
 import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
+import { checkQubits, createBusyGuard, runOptions } from './args.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -68,24 +69,27 @@ export function createCpuEngine() {
   const info = {
     backend: 'cpu', adapter: 'CPU reference (JS)', ...hostLimits(MAX_QUBITS), gpuTimestamps: false,
   };
+  const exclusive = createBusyGuard();
   return {
     info,
 
     parse: parseQasm,
 
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+    /** @param {Circuit} circuit @param {import('./api.js').RunOptions} [opts]
      *  @returns {Promise<RunResult>} */
-    async run(circuit, opts = {}) {
+    run: (circuit, opts) => exclusive(async () => {
       const t0 = performance.now();
-      const n = circuit.numQubits;
-      if (n > MAX_QUBITS)
-        throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
-      const shots = opts.shots ?? 0;
+      const { shots, seed, readback, signal } = runOptions(opts);
+      const n = checkQubits(circuit.numQubits, MAX_QUBITS, 'The CPU engine');
       checkShots(shots, n, info.maxSamplingQubits);
+      // Yield first so an abort (or the UI) gets a turn before the synchronous simulation.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      checkAborted(signal, 'run()');
       const size = 1 << n;
       const state = simulate(circuit);
+      checkAborted(signal, 'run()');
 
-      if (opts.readback === false && shots === 0)
+      if (!readback && shots === 0)
         return {
           numQubits: n, probabilities: null, top: [], counts: null,
           timings: { totalMs: performance.now() - t0, gpuMs: null },
@@ -108,21 +112,19 @@ export function createCpuEngine() {
         re: state[2 * index],
         im: state[2 * index + 1],
       }));
-      const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
+      const counts = shots > 0 ? sampleCounts(probabilities, n, shots, seed) : null;
       return {
         numQubits: n, probabilities, top, counts,
         timings: { totalMs: performance.now() - t0, gpuMs: null },
       };
-    },
+    }),
 
     /** wallMs spans simulate(); there are no GPU timings.
      *  @param {Circuit} circuit @param {import('./api.js').BenchmarkOptions} [opts]
      *  @returns {Promise<import('./api.js').BenchmarkResult>} */
-    async benchmark(circuit, opts) {
+    benchmark: (circuit, opts) => exclusive(async () => {
       const { reps, warmup, signal } = benchmarkOptions(opts);
-      const n = circuit.numQubits;
-      if (n > MAX_QUBITS)
-        throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
+      const n = checkQubits(circuit.numQubits, MAX_QUBITS, 'The CPU engine');
       /** @type {number[]} */
       const wallMs = [];
       for (let i = 0; i < warmup + reps; i++) {
@@ -135,7 +137,7 @@ export function createCpuEngine() {
         if (i >= warmup) wallMs.push(ms);
       }
       return benchmarkResult(n, circuit.ops.length, wallMs, null);
-    },
+    }),
 
     dispose() {},
   };

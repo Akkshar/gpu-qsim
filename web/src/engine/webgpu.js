@@ -10,6 +10,7 @@ import { parse as parseQasm } from './qasm.js';
 import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
+import { checkQubits, createBusyGuard, runOptions } from './args.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -283,9 +284,7 @@ export async function createWebGpuEngine(opts = {}) {
   async function timeRepetitions(circuit, opts) {
     const { reps, warmup, signal } = benchmarkOptions(opts);
     checkAborted(signal);
-    const n = circuit.numQubits;
-    if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
-    if (n > maxQubits) throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
+    const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
     const B = /** @type {any} */ (globalThis).GPUBufferUsage;
     const M = /** @type {any} */ (globalThis).GPUMapMode;
     const ops = circuit.ops;
@@ -365,19 +364,17 @@ export async function createWebGpuEngine(opts = {}) {
     }
   }
 
-  /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} opts
+  /** @param {Circuit} circuit @param {import('./api.js').RunOptions | undefined} opts
    *  @returns {Promise<RunResult>} */
   async function execute(circuit, opts) {
     {
       const t0 = performance.now();
-      const n = circuit.numQubits;
-      if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
-      if (n > maxQubits)
-        throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
-      const shots = opts.shots ?? 0;
+      const { shots, seed, readback: wantReadback, signal } = runOptions(opts);
+      const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
       checkShots(shots, n, info.maxSamplingQubits);
+      checkAborted(signal, 'run()');
       // Sampling needs the probabilities, so shots force the readback.
-      const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
+      const readback = (wantReadback || shots > 0) && n <= info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const ops = circuit.ops;
 
@@ -432,6 +429,7 @@ export async function createWebGpuEngine(opts = {}) {
           temps.push(stateRead);
           encoder.copyBufferToBuffer(state, 0, stateRead, 0, bytes);
         }
+        checkAborted(signal, 'run()');
         device.queue.submit([encoder.finish()]);
 
         const M = /** @type {any} */ (globalThis).GPUMapMode;
@@ -440,6 +438,7 @@ export async function createWebGpuEngine(opts = {}) {
           queryRead?.mapAsync(M.READ),
           stateRead?.mapAsync(M.READ),
         ]);
+        checkAborted(signal, 'run()');
 
         /** @type {number | null} */
         let gpuMs = null;
@@ -459,7 +458,7 @@ export async function createWebGpuEngine(opts = {}) {
         for (let i = 0; i < probabilities.length; i++)
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
         const top = n <= info.maxTopQubits ? topStates(amps, probabilities, n) : [];
-        const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
+        const counts = shots > 0 ? sampleCounts(probabilities, n, shots, seed) : null;
         return {
           numQubits: n, probabilities, top, counts,
           timings: { totalMs: performance.now() - t0, gpuMs },
@@ -470,22 +469,21 @@ export async function createWebGpuEngine(opts = {}) {
     }
   }
 
+  const exclusive = createBusyGuard();
   return {
     info,
 
     parse: parseQasm,
 
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+    /** @param {Circuit} circuit @param {import('./api.js').RunOptions} [opts]
      *  @returns {Promise<RunResult>} */
-    run(circuit, opts = {}) {
-      return inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts));
-    },
+    run: (circuit, opts) =>
+      exclusive(() => inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts))),
 
     /** Warm, repeated timing of the gate pass only; see "Timing method" in docs/dev-notes/WEB.md.
      *  @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
-    benchmark(circuit, opts) {
-      return inErrorScopes(circuit.numQubits, 'benchmark', () => timeRepetitions(circuit, opts));
-    },
+    benchmark: (circuit, opts) =>
+      exclusive(() => inErrorScopes(circuit.numQubits, 'benchmark', () => timeRepetitions(circuit, opts))),
 
     dispose() {
       device.destroy();
