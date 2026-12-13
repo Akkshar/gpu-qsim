@@ -12,8 +12,9 @@
   - A long circuit is split across command buffers so none gets more than about 2^32 amplitude visits of work (64 GiB of memory traffic, an estimated 0.2 s to 0.7 s), far under a typical 2 s OS GPU watchdog. A circuit under that budget is one submit, so `benchmark()` timings stay comparable with the CUDA numbers. Between buffers the engine waits for the GPU, so the page never queues more than one buffer of work.
   - When the device is lost (driver reset, watchdog, `dispose()`), calls in flight reject with an error named `DeviceLostError`, and `info.lost` becomes true. That engine stays dead; `createEngine()` gives a fresh one in the same page.
   - The dense kernel takes up to 6 targets (k = 6 only through `mat`).
-  - Probabilities and shot sampling cover only **n ≤ 20**, where the host reads back all 2^n amplitudes. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
+  - Probabilities cover only **n ≤ 20**, where the host reads back all 2^n amplitudes. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
   - Top states: on WebGPU, `maxTopQubits` is `maxQubits`. Above `maxReadbackQubits`, `run()` finds the top 32 states with a reduction on the GPU (see below) and `probabilities` stays `null`. The CPU engine's `maxTopQubits` equals its `maxReadbackQubits`.
+  - Shot sampling: on WebGPU, `maxSamplingQubits` is `maxQubits`. Above `maxReadbackQubits`, shots are sampled hierarchically on the GPU (see below). The CPU engine's `maxSamplingQubits` equals its `maxReadbackQubits`.
   - `run()` rejects when the GPU reports an out-of-memory, validation or internal error, or when the device is lost, instead of resolving with timings.
   - `readback: false` skips the readback and the reduction and reports timings only.
 - **CPU reference engine:** a small, plain JS state-vector simulator, intended for n ≤ 16. It serves three purposes:
@@ -45,7 +46,7 @@ The UI uses only this interface.
  *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
  *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
- *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
+ *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
  *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
@@ -53,13 +54,17 @@ The UI uses only this interface.
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability, then index; [] when readback is false
- *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
- *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms and the top-state reduction; gpuMs is the gate pass only
+ *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0 (also when readback is false); keys inserted in ascending state order (JS still lists index-like keys such as '11' first)
+ *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms, the top-state reduction and sampling; gpuMs is the gate pass only
  *    fusion: FusionInfo | null,               // null when fuse is 0
  *  }} RunResult
  *  Above info.maxReadbackQubits (WebGPU only), `top` is found by a reduction on the GPU, which reads
  *  back at most 32 KiB of candidates and the winners' amplitudes, never the state; `probabilities` is null.
- *  States below probability 1e-12 are never in `top`. */
+ *  States below probability 1e-12 are never in `top`.
+ *  Shots above info.maxReadbackQubits (WebGPU only) are sampled on the GPU: it reads back one f32 sum
+ *  per block of 1024 amplitudes (1 MiB at 28 qubits) and one u32 state index per shot. The uniforms
+ *  come from the same seeded stream as on the CPU path, so a seed still gives the same counts twice.
+ *  At or below the limit, both engines sample on the host and give identical counts for a seed. */
 /** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
@@ -110,6 +115,16 @@ For `maxReadbackQubits < n <= maxQubits`, `run()` adds a compute pass after the 
 
 The order is a strict total order (probability descending, then index ascending), so the top 32 of the union of per-workgroup top-32 lists is the exact top 32. Probabilities are non-negative, so their f32 bits compare as `u32`. The first pass allocates `2^n / 4096 × 256 B` of candidates on the GPU (16 MiB at 28 qubits).
 
+### Shot sampling above the readback limit
+
+For `shots > 0` and `maxReadbackQubits < n <= maxQubits` (with or without `readback: false`), `run()` samples in two steps. The kernels are `SAMPLE_SHADER` in `engine/webgpu.js`:
+
+1. `block_sums`, in a compute pass after the gate pass: one workgroup of 256 invocations per block of 1024 amplitudes builds the block's f32 inclusive prefix in workgroup memory and stores the block total. The host reads back the totals (4 B per block, 1 MiB at 28 qubits).
+2. `drawBlockShots` in `engine/random.js`: the host builds an f64 prefix over the blocks and draws `u = rng() * total` from the same mulberry32 stream as `sampleCounts`, so the same seed gives the same uniforms. Each shot goes to the first block whose cumulative sum exceeds `u`, with the residual `u` minus the blocks before it, rounded *down* to f32. Shots are grouped by block.
+3. `sample_blocks`, in a second submit: one workgroup per block that got shots rebuilds that block's prefix and binary-searches each residual for the first state whose prefix exceeds it. A residual that rounding leaves at or above the block total picks the block's last state with nonzero probability. The host reads back one `u32` index per shot (4 MB at 1,000,000 shots) and counts them.
+
+Rounding the residual down keeps every comparison with an f32 prefix the same as with the exact residual. So when the sums are exact (Bell, GHZ, any dyadic distribution), each shot lands on the state the host path would pick; otherwise the two differ only where f32 sums differ from the host's f64 prefix. Tests use `sampleBlockQubits` to make the blocks small, so small states have many.
+
 ### Timing method
 
 `run()`'s `timings.totalMs` comes from one cold run. It includes buffer allocation, the matrix upload, the dispatch, the readback and building the top states, so it should not be compared with the CUDA numbers. Use `benchmark()` for that comparison.
@@ -142,5 +157,5 @@ The order is a strict total order (probability descending, then index ascending)
 ### W2: speed and comparison (ticketed later)
 
 - Port the fusion pass (`src/fusion/fuse.cpp`) (done, see Fusion).
-- Reductions on the GPU for n > 20: top-k (done, see Top states above the readback limit) and sampling.
+- Reductions on the GPU for n > 20: top-k (done, see Top states above the readback limit) and sampling (done, see Shot sampling above the readback limit).
 - An in-browser benchmark against the CUDA numbers in `docs/m4_results.json`, plus a comparison page.

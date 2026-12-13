@@ -33,11 +33,11 @@ test('a small chunk takes several passes; a bad chunk throws', () => {
   assert.throws(() => topReductionPlan(12, 100), /multiple of 32/);
 });
 
-test('gpuLimits: top states up to maxQubits, readback and sampling up to 20 or the lowered limit', () => {
+test('gpuLimits: top states and sampling up to maxQubits, readback up to 20 or the lowered limit', () => {
   assert.deepEqual(gpuLimits(24),
-    { maxQubits: 24, maxReadbackQubits: 20, maxTopQubits: 24, maxSamplingQubits: 20 });
+    { maxQubits: 24, maxReadbackQubits: 20, maxTopQubits: 24, maxSamplingQubits: 24 });
   assert.deepEqual(gpuLimits(24, 4),
-    { maxQubits: 24, maxReadbackQubits: 4, maxTopQubits: 24, maxSamplingQubits: 4 });
+    { maxQubits: 24, maxReadbackQubits: 4, maxTopQubits: 24, maxSamplingQubits: 24 });
   assert.deepEqual(gpuLimits(16, 30),
     { maxQubits: 16, maxReadbackQubits: 16, maxTopQubits: 16, maxSamplingQubits: 16 });
 });

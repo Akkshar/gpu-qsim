@@ -65,7 +65,8 @@ export async function check(circuit, maxWorkgroupsPerDimension, fuse) {
   };
 }
 
-/** @typedef {{ maxReadbackQubits?: number, topChunk?: number, maxWorkgroupsPerDimension?: number }} TopOptions */
+/** @typedef {{ maxReadbackQubits?: number, topChunk?: number, maxWorkgroupsPerDimension?: number,
+ *              sampleBlockQubits?: number }} TopOptions */
 
 /** @type {Map<string, { engine: Engine, reads: [string, number][] }>} */
 const topEngines = new Map();
@@ -180,6 +181,21 @@ export async function sampleBoth(circuit, shots, seed) {
   return { gpu: gpu.counts, cpu: cpu.counts };
 }
 
+/** Counts from a WebGPU engine with test options (readbacks traced) and, up to 16 qubits, from the
+ *  CPU engine, for the same shots and seed.
+ *  @param {Circuit} circuit @param {number} shots @param {number} seed @param {TopOptions} opts
+ *  @param {{ readback?: boolean }} [runOpts] */
+export async function sampleCompare(circuit, shots, seed, opts, runOpts) {
+  const { engine, reads } = await topEngineFor(opts);
+  reads.length = 0;
+  const r = await engine.run(circuit, { ...runOpts, shots, seed });
+  const cpu = circuit.numQubits <= 16 ? (await createCpuEngine().run(circuit, { shots, seed })).counts : null;
+  return {
+    gpu: r.counts, cpu, reads: [...reads], top: r.top.length,
+    probabilities: r.probabilities === null ? null : r.probabilities.length, info: engine.info,
+  };
+}
+
 /** Parse the same QASM text on the WebGPU and CPU engines.
  *  @param {string} source */
 export async function parseBoth(source) {
@@ -190,7 +206,7 @@ export async function parseBoth(source) {
 
 /** Runs a state twice the device's buffer limit on an engine whose maxQubits is raised past it, then
  *  a small circuit on the same engine. Returns each outcome as an error message or null.
- *  @param {{ readback?: boolean }} opts */
+ *  @param {{ readback?: boolean, shots?: number }} opts */
 export async function forcedGpuError(opts) {
   const real = await engineFor(undefined);
   const big = real.info.optInMaxQubits;

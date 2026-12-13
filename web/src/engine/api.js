@@ -21,7 +21,7 @@
  *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
  *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
- *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
+ *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
  *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
@@ -31,13 +31,17 @@
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability, then index; [] when readback is false
- *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
- *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms and the top-state reduction; gpuMs is the gate pass only
+ *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0 (also when readback is false); keys inserted in ascending state order (JS still lists index-like keys such as '11' first)
+ *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms, the top-state reduction and sampling; gpuMs is the gate pass only
  *    fusion: FusionInfo | null,               // null when fuse is 0
  *  }} RunResult
  *  Above info.maxReadbackQubits (WebGPU only), `top` is found by a reduction on the GPU, which reads
  *  back at most 32 KiB of candidates and the winners' amplitudes, never the state; `probabilities` is null.
- *  States below probability 1e-12 are never in `top`. */
+ *  States below probability 1e-12 are never in `top`.
+ *  Shots above info.maxReadbackQubits (WebGPU only) are sampled on the GPU: it reads back one f32 sum
+ *  per block of 1024 amplitudes (1 MiB at 28 qubits) and one u32 state index per shot. The uniforms
+ *  come from the same seeded stream as on the CPU path, so a seed still gives the same counts twice.
+ *  At or below the limit, both engines sample on the host and give identical counts for a seed. */
 /** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
  *  fuse: 0 = off (default); 1..6 = max qubits per fused block, strategy 'best' (as qsim_cli --fuse K).

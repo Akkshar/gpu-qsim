@@ -8,7 +8,7 @@
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
 import { gpuLimits, sizeInfo, checkedMaxQubits } from './limits.js';
-import { checkShots, sampleCounts } from './random.js';
+import { checkShots, countIndices, drawBlockShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 import { applyFusion, fuseOption } from './fusion.js';
 
@@ -41,6 +41,12 @@ const REDUCE_PARAMS_BYTES = 16; // size of struct ReduceParams
 const NO_INDEX = 0xffffffff;
 /** Most bytes the top-state path reads back for any n: the candidates plus TOP_K amplitudes. */
 export const TOP_READBACK_MAX_BYTES = TOP_CHUNK * CANDIDATE_BYTES + TOP_K * 8;
+// Shots above the readback limit: the GPU sums the probabilities of each block of 2^SAMPLE_BLOCK_QUBITS
+// amplitudes (1 MiB of block sums at 28 qubits), the host draws the shots over the blocks, and one
+// workgroup per block that got shots finds each shot's state inside it.
+const SAMPLE_BLOCK_QUBITS = 10;
+const SAMPLE_WG = 256;
+const SAMPLE_PARAMS_BYTES = 16; // size of struct SampleParams
 
 /** Thrown by engine calls when the GPU device is lost (driver reset, watchdog, dispose()).
  *  Recognise it by `err.name === 'DeviceLostError'`. */
@@ -229,6 +235,95 @@ fn top_cands(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
 }
 `;
 
+// Hierarchical sampling. Both kernels build the same f32 inclusive prefix of one block's
+// probabilities in workgroup memory: each invocation sums a contiguous chunk in order, then the
+// chunk totals are scanned. block_sums stores each block's total; sample_blocks takes the blocks
+// that got shots, with each shot's residual (the host's uniform minus the blocks before it, rounded
+// down to f32), and picks the first state whose prefix exceeds the residual. When rounding leaves a
+// residual at or above the block's total, it picks the block's last state with nonzero probability.
+const SAMPLE_SHADER = /* wgsl */ `
+struct SampleParams {
+  len: u32,     // amplitudes per block: a power of two, at most MAX_BLOCK
+  groups: u32,  // workgroups that do work: blocks (block_sums) or blocks with shots (sample_blocks)
+  pad0: u32,
+  pad1: u32,
+}
+
+@group(0) @binding(0) var<storage, read> amps: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read_write> sums: array<f32>;
+@group(0) @binding(2) var<storage, read> hits: array<vec4<u32>>;  // block, first shot, end shot, unused
+@group(0) @binding(3) var<storage, read> residuals: array<f32>;
+@group(0) @binding(4) var<storage, read_write> picks: array<u32>;
+@group(0) @binding(5) var<uniform> sp: SampleParams;
+
+const SWG: u32 = ${SAMPLE_WG}u;
+const MAX_BLOCK: u32 = ${1 << SAMPLE_BLOCK_QUBITS}u;
+
+var<workgroup> pre: array<f32, MAX_BLOCK>;
+var<workgroup> part: array<f32, SWG>;
+var<workgroup> last_nz: atomic<u32>;  // workgroup memory starts zeroed
+
+// Fill pre[0 .. sp.len) with the inclusive prefix of block g's probabilities; returns its total.
+fn scan_block(g: u32, lid: u32) -> f32 {
+  let base = g * sp.len;
+  let chunk = (sp.len + SWG - 1u) / SWG;
+  let lo = min(lid * chunk, sp.len);
+  let hi = min(lo + chunk, sp.len);
+  var s = 0.0;
+  for (var i = lo; i < hi; i++) {
+    let a = amps[base + i];
+    let p = dot(a, a);
+    if (p > 0.0) { atomicMax(&last_nz, i); }
+    s += p;
+    pre[i] = s;
+  }
+  part[lid] = s;
+  workgroupBarrier();
+  for (var off = 1u; off < SWG; off *= 2u) {
+    var v = part[lid];
+    if (lid >= off) { v += part[lid - off]; }
+    workgroupBarrier();
+    part[lid] = v;
+    workgroupBarrier();
+  }
+  if (lid > 0u) {
+    let before = part[lid - 1u];
+    for (var i = lo; i < hi; i++) { pre[i] += before; }
+  }
+  workgroupBarrier();
+  return part[SWG - 1u];
+}
+
+@compute @workgroup_size(SWG)
+fn block_sums(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+              @builtin(num_workgroups) nwg: vec3<u32>) {
+  let g = wid.y * nwg.x + wid.x;
+  if (g >= sp.groups) { return; }
+  let total = scan_block(g, lid.x);
+  if (lid.x == 0u) { sums[g] = total; }
+}
+
+@compute @workgroup_size(SWG)
+fn sample_blocks(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+                 @builtin(num_workgroups) nwg: vec3<u32>) {
+  let g = wid.y * nwg.x + wid.x;
+  if (g >= sp.groups) { return; }
+  let h = hits[g];
+  scan_block(h.x, lid.x);
+  let fallback = atomicLoad(&last_nz);
+  for (var s = h.y + lid.x; s < h.z; s += SWG) {
+    let r = residuals[s];
+    var lo = 0u;
+    var hi = sp.len;
+    while (lo < hi) {
+      let mid = (lo + hi) / 2u;
+      if (pre[mid] > r) { hi = mid; } else { lo = mid + 1u; }
+    }
+    picks[s] = h.x * sp.len + select(lo, fallback, lo == sp.len);
+  }
+}
+`;
+
 /** The reduction passes for 2^n amplitudes: pass i reduces `count` inputs with `groups`
  *  workgroups to `groups * TOP_K` candidates, and the last pass leaves `readbackEntries`.
  *  @param {number} n @param {number} [chunk] @returns {{ passes: { count: number, groups: number }[], readbackEntries: number }} */
@@ -300,10 +395,12 @@ function topStates(amps, prob, n) {
  *  a real GPU error; createEngine() never sets it. `maxQubits` is the opt-in cap (24, 26 or 28), within
  *  the device limits. `submitBudget` lowers SUBMIT_BUDGET so tests can split small circuits.
  *  Also for tests: `maxReadbackQubits` lowers the readback limit so the GPU top-state path runs at
- *  small n, `topChunk` lowers TOP_CHUNK so it takes several passes, and `traceReadback` is called
- *  with the size of every buffer the engine reads back.
+ *  small n, `topChunk` lowers TOP_CHUNK so it takes several passes, `sampleBlockQubits` (1 to 10)
+ *  shrinks the sampling blocks so small states have many, and `traceReadback` is called with the
+ *  size of every buffer the engine reads back.
  *  @param {{ maxQubits?: number, maxWorkgroupsPerDimension?: number, testMaxQubits?: number, submitBudget?: number,
- *            maxReadbackQubits?: number, topChunk?: number, traceReadback?: (what: string, bytes: number) => void }} [opts]
+ *            maxReadbackQubits?: number, topChunk?: number, sampleBlockQubits?: number,
+ *            traceReadback?: (what: string, bytes: number) => void }} [opts]
  *  @returns {Promise<Engine | null>} */
 export async function createWebGpuEngine(opts = {}) {
   /** @type {any} */
@@ -340,6 +437,9 @@ export async function createWebGpuEngine(opts = {}) {
   const submitBudget = opts.submitBudget ?? SUBMIT_BUDGET;
   const topChunk = opts.topChunk ?? TOP_CHUNK;
   topReductionPlan(0, topChunk); // checks topChunk
+  const sampleBlockQubits = opts.sampleBlockQubits ?? SAMPLE_BLOCK_QUBITS;
+  if (!Number.isInteger(sampleBlockQubits) || sampleBlockQubits < 1 || sampleBlockQubits > SAMPLE_BLOCK_QUBITS)
+    throw new Error(`sampleBlockQubits must be 1 to ${SAMPLE_BLOCK_QUBITS}`);
   const trace = opts.traceReadback ?? (() => {});
   const maxPerDim = Math.min(
     opts.maxWorkgroupsPerDimension ?? Infinity, limits.maxComputeWorkgroupsPerDimension);
@@ -366,12 +466,16 @@ export async function createWebGpuEngine(opts = {}) {
   const module = device.createShaderModule({ code: SHADER });
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
   const reduceModule = device.createShaderModule({ code: REDUCE_SHADER });
-  const [pipe1, pipeK, topAmps, topCands] = await Promise.all([
+  const sampleModule = device.createShaderModule({ code: SAMPLE_SHADER });
+  const [pipe1, pipeK, topAmps, topCands, blockSums, sampleBlocks] = await Promise.all([
     ...['apply_1t', 'apply_kt'].map((entryPoint) => device.createComputePipelineAsync({
       layout: pipelineLayout, compute: { module, entryPoint },
     })),
     ...['top_amps', 'top_cands'].map((entryPoint) => device.createComputePipelineAsync({
       layout: 'auto', compute: { module: reduceModule, entryPoint },
+    })),
+    ...['block_sums', 'sample_blocks'].map((entryPoint) => device.createComputePipelineAsync({
+      layout: 'auto', compute: { module: sampleModule, entryPoint },
     })),
   ]);
 
@@ -577,6 +681,81 @@ export async function createWebGpuEngine(opts = {}) {
       .sort((a, b) => b.probability - a.probability || a.index - b.index);
   }
 
+  /** A uniform buffer holding SampleParams. @param {number} len @param {number} groups @param {any[]} temps */
+  function sampleParams(len, groups, temps) {
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const buf = device.createBuffer({ size: SAMPLE_PARAMS_BYTES, usage: B.UNIFORM | B.COPY_DST });
+    temps.push(buf);
+    device.queue.writeBuffer(buf, 0, new Uint32Array([len, groups, 0, 0]));
+    return buf;
+  }
+
+  /** @param {any} pipeline @param {Record<number, any>} buffers by binding */
+  function bindBuffers(pipeline, buffers) {
+    return device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: Object.entries(buffers).map(([binding, buffer]) => ({ binding: Number(binding), resource: { buffer } })),
+    });
+  }
+
+  /** Amplitudes per sampling block for an n-qubit state. @param {number} n */
+  function sampleBlockLength(n) {
+    return 2 ** Math.min(n, sampleBlockQubits);
+  }
+
+  /** Encode the block sums of `state` in their own compute pass and copy them to a mappable buffer,
+   *  which it returns. @param {any} encoder @param {any} state @param {number} n @param {any[]} temps */
+  function encodeBlockSums(encoder, state, n, temps) {
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const len = sampleBlockLength(n);
+    const blocks = 2 ** n / len;
+    const sums = device.createBuffer({ size: 4 * blocks, usage: B.STORAGE | B.COPY_SRC });
+    const read = device.createBuffer({ size: 4 * blocks, usage: B.MAP_READ | B.COPY_DST });
+    temps.push(sums, read);
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(blockSums);
+    pass.setBindGroup(0, bindBuffers(blockSums, { 0: state, 1: sums, 5: sampleParams(len, blocks, temps) }));
+    pass.dispatchWorkgroups(...gridOf(blocks));
+    pass.end();
+    encoder.copyBufferToBuffer(sums, 0, read, 0, 4 * blocks);
+    return read;
+  }
+
+  /** Draw the shots over the mapped block sums on the host, find their states on the GPU, and count them.
+   *  @param {any} sumsRead mapped @param {any} state @param {number} n @param {number} shots
+   *  @param {number | undefined} seed @param {any[]} temps @returns {Promise<Record<string, number>>} */
+  async function countsFromBlocks(sumsRead, state, n, shots, seed, temps) {
+    const sums = new Float32Array(sumsRead.getMappedRange().slice(0));
+    trace('sample-block-sums', sums.byteLength);
+    const { blocks, starts, residuals } = drawBlockShots(sums, shots, seed);
+    const hits = new Uint32Array(4 * blocks.length);
+    blocks.forEach((b, j) => hits.set([b, starts[j], starts[j + 1]], 4 * j));
+
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const M = /** @type {any} */ (globalThis).GPUMapMode;
+    const hitBuf = device.createBuffer({ size: hits.byteLength, usage: B.STORAGE | B.COPY_DST });
+    const resBuf = device.createBuffer({ size: residuals.byteLength, usage: B.STORAGE | B.COPY_DST });
+    const pickBuf = device.createBuffer({ size: 4 * shots, usage: B.STORAGE | B.COPY_SRC });
+    const pickRead = device.createBuffer({ size: 4 * shots, usage: B.MAP_READ | B.COPY_DST });
+    temps.push(hitBuf, resBuf, pickBuf, pickRead);
+    device.queue.writeBuffer(hitBuf, 0, hits);
+    device.queue.writeBuffer(resBuf, 0, residuals);
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(sampleBlocks);
+    pass.setBindGroup(0, bindBuffers(sampleBlocks, {
+      0: state, 2: hitBuf, 3: resBuf, 4: pickBuf, 5: sampleParams(sampleBlockLength(n), blocks.length, temps),
+    }));
+    pass.dispatchWorkgroups(...gridOf(blocks.length));
+    pass.end();
+    encoder.copyBufferToBuffer(pickBuf, 0, pickRead, 0, 4 * shots);
+    device.queue.submit([encoder.finish()]);
+    await pickRead.mapAsync(M.READ);
+    const picks = new Uint32Array(pickRead.getMappedRange().slice(0));
+    trace('sample-picks', picks.byteLength);
+    return countIndices(picks, n);
+  }
+
   /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
   async function timeRepetitions(circuit, opts) {
     const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
@@ -667,8 +846,10 @@ export async function createWebGpuEngine(opts = {}) {
       checkShots(shots, n, info.maxSamplingQubits);
       // Sampling needs the probabilities, so shots force the readback.
       const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
-      // Above the readback limit, the top states come from a reduction on the GPU.
+      // Above the readback limit, the top states come from a reduction on the GPU, and shots are
+      // sampled hierarchically (block sums on the GPU, draws on the host, states on the GPU).
       const gpuTop = opts.readback !== false && n > info.maxReadbackQubits;
+      const gpuSample = shots > 0 && n > info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const { circuit: toRun, fusion } = applyFusion(circuit, fuseOption(opts.fuse));
       const ops = toRun.ops;
@@ -695,7 +876,7 @@ export async function createWebGpuEngine(opts = {}) {
         });
 
         /** @type {any} */
-        let querySet = null, queryRead = null, stateRead = null, candRead = null;
+        let querySet = null, queryRead = null, stateRead = null, candRead = null, sumsRead = null;
         if (timestamps) {
           querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
           temps.push(querySet);
@@ -714,6 +895,7 @@ export async function createWebGpuEngine(opts = {}) {
             encoder.copyBufferToBuffer(state, 0, stateRead, 0, bytes);
           }
           if (gpuTop) candRead = encodeTop(encoder, state, n, temps);
+          if (gpuSample) sumsRead = encodeBlockSums(encoder, state, n, temps);
         });
 
         const M = /** @type {any} */ (globalThis).GPUMapMode;
@@ -722,6 +904,7 @@ export async function createWebGpuEngine(opts = {}) {
           queryRead?.mapAsync(M.READ),
           stateRead?.mapAsync(M.READ),
           candRead?.mapAsync(M.READ),
+          sumsRead?.mapAsync(M.READ),
         ]);
 
         /** @type {number | null} */
@@ -734,8 +917,9 @@ export async function createWebGpuEngine(opts = {}) {
         }
         if (!stateRead) {
           const top = candRead ? await topFromCandidates(candRead, state, n, temps) : [];
+          const counts = sumsRead ? await countsFromBlocks(sumsRead, state, n, shots, opts.seed, temps) : null;
           return {
-            numQubits: n, probabilities: null, top, counts: null,
+            numQubits: n, probabilities: null, top, counts,
             timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
           };
         }
