@@ -25,15 +25,20 @@
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
  *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
+/** @typedef {{ maxQubits: number, opsIn: number, opsOut: number, ms: number }} FusionInfo
+ *  What the `fuse` option did: ops before and after, and the host time spent fusing. */
 /** @typedef {{
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability; [] when there is no readback
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
- *    timings: { totalMs: number, gpuMs: number | null },
+ *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms
+ *    fusion: FusionInfo | null,               // null when fuse is 0
  *  }} RunResult */
-/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
+/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
+ *  fuse: 0 = off (default); 1..6 = max qubits per fused block, strategy 'best' (as qsim_cli --fuse K).
+ *  Other values throw. Fusion runs once per call, outside the timed repetitions.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
  *  named 'AbortError'. */
 /** @typedef {{
@@ -44,11 +49,12 @@
  *    gpuMs: number[] | null,  // per repetition, from timestamp queries (NaN where one is unusable); null when info.gpuTimestamps is false
  *    medianMs: number,        // median of wallMs (the number to compare with CUDA)
  *    minMs: number,           // min of wallMs
+ *    fusion: FusionInfo | null,  // null when fuse is 0; opsRun equals fusion.opsOut otherwise
  *  }} BenchmarkResult */
 /** @typedef {{
  *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
- *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
+ *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean, fuse?: number }): Promise<RunResult>,
  *    benchmark(circuit: Circuit, opts?: BenchmarkOptions): Promise<BenchmarkResult>,
  *    dispose(): void,
  *  }} Engine */

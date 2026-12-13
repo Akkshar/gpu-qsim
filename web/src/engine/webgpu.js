@@ -10,6 +10,7 @@ import { parse as parseQasm } from './qasm.js';
 import { hostLimits, sizeInfo, checkedMaxQubits, stateBytes } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
+import { applyFusion, fuseOption } from './fusion.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -364,14 +365,15 @@ export async function createWebGpuEngine(opts = {}) {
 
   /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
   async function timeRepetitions(circuit, opts) {
-    const { reps, warmup, signal } = benchmarkOptions(opts);
+    const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
     checkAborted(signal);
     const n = circuit.numQubits;
     if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
     if (n > maxQubits) throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
     const B = /** @type {any} */ (globalThis).GPUBufferUsage;
     const M = /** @type {any} */ (globalThis).GPUMapMode;
-    const ops = circuit.ops;
+    const { circuit: toRun, fusion } = applyFusion(circuit, fuse);
+    const ops = toRun.ops;
     const { mats, params } = packOps(ops, n);
     const bytes = 8 * 2 ** n;
     const state = device.createBuffer({ size: bytes, usage: B.STORAGE | B.COPY_DST });
@@ -432,13 +434,13 @@ export async function createWebGpuEngine(opts = {}) {
         }
         if (i >= warmup) wallMs.push(ms);
       }
-      return benchmarkResult(n, ops.length, wallMs, timestamps ? gpuMs : null);
+      return benchmarkResult(n, ops.length, wallMs, timestamps ? gpuMs : null, fusion);
     } finally {
       for (const t of temps) t.destroy();
     }
   }
 
-  /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} opts
+  /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean, fuse?: number }} opts
    *  @returns {Promise<RunResult>} */
   async function execute(circuit, opts) {
     {
@@ -452,7 +454,8 @@ export async function createWebGpuEngine(opts = {}) {
       // Sampling needs the probabilities, so shots force the readback.
       const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
-      const ops = circuit.ops;
+      const { circuit: toRun, fusion } = applyFusion(circuit, fuseOption(opts.fuse));
+      const ops = toRun.ops;
 
       const { mats, params } = packOps(ops, n);
 
@@ -513,7 +516,7 @@ export async function createWebGpuEngine(opts = {}) {
         if (!stateRead)
           return {
             numQubits: n, probabilities: null, top: [], counts: null,
-            timings: { totalMs: performance.now() - t0, gpuMs },
+            timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
           };
 
         const amps = new Float32Array(stateRead.getMappedRange().slice(0));
@@ -524,7 +527,7 @@ export async function createWebGpuEngine(opts = {}) {
         const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
         return {
           numQubits: n, probabilities, top, counts,
-          timings: { totalMs: performance.now() - t0, gpuMs },
+          timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
         };
       } finally {
         for (const t of temps) t.destroy();
@@ -537,7 +540,7 @@ export async function createWebGpuEngine(opts = {}) {
 
     parse: (text) => parseQasm(text, info.maxQubits),
 
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean, fuse?: number }} [opts]
      *  @returns {Promise<RunResult>} */
     run(circuit, opts = {}) {
       return inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts));

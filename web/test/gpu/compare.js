@@ -37,9 +37,10 @@ export async function info() {
 }
 
 /** Compare one circuit with the CPU reference.
- *  @param {Circuit} circuit @param {number} [maxWorkgroupsPerDimension] */
-export async function check(circuit, maxWorkgroupsPerDimension) {
-  const r = await (await engineFor(maxWorkgroupsPerDimension)).run(circuit);
+ *  The reference is always the unfused CPU simulation.
+ *  @param {Circuit} circuit @param {number} [maxWorkgroupsPerDimension] @param {number} [fuse] */
+export async function check(circuit, maxWorkgroupsPerDimension, fuse) {
+  const r = await (await engineFor(maxWorkgroupsPerDimension)).run(circuit, { fuse });
   const state = simulate(circuit);
   const size = 2 ** circuit.numQubits;
   const p = (/** @type {number} */ i) => state[2 * i] ** 2 + state[2 * i + 1] ** 2;
@@ -60,7 +61,7 @@ export async function check(circuit, maxWorkgroupsPerDimension) {
   return {
     maxProbErr, maxAmpErr, sorted,
     topLen: r.top.length, expectedTopLen: Math.min(32, expectedTopLen),
-    topIndices: r.top.map((s) => s.index), timings: r.timings, counts: r.counts,
+    topIndices: r.top.map((s) => s.index), timings: r.timings, counts: r.counts, fusion: r.fusion,
   };
 }
 
@@ -72,9 +73,15 @@ export async function checkNamed(name) {
 }
 
 /** @param {number} n @param {number} numOps @param {number} seed @param {number} maxMat
- *  @param {number} [maxWorkgroupsPerDimension] */
-export async function checkRandom(n, numOps, seed, maxMat, maxWorkgroupsPerDimension) {
-  return check(randomCircuit(n, numOps, seed, maxMat), maxWorkgroupsPerDimension);
+ *  @param {number} [maxWorkgroupsPerDimension] @param {number} [fuse] */
+export async function checkRandom(n, numOps, seed, maxMat, maxWorkgroupsPerDimension, fuse) {
+  return check(randomCircuit(n, numOps, seed, maxMat), maxWorkgroupsPerDimension, fuse);
+}
+
+/** benchmark() with a fuse option on the WebGPU engine. @param {Circuit} circuit @param {number} fuse */
+export async function benchmarkFused(circuit, fuse) {
+  const r = await (await engineFor(undefined)).benchmark(circuit, { reps: 2, warmup: 0, fuse });
+  return { opsRun: r.opsRun, fusion: r.fusion, medianMs: r.medianMs };
 }
 
 /** Run without comparing; returns the result minus the big arrays.
