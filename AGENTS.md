@@ -24,6 +24,7 @@ Labels carry the state of each issue:
 | `needs:human` | Stopped, on an issue or a PR; the owner has to answer a question or decide first |
 | `model:opus` | Claude Code uses Opus for this ticket (the default is Sonnet) |
 | `review:approved` / `review:changes` | On a PR: the verdict of the latest agent review |
+| `review:owner` | On a ticket or its PR: once approved with CI green, the PR waits for the owner's `/ship` comment instead of merging |
 
 ### Rules
 
@@ -61,11 +62,19 @@ A dispatcher on the owner's machine polls the board every 2 minutes. It moves op
 
 ### Review loop
 
-Every PR from an `agent/<issue>-...` branch goes through this loop without the owner:
+Every PR from an `agent/<issue>-...` branch goes through this loop without the owner. When a PR changes `web/`, the dispatcher first posts a link that previews the branch in a browser, so the owner can follow along.
 
 1. **Review.** Once CI has finished on a new head commit, the other agent reviews the PR: it reads the ticket and the diff and runs the checks. The dispatcher posts the review as `[agent:<name>] **Review, round <n>: approved**` (or `changes requested`) and sets `review:approved` or `review:changes`. Blocking points name the file and line and what to change. Style preferences and ideas beyond the ticket are nits, not blockers.
-2. **Fix.** After changes are requested, a CI check fails, or the branch conflicts with `main`, the author comes back, in its earlier session when it can. It fixes what is right and pushes to the same branch (never force-push). The dispatcher posts its reply as `[agent:<name>] **Fix after ...**`: what changed, and why anything didn't. Then the reviewer checks the new commit.
+2. **Fix.** The author comes back, in its earlier session when it can, when:
+   - changes are requested;
+   - a CI check fails;
+   - the branch conflicts with `main`;
+   - or the owner comments on the PR. The owner's comments are instructions and outrank the reviewer's points. A comment that only asks a question gets an answer and no commit.
+
+   The author fixes what is right and pushes to the same branch (never force-push). The dispatcher posts its reply as `[agent:<name>] **Fix after ...**`: what changed, and why anything didn't. Then the reviewer checks the new commit, including what the owner asked for.
 3. **Merge.** When the latest review approves the current head commit and CI is green, the dispatcher squash-merges the PR. That closes the ticket and unblocks the tickets waiting on it. Every merge is logged on the pinned "Automation log" issue. Agents themselves never merge.
+
+   If the PR or its ticket has `review:owner`, the dispatcher instead posts that the PR is ready and waits for the owner. The owner comments `/ship` to merge it, or comments what to change.
 4. **Owner.** The PR gets `needs:human` instead when:
    - the reviewer still asks for changes after 3 rounds;
    - the author's reply ends with the line `NEEDS: HUMAN`, because a point needs the owner's decision or asks for work outside the ticket;
