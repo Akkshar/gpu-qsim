@@ -49,10 +49,24 @@ The UI uses only this interface.
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
  *    timings: { totalMs: number, gpuMs: number | null },
  *  }} RunResult */
+/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
+ *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
+ *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
+ *  named 'AbortError'. */
+/** @typedef {{
+ *    numQubits: number,
+ *    opsRun: number,          // ops dispatched per repetition
+ *    reps: number,
+ *    wallMs: number[],        // per repetition: host clock from encode/submit to GPU done
+ *    gpuMs: number[] | null,  // per repetition, from timestamp queries (NaN where one is unusable); null when info.gpuTimestamps is false
+ *    medianMs: number,        // median of wallMs (the number to compare with CUDA)
+ *    minMs: number,           // min of wallMs
+ *  }} BenchmarkResult */
 /** @typedef {{
  *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
  *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
+ *    benchmark(circuit: Circuit, opts?: BenchmarkOptions): Promise<BenchmarkResult>,
  *    dispose(): void,
  *  }} Engine */
 
@@ -60,6 +74,15 @@ The UI uses only this interface.
  *  @param {{ prefer?: 'webgpu' | 'cpu' }} [opts] @returns {Promise<Engine>} */
 export async function createEngine(opts) {}
 ```
+
+### Timing method
+
+`run()`'s `timings.totalMs` comes from one cold run. It includes buffer allocation, the matrix upload, the dispatch, the readback and building the top states, so it should not be compared with the CUDA numbers. Use `benchmark()` for that comparison.
+
+`benchmark()` allocates the state, matrix and params buffers once and uploads the matrices once. Before each repetition it resets the state to |0…0⟩ and waits for that to finish, outside the timed region. It then times, on the host clock (`performance.now()`), encoding the gate pass, submitting it and waiting for `onSubmittedWorkDone`. There is no readback, top or sampling. `warmup` untimed runs come first, and `medianMs` is the median of the `reps` timed repetitions (default 5, after 1 warmup). `gpuMs` holds the timestamp-query durations of the same passes where the browser supports them.
+
+- **Same as CUDA** (`bench/m4_bench.py`, `tools/qsim_cli.cpp`): warm runs on a state that is allocated once, a host clock around run + sync, only the gate pass, no readback.
+- **Different:** CUDA takes the min of 2 runs per round and the median of 3 rounds, while `medianMs` is the median of `reps` single runs and `minMs` is their min. The WebGPU timing also includes command encoding and submission, and browsers may coarsen `performance.now()` and add scheduling latency to `onSubmittedWorkDone`, so small circuits are noisier than the CUDA numbers.
 
 ## Milestones
 
