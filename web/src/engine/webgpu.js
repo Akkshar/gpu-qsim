@@ -26,9 +26,10 @@ const MIN_PROBABILITY = 1e-12;
 const WORKGROUP_SIZE = 64;
 const PARAMS_BYTES = 80; // size of struct Params below
 // One command buffer gets at most this much work, in amplitudes touched (2^n per one-target op, 2^(k-1)
-// times that for a dense k-target op). 2^33 is 4 GiB of state read and written, about 0.1 s to 0.5 s
-// on a GPU with 100 to 400 GB/s of memory bandwidth, well under a typical 2 s OS watchdog.
-const SUBMIT_BUDGET = 2 ** 33;
+// times that for a dense k-target op). 2^32 amplitudes of 8 B, read and written, is 64 GiB of memory
+// traffic: about 0.2 s to 0.7 s on a GPU with 100 to 400 GB/s, under a typical 2 s OS watchdog. That
+// is an estimate from bandwidth; it has not been timed on a 28-qubit QFT (see the QSIM_LARGE test).
+const SUBMIT_BUDGET = 2 ** 32;
 
 /** Thrown by engine calls when the GPU device is lost (driver reset, watchdog, dispose()).
  *  Recognise it by `err.name === 'DeviceLostError'`. */
@@ -193,10 +194,13 @@ export async function createWebGpuEngine(opts = {}) {
     },
   });
   let lost = false;
+  /** @type {DeviceLostError | null} */
+  let lostError = null;
   // Rejects with DeviceLostError when the device is lost, so calls in flight don't wait on a dead queue.
   const lostRejection = device.lost.then((/** @type {any} */ l) => {
     lost = true;
-    throw new DeviceLostError(l?.reason, l?.message);
+    lostError = new DeviceLostError(l?.reason, l?.message);
+    throw lostError;
   });
   lostRejection.catch(() => {});
 
@@ -279,6 +283,7 @@ export async function createWebGpuEngine(opts = {}) {
   async function submitOps(ops, n, bindGroup, querySet, finish) {
     const runs = splitOps(ops, n);
     for (const [r, [start, end]] of runs.entries()) {
+      if (lost) throw lostError ?? new DeviceLostError();
       const first = r === 0, last = r === runs.length - 1;
       const encoder = device.createCommandEncoder();
       /** @type {Record<string, any>} */
@@ -330,7 +335,7 @@ export async function createWebGpuEngine(opts = {}) {
    *  @template T @param {number} n @param {string} what @param {() => Promise<T>} body
    *  @returns {Promise<T>} */
   async function inErrorScopes(n, what, body) {
-    if (lost) throw new DeviceLostError();
+    if (lost) throw lostError ?? new DeviceLostError();
     const scopes = /** @type {const} */ (['out-of-memory', 'validation', 'internal']);
     for (const s of scopes) device.pushErrorScope(s);
     /** @type {T | undefined} */
@@ -346,7 +351,7 @@ export async function createWebGpuEngine(opts = {}) {
     /** @type {Record<string, any>} */
     const errors = {};
     for (const s of [...scopes].reverse()) errors[s] = await device.popErrorScope().catch(() => null);
-    if (lost) throw new DeviceLostError();
+    if (lost) throw lostError ?? new DeviceLostError();
     if (errors['out-of-memory'])
       throw new Error(`Not enough GPU memory for a ${n}-qubit state (${formatBytes(8 * 2 ** n)})`);
     if (errors.validation)
@@ -408,6 +413,7 @@ export async function createWebGpuEngine(opts = {}) {
       const gpuMs = [];
       for (let i = 0; i < warmup + reps; i++) {
         checkAborted(signal);
+        if (lost) throw lostError ?? new DeviceLostError();
         await reset();
         const t0 = performance.now();
         await submitOps(ops, n, bindGroup, querySet, (encoder) => {

@@ -9,7 +9,7 @@
 - **Precision:** f32 (complex64) only, because WGSL has no f64. The CUDA f32 numbers are the ones to compare against.
 - **Size limits:**
   - The device allows `floor(log2(min(maxStorageBufferBindingSize, maxBufferSize) / 8))` qubits (8 bytes per amplitude), and both limits are requested at startup. `maxQubits` is capped below that for safety: **24 by default** (128 MiB of state). `createEngine({ maxQubits: 26 })` (512 MiB) or `{ maxQubits: 28 }` (2 GiB) opts in to more, still within the device limits; other values throw. `info` reports `defaultMaxQubits`, `optInMaxQubits` (the largest opt-in, at most 28) and `stateBytes(n)`.
-  - A long circuit is split across command buffers so none gets more than about 2^33 amplitude-visits of work (4 GiB of state read and written), far under a typical 2 s OS GPU watchdog. A circuit under that budget is one submit, so `benchmark()` timings stay comparable with the CUDA numbers. Between buffers the engine waits for the GPU, so the page never queues more than one buffer of work.
+  - A long circuit is split across command buffers so none gets more than about 2^32 amplitude visits of work (64 GiB of memory traffic, an estimated 0.2 s to 0.7 s), far under a typical 2 s OS GPU watchdog. A circuit under that budget is one submit, so `benchmark()` timings stay comparable with the CUDA numbers. Between buffers the engine waits for the GPU, so the page never queues more than one buffer of work.
   - When the device is lost (driver reset, watchdog, `dispose()`), calls in flight reject with an error named `DeviceLostError`, and `info.lost` becomes true. That engine stays dead; `createEngine()` gives a fresh one in the same page.
   - The dense kernel takes up to 6 targets (k = 6 only through `mat`).
   - In W1, full results (probabilities, top states and shot sampling) cover only **n ≤ 20**. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
@@ -77,7 +77,8 @@ The UI uses only this interface.
  *  }} Engine */
 
 /** Returns the WebGPU engine if available, otherwise the CPU reference engine.
- *  @param {{ prefer?: 'webgpu' | 'cpu' }} [opts] @returns {Promise<Engine>} */
+ *  `maxQubits` opts in to a larger state: 24 (default), 26 or 28, within the device limits.
+ *  @param {{ prefer?: 'webgpu' | 'cpu', maxQubits?: number }} [opts] @returns {Promise<Engine>} */
 export async function createEngine(opts) {}
 ```
 
