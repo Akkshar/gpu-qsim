@@ -93,6 +93,14 @@ export async function sampleBoth(circuit, shots, seed) {
   return { gpu: gpu.counts, cpu: cpu.counts };
 }
 
+/** Parse the same QASM text on the WebGPU and CPU engines.
+ *  @param {string} source */
+export async function parseBoth(source) {
+  const gpu = (await engineFor(undefined)).parse(source);
+  const cpu = createCpuEngine().parse(source);
+  return { gpu, cpu };
+}
+
 /** The error message of a failing run, or null if it succeeds. @param {Circuit} circuit */
 export async function runError(circuit) {
   try {
