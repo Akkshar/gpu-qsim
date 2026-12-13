@@ -4,6 +4,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
+import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
@@ -62,8 +63,12 @@ export function simulate(circuit) {
 
 /** @returns {Engine} */
 export function createCpuEngine() {
+  /** @type {Engine['info']} */
+  const info = {
+    backend: 'cpu', adapter: 'CPU reference (JS)', ...hostLimits(MAX_QUBITS), gpuTimestamps: false,
+  };
   return {
-    info: { backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: MAX_QUBITS },
+    info,
 
     parse: parseQasm,
 
@@ -75,7 +80,7 @@ export function createCpuEngine() {
       if (n > MAX_QUBITS)
         throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
       const shots = opts.shots ?? 0;
-      checkShots(shots, n);
+      checkShots(shots, n, info.maxSamplingQubits);
       const size = 1 << n;
       const state = simulate(circuit);
 

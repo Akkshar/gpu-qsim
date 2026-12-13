@@ -8,8 +8,10 @@
 - **Language:** plain ES modules, typed with `// @ts-check` and JSDoc. Pure-logic tests run with `node --test`. Tests that need a GPU run in headless Chrome through Playwright, which is a dev dependency only.
 - **Precision:** f32 (complex64) only, because WGSL has no f64. The CUDA f32 numbers are the ones to compare against.
 - **Size limits:**
-  - `maxQubits` comes from the adapter's `maxStorageBufferBindingSize`, at 8 bytes per amplitude, and is requested at startup.
-  - In W1, full results (probabilities and amplitudes) are read back only for **n ≤ 20**.
+  - `maxQubits` comes from the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` (the smaller one), at 8 bytes per amplitude, and both are requested at startup.
+  - The dense kernel takes up to 6 targets (k = 6 only through `mat`).
+  - In W1, full results (probabilities, top states and shot sampling) cover only **n ≤ 20**. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
+  - `run()` rejects when the GPU reports an out-of-memory, validation or internal error, or when the device is lost, instead of resolving with timings.
   - Larger circuits run in benchmark mode (`readback: false`), which reports timings only. Reductions on the GPU for large n come in W2.
 - **CPU reference engine:** a small, plain JS state-vector simulator, intended for n ≤ 16. It serves three purposes:
   - the fallback when WebGPU is missing;
@@ -31,14 +33,24 @@ The UI uses only this interface.
 /** @typedef {{ index: number, bitstring: string, probability: number, re: number, im: number }} BasisState
  *  bitstring is written q(n-1)...q0, so qubit 0 is the rightmost character (the Qiskit convention). */
 /** @typedef {{
+ *    backend: 'webgpu' | 'cpu',
+ *    adapter: string,
+ *    maxQubits: number,          // largest numQubits run() accepts
+ *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
+ *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
+ *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
+ *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
+ *  }} EngineInfo
+ *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
+/** @typedef {{
  *    numQubits: number,
- *    probabilities: Float32Array | null,      // length 2^n; null when n > 20 or readback is false
+ *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability; [] when there is no readback
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
  *    timings: { totalMs: number, gpuMs: number | null },
  *  }} RunResult */
 /** @typedef {{
- *    info: { backend: 'webgpu' | 'cpu', adapter: string, maxQubits: number },
+ *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
  *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
  *    dispose(): void,
@@ -51,7 +63,7 @@ export async function createEngine(opts) {}
 
 ## Milestones
 
-### W1: engine and first page (tickets on the board)
+### W1: engine and first page (done)
 
 1. **[claude]** The `web/` scaffold, the contract above, the CPU reference engine and `node --test`. CI runs the web tests, and a Pages deploy workflow is added.
 2. **[claude]** Port the OpenQASM 2.0 parser to JS, using the same subset and error messages as `src/io/qasm.cpp`. Port the tests from `tests/test_qasm.cpp`.

@@ -93,6 +93,26 @@ test('engine info: backend, adapter, maxQubits; createEngine prefers WebGPU', as
   assert.equal(r.viaPreferCpu, 'cpu');
 });
 
+test('engine info limits: values and invariants', async () => {
+  const { info } = await call('info');
+  const n = Math.min(20, info.maxQubits);
+  assert.equal(info.maxReadbackQubits, n);
+  assert.equal(info.maxTopQubits, n);
+  assert.equal(info.maxSamplingQubits, n);
+  assert.ok(info.maxReadbackQubits <= info.maxTopQubits && info.maxTopQubits <= info.maxQubits);
+  assert.ok(info.maxSamplingQubits <= info.maxQubits);
+  assert.equal(typeof info.gpuTimestamps, 'boolean');
+});
+
+for (const opts of [{ readback: false }, {}]) {
+  test(`a GPU error makes run() reject (${JSON.stringify(opts)})`, async () => {
+    const r = await call('forcedGpuError', opts);
+    assert.match(r.tooBig ?? 'resolved',
+      /Not enough GPU memory for a \d+-qubit state \(|The GPU rejected the \d+-qubit run \(validation error\)/);
+    assert.equal(r.afterwards, null, 'the engine still works after a failed run');
+  });
+}
+
 /** @param {any} r @param {string} label */
 function assertMatches(r, label) {
   assert.ok(r.maxProbErr < TOL, `${label}: probability error ${r.maxProbErr}`);

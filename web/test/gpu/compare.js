@@ -101,6 +101,31 @@ export async function parseBoth(source) {
   return { gpu, cpu };
 }
 
+/** Runs a state twice the device's buffer limit on an engine whose maxQubits is raised past it, then
+ *  a small circuit on the same engine. Returns each outcome as an error message or null.
+ *  @param {{ readback?: boolean }} opts */
+export async function forcedGpuError(opts) {
+  const real = await engineFor(undefined);
+  const e = await createWebGpuEngine({ testMaxQubits: real.info.maxQubits + 4 });
+  if (!e) throw new Error('no WebGPU adapter in this browser');
+  const h = (/** @type {number} */ q) => ({ gate: 'h', targets: [q], controls: [], params: [] });
+  const attempt = async (/** @type {Circuit} */ circuit) => {
+    try {
+      await e.run(circuit, opts);
+      return null;
+    } catch (err) {
+      return String(/** @type {Error} */ (err).message);
+    }
+  };
+  const result = {
+    maxQubits: e.info.maxQubits,
+    tooBig: await attempt({ numQubits: real.info.maxQubits + 2, ops: [h(0)] }),
+    afterwards: await attempt({ numQubits: 4, ops: [h(0)] }),
+  };
+  e.dispose();
+  return result;
+}
+
 /** The error message of a failing run, or null if it succeeds. @param {Circuit} circuit */
 export async function runError(circuit) {
   try {
