@@ -4,7 +4,7 @@
 
 import { createWebGpuEngine } from '../../src/engine/webgpu.js';
 import { createEngine } from '../../src/engine/api.js';
-import { simulate } from '../../src/engine/cpu.js';
+import { createCpuEngine, simulate } from '../../src/engine/cpu.js';
 import { cpuTestCircuits, randomCircuit } from '../circuits.js';
 
 /** @typedef {import('../../src/engine/api.js').Engine} Engine */
@@ -83,6 +83,14 @@ export async function runPlain(circuit, opts) {
   const r = await (await engineFor(undefined)).run(circuit, opts);
   return { probabilities: r.probabilities === null ? null : r.probabilities.length, top: r.top.length,
            timings: r.timings, numQubits: r.numQubits };
+}
+
+/** Counts from the WebGPU engine and the CPU engine for the same shots and seed.
+ *  @param {Circuit} circuit @param {number} shots @param {number} seed */
+export async function sampleBoth(circuit, shots, seed) {
+  const gpu = await (await engineFor(undefined)).run(circuit, { shots, seed });
+  const cpu = await createCpuEngine().run(circuit, { shots, seed });
+  return { gpu: gpu.counts, cpu: cpu.counts };
 }
 
 /** The error message of a failing run, or null if it succeeds. @param {Circuit} circuit */

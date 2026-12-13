@@ -6,6 +6,7 @@
 // module (through api.js) without a GPU.
 
 import { gateMatrix } from './gates.js';
+import { checkShots, sampleCounts } from './random.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -223,7 +224,10 @@ export async function createWebGpuEngine(opts = {}) {
       if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
       if (n > maxQubits)
         throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
-      const readback = opts.readback !== false && n <= MAX_READBACK_QUBITS;
+      const shots = opts.shots ?? 0;
+      checkShots(shots, n);
+      // Sampling needs the probabilities, so shots force the readback.
+      const readback = (opts.readback !== false || shots > 0) && n <= MAX_READBACK_QUBITS;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const ops = circuit.ops;
 
@@ -321,8 +325,9 @@ export async function createWebGpuEngine(opts = {}) {
         for (let i = 0; i < probabilities.length; i++)
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
         const top = topStates(amps, probabilities, n);
+        const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
         return {
-          numQubits: n, probabilities, top, counts: null,
+          numQubits: n, probabilities, top, counts,
           timings: { totalMs: performance.now() - t0, gpuMs },
         };
       } finally {

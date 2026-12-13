@@ -4,6 +4,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
+import { checkShots, sampleCounts } from './random.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -73,10 +74,12 @@ export function createCpuEngine() {
       const n = circuit.numQubits;
       if (n > MAX_QUBITS)
         throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
+      const shots = opts.shots ?? 0;
+      checkShots(shots, n);
       const size = 1 << n;
       const state = simulate(circuit);
 
-      if (opts.readback === false)
+      if (opts.readback === false && shots === 0)
         return {
           numQubits: n, probabilities: null, top: [], counts: null,
           timings: { totalMs: performance.now() - t0, gpuMs: null },
@@ -99,8 +102,9 @@ export function createCpuEngine() {
         re: state[2 * index],
         im: state[2 * index + 1],
       }));
+      const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
       return {
-        numQubits: n, probabilities, top, counts: null,
+        numQubits: n, probabilities, top, counts,
         timings: { totalMs: performance.now() - t0, gpuMs: null },
       };
     },
