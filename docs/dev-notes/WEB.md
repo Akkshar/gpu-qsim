@@ -61,6 +61,15 @@ The UI uses only this interface.
 export async function createEngine(opts) {}
 ```
 
+`api.js` also re-exports the M4 benchmark circuits and CUDA reference numbers from `bench.js`:
+
+- `BENCH_FAMILIES`: `{ id, label, description }` for `qft`, `layered`, `qaoa` and `ghz`, in M4 order.
+- `benchmarkQasm(family, n)`: OpenQASM 2.0 for exactly the circuit `bench/circuits.py` builds (layered and qaoa use seed 7, ported from Python's `random.Random`). `n` is an integer from 2 to 30; anything else throws.
+- `referenceTimes(family, n)`: median ms per M4 backend id (`qsim`, `qsim-fused`, `custatevec`, `aer-gpu-cusv`, `aer-gpu`, `aer-cpu`), or `null` when M4 has no row for that family and size.
+- `CUDA_REFERENCE`: `{ meta: { gpu, date, precision, fuse, fuseMode, rounds, method }, backends }`, where `backends` maps each id to its label.
+
+`engine/m4-reference.js` and `test/fixtures/bench-circuits.json` are generated: run `python bench/export_web.py` from the repository root after `docs/m4_results.json` or `bench/circuits.py` changes. `test/bench.test.js` checks the JS generators against the fixture and the reference numbers against `docs/m4_results.json`.
+
 ## Milestones
 
 ### W1: engine and first page (done)

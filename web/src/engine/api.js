@@ -38,6 +38,9 @@
 import { createCpuEngine } from './cpu.js';
 import { createWebGpuEngine } from './webgpu.js';
 
+export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, CUDA_REFERENCE } from './bench.js';
+/** @typedef {import('./bench.js').BenchFamily} BenchFamily */
+
 /** Returns the WebGPU engine if available, otherwise the CPU reference engine.
  *  @param {{ prefer?: 'webgpu' | 'cpu' }} [opts] @returns {Promise<Engine>} */
 export async function createEngine(opts) {
