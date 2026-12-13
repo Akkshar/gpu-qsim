@@ -20,7 +20,7 @@
  *    stateBytes(n: number): number, // bytes of an n-qubit f32 state vector: 8 * 2^n
  *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
- *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
+ *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
  *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
@@ -30,11 +30,14 @@
 /** @typedef {{
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
- *    top: BasisState[],                       // up to 32 most likely states, sorted by probability; [] when there is no readback
+ *    top: BasisState[],                       // up to 32 most likely states, sorted by probability, then index; [] when readback is false
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
- *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms
+ *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms and the top-state reduction; gpuMs is the gate pass only
  *    fusion: FusionInfo | null,               // null when fuse is 0
- *  }} RunResult */
+ *  }} RunResult
+ *  Above info.maxReadbackQubits (WebGPU only), `top` is found by a reduction on the GPU, which reads
+ *  back at most 32 KiB of candidates and the winners' amplitudes, never the state; `probabilities` is null.
+ *  States below probability 1e-12 are never in `top`. */
 /** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
  *  fuse: 0 = off (default); 1..6 = max qubits per fused block, strategy 'best' (as qsim_cli --fuse K).

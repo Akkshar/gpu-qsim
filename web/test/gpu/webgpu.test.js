@@ -8,6 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser } from './harness.js';
 import { cpuTestCircuits, qftOps, randomCircuit } from '../circuits.js';
+import { TOP_READBACK_MAX_BYTES } from '../../src/engine/webgpu.js';
 
 const TOL = 1e-5;
 
@@ -57,7 +58,7 @@ test('engine info limits: values and invariants', async () => {
   const { info } = await call('info');
   const n = Math.min(20, info.maxQubits);
   assert.equal(info.maxReadbackQubits, n);
-  assert.equal(info.maxTopQubits, n);
+  assert.equal(info.maxTopQubits, info.maxQubits);
   assert.equal(info.maxSamplingQubits, n);
   assert.ok(info.maxReadbackQubits <= info.maxTopQubits && info.maxTopQubits <= info.maxQubits);
   assert.ok(info.maxSamplingQubits <= info.maxQubits);
@@ -136,11 +137,90 @@ test('readback: false returns timings only', async () => {
   assert.ok(r.timings.gpuMs === null || r.timings.gpuMs >= 0);
 });
 
-test('no readback above 20 qubits', async () => {
+test('above 20 qubits: no probabilities, top from the GPU; readback: false skips it', async () => {
   const circuit = { numQubits: 21, ops: [{ gate: 'h', targets: [20], controls: [], params: [] }] };
   const r = await call('runPlain', circuit);
   assert.equal(r.probabilities, null);
-  assert.equal(r.top, 0);
+  assert.equal(r.top, 2);
+  const plain = await call('runTraced', circuit, { readback: false });
+  assert.equal(plain.top.length, 0);
+  assert.deepEqual(plain.reads.filter((/** @type {[string, number]} */ [what]) => what !== 'timestamps'), []);
+});
+
+/** @param {any} r @param {string} label */
+function assertTopMatches(r, label) {
+  assert.ok(r.maxProbErr < TOL, `${label}: probability error ${r.maxProbErr}`);
+  assert.ok(r.maxAmpErr < TOL, `${label}: amplitude error ${r.maxAmpErr}`);
+  assert.ok(r.maxRankErr < TOL, `${label}: k-th probability error ${r.maxRankErr}`);
+  assert.ok(r.sorted, `${label}: top is not sorted by probability, then index`);
+  assert.ok(r.bitstrings, `${label}: bitstring does not match index`);
+  assert.equal(r.topLen, r.expectedTopLen, `${label}: top length`);
+  assert.equal(r.probabilities, null, `${label}: probabilities above the readback limit`);
+  assert.equal(r.counts, null);
+  assert.ok(r.timings.totalMs >= 0);
+  assert.ok(!r.reads.some((/** @type {[string, number]} */ [what]) => what === 'state'), `${label}: read back the state`);
+}
+
+// The GPU top-state path at small n: the readback limit lowered to 4. topChunk 64 forces several
+// reduction passes; the workgroup limit 3 forces 2D dispatches.
+const TOP_CONFIGS = [
+  { maxReadbackQubits: 4 },
+  { maxReadbackQubits: 4, topChunk: 64 },
+  { maxReadbackQubits: 4, topChunk: 64, maxWorkgroupsPerDimension: 3 },
+];
+
+test('GPU top states: every CPU-engine test circuit, n = 8 to 12, matches the CPU reference', async () => {
+  for (const opts of TOP_CONFIGS)
+    for (let n = 8; n <= 12; n++)
+      for (const r of await call('checkTopNamed', n, opts)) {
+        assert.equal(r.info.maxReadbackQubits, 4);
+        assert.equal(r.info.maxTopQubits, r.info.maxQubits);
+        assertTopMatches(r, `${r.name}, n = ${n}, ${JSON.stringify(opts)}`);
+      }
+});
+
+test('GPU top states: ties are ordered by index (h on 6 qubits, widened to 8)', async () => {
+  for (const opts of TOP_CONFIGS) {
+    const r = await call('checkTop',
+      { numQubits: 8, ops: Array.from({ length: 6 }, (_, q) => ({ gate: 'h', targets: [q], controls: [], params: [] })) },
+      opts);
+    assert.deepEqual(r.topIndices, Array.from({ length: 32 }, (_, i) => i), JSON.stringify(opts));
+  }
+});
+
+test('GPU top states: random circuits, n = 8 to 12, match the CPU reference', async () => {
+  for (const opts of TOP_CONFIGS)
+    for (let n = 8; n <= 12; n++)
+      for (let seed = 1; seed <= 4; seed++) {
+        const r = await call('checkTopRandom', n, 60, 1000 * n + seed, 5, opts);
+        assertTopMatches(r, `n = ${n}, seed ${seed}, ${JSON.stringify(opts)}`);
+      }
+});
+
+test('GPU top states: GHZ-22 on the default limits returns exactly the two expected states', async () => {
+  const n = 22;
+  const ops = [{ gate: 'h', targets: [0], controls: [], params: [] }];
+  for (let q = 1; q < n; q++) ops.push({ gate: 'cx', targets: [q], controls: [q - 1], params: [] });
+  const r = await call('runTraced', { numQubits: n, ops });
+  assert.equal(r.info.maxReadbackQubits, 20);
+  assert.equal(r.probabilities, null);
+  assert.deepEqual(r.top.map((/** @type {any} */ s) => s.index), [0, 2 ** n - 1]);
+  assert.deepEqual(r.top.map((/** @type {any} */ s) => s.bitstring), ['0'.repeat(n), '1'.repeat(n)]);
+  for (const s of r.top) assert.ok(Math.abs(s.probability - 0.5) < TOL, `probability ${s.probability}`);
+});
+
+test('GPU top states: the readback at the largest n stays under the stated bound', async () => {
+  const { info } = await call('info');
+  const n = info.maxQubits;
+  const r = await call('runTraced',
+    { numQubits: n, ops: [{ gate: 'h', targets: [0], controls: [], params: [] }, { gate: 'h', targets: [n - 1], controls: [], params: [] }] });
+  assert.equal(r.top.length, 4);
+  const reads = /** @type {[string, number][]} */ (r.reads);
+  assert.ok(!reads.some(([what]) => what === 'state'), 'read back the state');
+  const topBytes = reads.filter(([what]) => what.startsWith('top-')).reduce((s, [, b]) => s + b, 0);
+  console.log(`top readback at ${n} qubits: ${topBytes} B`);
+  assert.ok(topBytes > 0 && topBytes <= TOP_READBACK_MAX_BYTES, `${topBytes} B`);
+  assert.ok(TOP_READBACK_MAX_BYTES <= 33 * 1024, 'the bound stated in api.js: 32 KiB of candidates + 256 B');
 });
 
 test('seeded shot counts are identical on the WebGPU and CPU engines', async () => {

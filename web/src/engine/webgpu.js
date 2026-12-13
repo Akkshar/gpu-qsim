@@ -7,7 +7,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
-import { hostLimits, sizeInfo, checkedMaxQubits, stateBytes } from './limits.js';
+import { gpuLimits, sizeInfo, checkedMaxQubits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 import { applyFusion, fuseOption } from './fusion.js';
@@ -31,6 +31,16 @@ const PARAMS_BYTES = 80; // size of struct Params below
 // traffic: about 0.2 s to 0.7 s on a GPU with 100 to 400 GB/s, under a typical 2 s OS watchdog. That
 // is an estimate from bandwidth; it has not been timed on a 28-qubit QFT (see the QSIM_LARGE test).
 const SUBMIT_BUDGET = 2 ** 32;
+// Top states above the readback limit: each reduction pass gives every workgroup TOP_CHUNK inputs
+// (amplitudes, then candidates) and writes its TOP_K best as candidates, until at most TOP_CHUNK
+// candidates remain. The host reads those back, merges them and fetches the winners' amplitudes.
+const TOP_CHUNK = 4096;
+const REDUCE_WG = 32; // workgroup memory: REDUCE_WG * TOP_K candidates of 8 B = 8 KiB
+const CANDIDATE_BYTES = 8; // vec2<u32>: index, probability as f32 bits
+const REDUCE_PARAMS_BYTES = 16; // size of struct ReduceParams
+const NO_INDEX = 0xffffffff;
+/** Most bytes the top-state path reads back for any n: the candidates plus TOP_K amplitudes. */
+export const TOP_READBACK_MAX_BYTES = TOP_CHUNK * CANDIDATE_BYTES + TOP_K * 8;
 
 /** Thrown by engine calls when the GPU device is lost (driver reset, watchdog, dispose()).
  *  Recognise it by `err.name === 'DeviceLostError'`. */
@@ -124,6 +134,117 @@ fn apply_kt(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id)
 }
 `;
 
+// One reduction pass: workgroup g takes inputs [g * chunk, (g + 1) * chunk) and writes its K best
+// candidates, best first, to cand_out[g * K ..]. "Best" is the order of the host path: higher
+// probability, then lower index. Probabilities are never negative, so their f32 bits compare as u32.
+// Unused slots hold NONE, which every real candidate beats.
+const REDUCE_SHADER = /* wgsl */ `
+struct ReduceParams {
+  count: u32,   // inputs
+  chunk: u32,   // inputs per workgroup
+  groups: u32,  // workgroups that do work
+  pad: u32,
+}
+
+@group(0) @binding(0) var<storage, read> amps: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read> cand_in: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read_write> cand_out: array<vec2<u32>>;
+@group(0) @binding(3) var<uniform> rp: ReduceParams;
+
+const K: u32 = ${TOP_K}u;
+const RWG: u32 = ${REDUCE_WG}u;
+const MIN_P: f32 = ${MIN_PROBABILITY};
+const NONE = vec2<u32>(${NO_INDEX}u, 0u);
+
+var<private> best: array<vec2<u32>, ${TOP_K}>;
+var<workgroup> lists: array<vec2<u32>, ${REDUCE_WG * TOP_K}>;
+
+fn better(a: vec2<u32>, b: vec2<u32>) -> bool {
+  return a.y > b.y || (a.y == b.y && a.x < b.x);
+}
+
+// Put c into this invocation's sorted list if it beats the last entry.
+fn offer(c: vec2<u32>) {
+  if (!better(c, best[K - 1u])) { return; }
+  var j = K - 1u;
+  while (j > 0u && better(c, best[j - 1u])) {
+    best[j] = best[j - 1u];
+    j--;
+  }
+  best[j] = c;
+}
+
+fn clear_best() {
+  for (var j = 0u; j < K; j++) { best[j] = NONE; }
+}
+
+// Merge the invocations' lists pairwise in workgroup memory, then store the workgroup's K best.
+fn merge_and_store(g: u32, lid: u32) {
+  for (var j = 0u; j < K; j++) { lists[lid * K + j] = best[j]; }
+  workgroupBarrier();
+  for (var s = 1u; s < RWG; s *= 2u) {
+    if (lid % (2u * s) == 0u) {
+      let a0 = lid * K;
+      let b0 = (lid + s) * K;
+      var a = 0u;
+      var b = 0u;
+      for (var j = 0u; j < K; j++) {
+        let x = lists[a0 + a];
+        let y = lists[b0 + b];
+        if (better(y, x)) { best[j] = y; b++; } else { best[j] = x; a++; }
+      }
+      for (var j = 0u; j < K; j++) { lists[a0 + j] = best[j]; }
+    }
+    workgroupBarrier();
+  }
+  if (lid < K) { cand_out[g * K + lid] = lists[lid]; }
+}
+
+// First pass: the inputs are amplitudes; states below MIN_P are never candidates.
+@compute @workgroup_size(RWG)
+fn top_amps(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+            @builtin(num_workgroups) nwg: vec3<u32>) {
+  let g = wid.y * nwg.x + wid.x;
+  if (g >= rp.groups) { return; }
+  clear_best();
+  let hi = min(g * rp.chunk + rp.chunk, rp.count);
+  for (var i = g * rp.chunk + lid.x; i < hi; i += RWG) {
+    let a = amps[i];
+    let p = dot(a, a);
+    if (p >= MIN_P) { offer(vec2<u32>(i, bitcast<u32>(p))); }
+  }
+  merge_and_store(g, lid.x);
+}
+
+// Later passes: the inputs are the previous pass's candidates.
+@compute @workgroup_size(RWG)
+fn top_cands(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+             @builtin(num_workgroups) nwg: vec3<u32>) {
+  let g = wid.y * nwg.x + wid.x;
+  if (g >= rp.groups) { return; }
+  clear_best();
+  let hi = min(g * rp.chunk + rp.chunk, rp.count);
+  for (var i = g * rp.chunk + lid.x; i < hi; i += RWG) { offer(cand_in[i]); }
+  merge_and_store(g, lid.x);
+}
+`;
+
+/** The reduction passes for 2^n amplitudes: pass i reduces `count` inputs with `groups`
+ *  workgroups to `groups * TOP_K` candidates, and the last pass leaves `readbackEntries`.
+ *  @param {number} n @param {number} [chunk] @returns {{ passes: { count: number, groups: number }[], readbackEntries: number }} */
+export function topReductionPlan(n, chunk = TOP_CHUNK) {
+  if (chunk < 2 * TOP_K || chunk % REDUCE_WG !== 0)
+    throw new Error(`top chunk must be a multiple of ${REDUCE_WG} and at least ${2 * TOP_K}`);
+  const passes = [];
+  let count = 2 ** n;
+  do {
+    const groups = Math.ceil(count / chunk);
+    passes.push({ count, groups });
+    count = groups * TOP_K;
+  } while (count > chunk);
+  return { passes, readbackEntries: count };
+}
+
 /** Check qubit indices and arity; returns the op's matrix.
  *  @param {Op} op @param {number} n @returns {Float64Array} */
 function checkedMatrix(op, n) {
@@ -178,7 +299,12 @@ function topStates(amps, prob, n) {
  *  with small circuits. `testMaxQubits` raises `maxQubits` past the device limit so tests can force
  *  a real GPU error; createEngine() never sets it. `maxQubits` is the opt-in cap (24, 26 or 28), within
  *  the device limits. `submitBudget` lowers SUBMIT_BUDGET so tests can split small circuits.
- *  @param {{ maxQubits?: number, maxWorkgroupsPerDimension?: number, testMaxQubits?: number, submitBudget?: number }} [opts] @returns {Promise<Engine | null>} */
+ *  Also for tests: `maxReadbackQubits` lowers the readback limit so the GPU top-state path runs at
+ *  small n, `topChunk` lowers TOP_CHUNK so it takes several passes, and `traceReadback` is called
+ *  with the size of every buffer the engine reads back.
+ *  @param {{ maxQubits?: number, maxWorkgroupsPerDimension?: number, testMaxQubits?: number, submitBudget?: number,
+ *            maxReadbackQubits?: number, topChunk?: number, traceReadback?: (what: string, bytes: number) => void }} [opts]
+ *  @returns {Promise<Engine | null>} */
 export async function createWebGpuEngine(opts = {}) {
   /** @type {any} */
   const gpu = /** @type {any} */ (globalThis.navigator)?.gpu;
@@ -212,6 +338,9 @@ export async function createWebGpuEngine(opts = {}) {
   const maxQubits = opts.testMaxQubits ??
     Math.min(deviceMaxQubits, checkedMaxQubits(opts.maxQubits));
   const submitBudget = opts.submitBudget ?? SUBMIT_BUDGET;
+  const topChunk = opts.topChunk ?? TOP_CHUNK;
+  topReductionPlan(0, topChunk); // checks topChunk
+  const trace = opts.traceReadback ?? (() => {});
   const maxPerDim = Math.min(
     opts.maxWorkgroupsPerDimension ?? Infinity, limits.maxComputeWorkgroupsPerDimension);
   const align = limits.minUniformBufferOffsetAlignment;
@@ -236,14 +365,23 @@ export async function createWebGpuEngine(opts = {}) {
   });
   const module = device.createShaderModule({ code: SHADER });
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-  const [pipe1, pipeK] = await Promise.all(['apply_1t', 'apply_kt'].map((entryPoint) =>
-    device.createComputePipelineAsync({
+  const reduceModule = device.createShaderModule({ code: REDUCE_SHADER });
+  const [pipe1, pipeK, topAmps, topCands] = await Promise.all([
+    ...['apply_1t', 'apply_kt'].map((entryPoint) => device.createComputePipelineAsync({
       layout: pipelineLayout, compute: { module, entryPoint },
-    })));
+    })),
+    ...['top_amps', 'top_cands'].map((entryPoint) => device.createComputePipelineAsync({
+      layout: 'auto', compute: { module: reduceModule, entryPoint },
+    })),
+  ]);
 
   /** @param {number} count invocations @returns {[number, number]} workgroups in x and y */
   function grid(count) {
-    const groups = Math.ceil(count / WORKGROUP_SIZE);
+    return gridOf(Math.ceil(count / WORKGROUP_SIZE));
+  }
+
+  /** @param {number} groups workgroups @returns {[number, number]} workgroups in x and y */
+  function gridOf(groups) {
     if (groups <= maxPerDim) return [groups, 1];
     const y = Math.ceil(groups / maxPerDim);
     if (y > maxPerDim) throw new Error(`dispatch of ${groups} workgroups is too large`);
@@ -252,7 +390,7 @@ export async function createWebGpuEngine(opts = {}) {
 
   /** @type {Engine['info']} */
   const info = {
-    backend: 'webgpu', adapter: adapterName, ...hostLimits(maxQubits), ...sizes,
+    backend: 'webgpu', adapter: adapterName, ...gpuLimits(maxQubits, opts.maxReadbackQubits), ...sizes,
     get lost() { return lost; },
     gpuTimestamps: timestamps,
   };
@@ -363,6 +501,82 @@ export async function createWebGpuEngine(opts = {}) {
     return /** @type {T} */ (result);
   }
 
+  /** Encode the top-state reduction of `state` in its own compute pass (outside the timestamps) and
+   *  copy the last pass's candidates to a mappable buffer, which it returns.
+   *  @param {any} encoder @param {any} state @param {number} n @param {any[]} temps gets the new buffers */
+  function encodeTop(encoder, state, n, temps) {
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const { passes, readbackEntries } = topReductionPlan(n, topChunk);
+    const params = new Uint32Array(passes.length * paramsStride / 4);
+    passes.forEach(({ count, groups }, i) => params.set([count, topChunk, groups, 0], i * paramsStride / 4));
+    const parBuf = device.createBuffer({ size: params.byteLength, usage: B.UNIFORM | B.COPY_DST });
+    temps.push(parBuf);
+    device.queue.writeBuffer(parBuf, 0, params);
+    const pass = encoder.beginComputePass();
+    /** @type {any} */
+    let input = state;
+    passes.forEach(({ groups }, i) => {
+      const output = device.createBuffer({
+        size: groups * TOP_K * CANDIDATE_BYTES, usage: B.STORAGE | B.COPY_SRC });
+      temps.push(output);
+      const pipeline = i === 0 ? topAmps : topCands;
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: i === 0 ? 0 : 1, resource: { buffer: input } },
+          { binding: 2, resource: { buffer: output } },
+          { binding: 3, resource: { buffer: parBuf, offset: i * paramsStride, size: REDUCE_PARAMS_BYTES } },
+        ],
+      }));
+      pass.dispatchWorkgroups(...gridOf(groups));
+      input = output;
+    });
+    pass.end();
+    const bytes = readbackEntries * CANDIDATE_BYTES;
+    const read = device.createBuffer({ size: bytes, usage: B.MAP_READ | B.COPY_DST });
+    temps.push(read);
+    encoder.copyBufferToBuffer(input, 0, read, 0, bytes);
+    return read;
+  }
+
+  /** Merge the mapped candidates, fetch the winners' amplitudes from `state`, and build `top` with
+   *  probabilities computed as on the readback path.
+   *  @param {any} candRead mapped @param {any} state @param {number} n @param {any[]} temps
+   *  @returns {Promise<BasisState[]>} */
+  async function topFromCandidates(candRead, state, n, temps) {
+    const raw = new Uint32Array(candRead.getMappedRange().slice(0));
+    trace('top-candidates', raw.byteLength);
+    const prob = new Float32Array(raw.buffer);
+    /** @type {number[]} */
+    const slots = [];
+    for (let j = 0; j < raw.length; j += 2) if (raw[j] !== NO_INDEX) slots.push(j);
+    slots.sort((a, b) => prob[b + 1] - prob[a + 1] || raw[a] - raw[b]);
+    const winners = slots.slice(0, TOP_K).map((j) => raw[j]);
+    if (winners.length === 0) return [];
+
+    const B = /** @type {any} */ (globalThis).GPUBufferUsage;
+    const M = /** @type {any} */ (globalThis).GPUMapMode;
+    const ampRead = device.createBuffer({ size: 8 * winners.length, usage: B.MAP_READ | B.COPY_DST });
+    temps.push(ampRead);
+    const encoder = device.createCommandEncoder();
+    winners.forEach((index, j) => encoder.copyBufferToBuffer(state, 8 * index, ampRead, 8 * j, 8));
+    device.queue.submit([encoder.finish()]);
+    await ampRead.mapAsync(M.READ);
+    const amps = new Float32Array(ampRead.getMappedRange().slice(0));
+    trace('top-amplitudes', amps.byteLength);
+    const top = winners.map((index, j) => ({
+      index,
+      bitstring: index.toString(2).padStart(n, '0'),
+      probability: Math.fround(amps[2 * j] ** 2 + amps[2 * j + 1] ** 2),
+      re: amps[2 * j],
+      im: amps[2 * j + 1],
+    }));
+    return top
+      .filter((s) => s.probability >= MIN_PROBABILITY)
+      .sort((a, b) => b.probability - a.probability || a.index - b.index);
+  }
+
   /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
   async function timeRepetitions(circuit, opts) {
     const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
@@ -453,6 +667,8 @@ export async function createWebGpuEngine(opts = {}) {
       checkShots(shots, n, info.maxSamplingQubits);
       // Sampling needs the probabilities, so shots force the readback.
       const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
+      // Above the readback limit, the top states come from a reduction on the GPU.
+      const gpuTop = opts.readback !== false && n > info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const { circuit: toRun, fusion } = applyFusion(circuit, fuseOption(opts.fuse));
       const ops = toRun.ops;
@@ -479,7 +695,7 @@ export async function createWebGpuEngine(opts = {}) {
         });
 
         /** @type {any} */
-        let querySet = null, queryRead = null, stateRead = null;
+        let querySet = null, queryRead = null, stateRead = null, candRead = null;
         if (timestamps) {
           querySet = device.createQuerySet({ type: 'timestamp', count: 2 });
           temps.push(querySet);
@@ -497,6 +713,7 @@ export async function createWebGpuEngine(opts = {}) {
             temps.push(stateRead);
             encoder.copyBufferToBuffer(state, 0, stateRead, 0, bytes);
           }
+          if (gpuTop) candRead = encodeTop(encoder, state, n, temps);
         });
 
         const M = /** @type {any} */ (globalThis).GPUMapMode;
@@ -504,26 +721,31 @@ export async function createWebGpuEngine(opts = {}) {
           device.queue.onSubmittedWorkDone(),
           queryRead?.mapAsync(M.READ),
           stateRead?.mapAsync(M.READ),
+          candRead?.mapAsync(M.READ),
         ]);
 
         /** @type {number | null} */
         let gpuMs = null;
         if (queryRead) {
+          trace('timestamps', 16);
           const [begin, end] = new BigUint64Array(queryRead.getMappedRange());
           // Some implementations report 0 or an end before the beginning when timing is unavailable.
           if (end > begin) gpuMs = Number(end - begin) / 1e6;
         }
-        if (!stateRead)
+        if (!stateRead) {
+          const top = candRead ? await topFromCandidates(candRead, state, n, temps) : [];
           return {
-            numQubits: n, probabilities: null, top: [], counts: null,
+            numQubits: n, probabilities: null, top, counts: null,
             timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
           };
+        }
 
+        trace('state', bytes);
         const amps = new Float32Array(stateRead.getMappedRange().slice(0));
         const probabilities = new Float32Array(2 ** n);
         for (let i = 0; i < probabilities.length; i++)
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
-        const top = n <= info.maxTopQubits ? topStates(amps, probabilities, n) : [];
+        const top = topStates(amps, probabilities, n);
         const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
         return {
           numQubits: n, probabilities, top, counts,

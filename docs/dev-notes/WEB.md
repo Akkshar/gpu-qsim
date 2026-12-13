@@ -12,9 +12,10 @@
   - A long circuit is split across command buffers so none gets more than about 2^32 amplitude visits of work (64 GiB of memory traffic, an estimated 0.2 s to 0.7 s), far under a typical 2 s OS GPU watchdog. A circuit under that budget is one submit, so `benchmark()` timings stay comparable with the CUDA numbers. Between buffers the engine waits for the GPU, so the page never queues more than one buffer of work.
   - When the device is lost (driver reset, watchdog, `dispose()`), calls in flight reject with an error named `DeviceLostError`, and `info.lost` becomes true. That engine stays dead; `createEngine()` gives a fresh one in the same page.
   - The dense kernel takes up to 6 targets (k = 6 only through `mat`).
-  - In W1, full results (probabilities, top states and shot sampling) cover only **n ≤ 20**. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
+  - Probabilities and shot sampling cover only **n ≤ 20**, where the host reads back all 2^n amplitudes. The engine reports these limits in `info` (`maxReadbackQubits`, `maxTopQubits`, `maxSamplingQubits`), defined once in `web/src/engine/limits.js`, so the UI reads them from there.
+  - Top states: on WebGPU, `maxTopQubits` is `maxQubits`. Above `maxReadbackQubits`, `run()` finds the top 32 states with a reduction on the GPU (see below) and `probabilities` stays `null`. The CPU engine's `maxTopQubits` equals its `maxReadbackQubits`.
   - `run()` rejects when the GPU reports an out-of-memory, validation or internal error, or when the device is lost, instead of resolving with timings.
-  - Larger circuits run in benchmark mode (`readback: false`), which reports timings only. Reductions on the GPU for large n come in W2.
+  - `readback: false` skips the readback and the reduction and reports timings only.
 - **CPU reference engine:** a small, plain JS state-vector simulator, intended for n ≤ 16. It serves three purposes:
   - the fallback when WebGPU is missing;
   - the stand-in the UI is built against before the GPU engine exists;
@@ -43,7 +44,7 @@ The UI uses only this interface.
  *    stateBytes(n: number): number, // bytes of an n-qubit f32 state vector: 8 * 2^n
  *    lost: boolean,              // true once the GPU device is lost or disposed; calls then reject with DeviceLostError
  *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
- *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
+ *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false: maxQubits on WebGPU, maxReadbackQubits on the CPU engine
  *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
@@ -51,10 +52,14 @@ The UI uses only this interface.
 /** @typedef {{
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
- *    top: BasisState[],                       // up to 32 most likely states, sorted by probability; [] when there is no readback
+ *    top: BasisState[],                       // up to 32 most likely states, sorted by probability, then index; [] when readback is false
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
- *    timings: { totalMs: number, gpuMs: number | null },
- *  }} RunResult */
+ *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms and the top-state reduction; gpuMs is the gate pass only
+ *    fusion: FusionInfo | null,               // null when fuse is 0
+ *  }} RunResult
+ *  Above info.maxReadbackQubits (WebGPU only), `top` is found by a reduction on the GPU, which reads
+ *  back at most 32 KiB of candidates and the winners' amplitudes, never the state; `probabilities` is null.
+ *  States below probability 1e-12 are never in `top`. */
 /** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal }} BenchmarkOptions
  *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
@@ -95,6 +100,16 @@ export async function createEngine(opts) {}
 
 `run(circuit, { fuse })` and `benchmark(circuit, { fuse })` take `fuse`: 0 = off (the default), 1 to 6 = the most qubits per fused block, strategy `best` (as `qsim_cli --fuse K`). Other values throw. The result's `fusion` is `{ maxQubits, opsIn, opsOut, ms }`, or `null` when `fuse` is 0. `ms` is the host time spent fusing and is included in `run()`'s `timings.totalMs`. `benchmark()` fuses once per call, outside the timed repetitions, and `opsRun` equals `opsOut`. Fused ops are `mat` ops with ascending targets and no controls; a block of one op is left unchanged. The pass is in `engine/fusion.js` (`fuseCircuit`, `passCost`), a port of `src/fusion/fuse.cpp`.
 
+### Top states above the readback limit
+
+For `maxReadbackQubits < n <= maxQubits`, `run()` adds a compute pass after the gate pass (outside the timestamps, so `gpuMs` stays the gate pass; `totalMs` includes it). The kernels are `REDUCE_SHADER` in `engine/webgpu.js`:
+
+1. `top_amps`: each workgroup of 32 invocations takes 4096 amplitudes. Every invocation keeps its own sorted top 32 of the states with probability ≥ 1e-12, then the workgroup merges the lists pairwise in workgroup memory and writes its top 32 as candidates `(index, probability bits)`.
+2. `top_cands`: the same on the previous pass's candidates, repeated until at most 4096 candidates remain (`topReductionPlan(n)`: at 28 qubits, 2^28 → 2^21 → 16,384 → 128).
+3. The host reads back those candidates (at most 32 KiB), merges them, and copies the winners' amplitudes (at most 256 B) in a second submit. It computes each probability from the amplitudes, as the readback path does, and sorts by probability, then index.
+
+The order is a strict total order (probability descending, then index ascending), so the top 32 of the union of per-workgroup top-32 lists is the exact top 32. Probabilities are non-negative, so their f32 bits compare as `u32`. The first pass allocates `2^n / 4096 × 256 B` of candidates on the GPU (16 MiB at 28 qubits).
+
 ### Timing method
 
 `run()`'s `timings.totalMs` comes from one cold run. It includes buffer allocation, the matrix upload, the dispatch, the readback and building the top states, so it should not be compared with the CUDA numbers. Use `benchmark()` for that comparison.
@@ -127,5 +142,5 @@ export async function createEngine(opts) {}
 ### W2: speed and comparison (ticketed later)
 
 - Port the fusion pass (`src/fusion/fuse.cpp`) (done, see Fusion).
-- Reductions on the GPU (top-k and sampling) for n > 20.
+- Reductions on the GPU for n > 20: top-k (done, see Top states above the readback limit) and sampling.
 - An in-browser benchmark against the CUDA numbers in `docs/m4_results.json`, plus a comparison page.
