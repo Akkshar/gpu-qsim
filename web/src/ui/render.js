@@ -1,9 +1,12 @@
 // @ts-check
 
+import { CUDA_BENCHMARK_META } from './benchmarks.js';
+
 /** @typedef {import('../engine/api.js').Circuit} Circuit */
 /** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('../engine/api.js').ParseError} ParseError */
 /** @typedef {import('../engine/api.js').RunResult} RunResult */
+/** @typedef {import('./benchmarks.js').CudaBenchmark} CudaBenchmark */
 
 /** Normalize -0 to +0 and format with fixed decimals and explicit sign.
  *  @param {number} value @param {number} [digits] @returns {string} */
@@ -133,6 +136,124 @@ export function renderTelemetry(containerEl, info, circuit, result) {
     frag.appendChild(card);
   }
   containerEl.replaceChildren(frag);
+}
+
+/** Format a human-readable speedup comparison between this run and CUDA.
+ *  @param {number} runMs @param {number} cudaMs @returns {string} */
+function formatSpeedComparison(runMs, cudaMs) {
+  if (!(runMs > 0) || !(cudaMs > 0)) return 'M4 reference';
+  const ratio = runMs / cudaMs;
+  if (ratio >= 1.05) return `CUDA ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(1)}× faster`;
+  if (ratio <= 0.95) {
+    const inv = cudaMs / runMs;
+    return `This run ${inv >= 10 ? inv.toFixed(0) : inv.toFixed(1)}× faster`;
+  }
+  return 'On par';
+}
+
+/** Render the matching CUDA f32 M4 benchmark next to the current run time.
+ *  @param {HTMLElement} containerEl
+ *  @param {Engine['info']} info
+ *  @param {CudaBenchmark | null} benchmark
+ *  @param {RunResult | null} result */
+export function renderCudaComparison(containerEl, info, benchmark, result) {
+  if (!benchmark || !result) {
+    containerEl.hidden = true;
+    containerEl.replaceChildren();
+    return;
+  }
+
+  containerEl.hidden = false;
+
+  const head = document.createElement('div');
+  head.className = 'cuda-compare-head';
+
+  const title = document.createElement('span');
+  title.className = 'cuda-compare-title';
+  title.textContent = `CUDA f32 comparison · ${benchmark.family.toUpperCase()} ${benchmark.qubits}q`;
+
+  const meta = document.createElement('span');
+  meta.className = 'hint';
+  meta.textContent = `${CUDA_BENCHMARK_META.gpu}, ${CUDA_BENCHMARK_META.precision} median of ${CUDA_BENCHMARK_META.rounds} (${CUDA_BENCHMARK_META.source})`;
+  head.append(title, meta);
+
+  const cards = [
+    {
+      label: info.backend === 'webgpu' ? 'This run (WebGPU)' : 'This run (CPU)',
+      value: formatMs(result.timings.totalMs),
+      sub: result.timings.gpuMs !== null
+        ? `GPU kernel: ${formatMs(result.timings.gpuMs)}`
+        : 'Wall-clock total',
+      isCurrent: true,
+    },
+    {
+      label: 'CUDA f32 (qsim)',
+      value: formatMs(benchmark.qsimMs),
+      sub: `Unfused · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimMs)}`,
+      isCurrent: false,
+    },
+    {
+      label: 'CUDA f32 (qsim-fused)',
+      value: formatMs(benchmark.qsimFusedMs),
+      sub: `K=5 fusion · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimFusedMs)}`,
+      isCurrent: false,
+    },
+  ];
+
+  const grid = document.createElement('div');
+  grid.className = 'cuda-compare-grid';
+  for (const item of cards) {
+    const card = document.createElement('div');
+    card.className = item.isCurrent ? 'compare-card is-current' : 'compare-card';
+
+    const label = document.createElement('span');
+    label.className = 'metric-label';
+    label.textContent = item.label;
+
+    const val = document.createElement('span');
+    val.className = 'metric-value';
+    val.textContent = item.value;
+
+    const sub = document.createElement('span');
+    sub.className = 'compare-sub';
+    sub.textContent = item.sub;
+
+    card.append(label, val, sub);
+    grid.appendChild(card);
+  }
+
+  containerEl.replaceChildren(head, grid);
+}
+
+/** Format byte sizes in MiB or GiB for the >20q benchmark notice.
+ *  @param {number} numQubits @returns {string} */
+function formatStateBytes(numQubits) {
+  const bytes = 8 * 2 ** numQubits;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+  return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
+}
+
+/** Render or hide the explanation when readback is disabled (>20 qubits).
+ *  @param {HTMLElement} panelEl
+ *  @param {HTMLElement} metaEl
+ *  @param {HTMLElement} textEl
+ *  @param {RunResult | null} result
+ *  @param {number} requestedShots */
+export function renderBenchmarkOnlyNotice(panelEl, metaEl, textEl, result, requestedShots) {
+  if (!result || result.probabilities !== null) {
+    panelEl.hidden = true;
+    return;
+  }
+
+  panelEl.hidden = false;
+  metaEl.textContent = `${result.numQubits} qubits · readback: false`;
+  const size = formatStateBytes(result.numQubits);
+  const shotsNote = requestedShots > 0
+    ? ' Shot sampling is also skipped above 20 qubits.'
+    : '';
+  textEl.textContent = `Circuits above 20 qubits run with readback: false and report timings only, `
+    + `skipping the ${size} statevector copy and CPU top-state sorting `
+    + `(GPU-side reductions are planned for W2).${shotsNote}`;
 }
 
 /** Render the probability histogram for `result.top`.
