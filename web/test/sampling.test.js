@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCpuEngine } from '../src/engine/cpu.js';
-import { createRng, sampleCounts } from '../src/engine/random.js';
+import { countIndices, createRng, drawBlockShots, sampleCounts } from '../src/engine/random.js';
 import { op } from './circuits.js';
 
 const engine = createCpuEngine();
@@ -62,6 +62,59 @@ test('no shots: counts is null; readback false with shots still samples', async 
   assert.equal((await engine.run(bell, { shots: 0 })).counts, null);
   const r = await engine.run(bell, { shots: 100, seed: 3, readback: false });
   assert.equal(Object.values(r.counts ?? {}).reduce((s, v) => s + v, 0), 100);
+});
+
+/** The GPU half of hierarchical sampling, on the host: an f32 prefix per block and the first state
+ *  whose prefix exceeds the residual, else the block's last nonzero state (as sample_blocks does).
+ *  @param {Float32Array} probabilities @param {number} len @param {number} shots @param {number} seed */
+function sampleHierarchical(probabilities, len, shots, seed) {
+  const sums = new Float32Array(probabilities.length / len);
+  for (let b = 0; b < sums.length; b++)
+    for (let j = 0; j < len; j++) sums[b] = Math.fround(sums[b] + probabilities[b * len + j]);
+  const { blocks, starts, residuals } = drawBlockShots(sums, shots, seed);
+  assert.equal(starts[blocks.length], shots);
+  const picks = [];
+  blocks.forEach((b, k) => {
+    const pre = new Float32Array(len);
+    let lastNz = 0;
+    for (let j = 0, s = 0; j < len; j++) {
+      pre[j] = s = Math.fround(s + probabilities[b * len + j]);
+      if (probabilities[b * len + j] > 0) lastNz = j;
+    }
+    for (let s = starts[k]; s < starts[k + 1]; s++) {
+      const j = pre.findIndex((p) => p > residuals[s]);
+      picks.push(b * len + (j < 0 ? lastNz : j));
+    }
+  });
+  return countIndices(picks, Math.log2(probabilities.length));
+}
+
+test('hierarchical sampling gives the same counts as sampleCounts when the sums are exact', () => {
+  // Dyadic probabilities: k / 256 on 64 states, so every f32 and f64 sum is exact.
+  const rng = createRng(5);
+  const probabilities = new Float32Array(64);
+  for (let unit = 0; unit < 256; unit++) probabilities[Math.floor(rng() * 64)] += 1 / 256;
+  for (const len of [1, 4, 8, 64])
+    for (const seed of [1, 2, 3])
+      assert.deepEqual(sampleHierarchical(probabilities, len, 5000, seed),
+        sampleCounts(probabilities, 6, 5000, seed), `block ${len}, seed ${seed}`);
+  // GHZ-8 as the f32 engine computes it: |amp|^2 of fround(1/sqrt 2) on states 0 and 255.
+  const ghz = new Float32Array(256);
+  ghz[0] = ghz[255] = Math.fround(Math.fround(Math.SQRT1_2) ** 2);
+  for (const len of [2, 16, 256])
+    assert.deepEqual(sampleHierarchical(ghz, len, 10000, 42), sampleCounts(ghz, 8, 10000, 42));
+});
+
+test('drawBlockShots groups shots by ascending block and keeps residuals within the block', () => {
+  const sums = new Float32Array([0.25, 0, 0.5, 0.25]);
+  const { blocks, starts, residuals } = drawBlockShots(sums, 1000, 9);
+  assert.deepEqual([...blocks], [0, 2, 3]);
+  assert.equal(starts[0], 0);
+  assert.equal(starts[3], 1000);
+  blocks.forEach((b, k) => {
+    for (let s = starts[k]; s < starts[k + 1]; s++)
+      assert.ok(residuals[s] >= 0 && residuals[s] < sums[b], `block ${b}: residual ${residuals[s]}`);
+  });
 });
 
 test('bad shots and more than 20 qubits are clear errors', async () => {

@@ -59,13 +59,13 @@ test('engine info limits: values and invariants', async () => {
   const n = Math.min(20, info.maxQubits);
   assert.equal(info.maxReadbackQubits, n);
   assert.equal(info.maxTopQubits, info.maxQubits);
-  assert.equal(info.maxSamplingQubits, n);
+  assert.equal(info.maxSamplingQubits, info.maxQubits);
   assert.ok(info.maxReadbackQubits <= info.maxTopQubits && info.maxTopQubits <= info.maxQubits);
   assert.ok(info.maxSamplingQubits <= info.maxQubits);
   assert.equal(typeof info.gpuTimestamps, 'boolean');
 });
 
-for (const opts of [{ readback: false }, {}]) {
+for (const opts of [{ readback: false }, {}, { shots: 10 }]) {
   test(`a GPU error makes run() reject (${JSON.stringify(opts)})`, async () => {
     const r = await call('forcedGpuError', opts);
     assert.match(r.tooBig ?? 'resolved',
@@ -237,6 +237,94 @@ test('seeded shot counts are identical on the WebGPU and CPU engines', async () 
       assert.ok(r.gpu && r.cpu);
       assert.deepEqual(r.gpu, r.cpu, `${circuit.numQubits} qubits, seed ${seed}`);
     }
+});
+
+// GPU sampling at small n: the readback limit lowered to 4. sampleBlockQubits 3 gives 8-qubit states
+// 32 blocks; the workgroup limit 6 forces 2D dispatches with idle workgroups (32 on a 6 x 6 grid).
+const SAMPLE_CONFIGS = [
+  { maxReadbackQubits: 4 },
+  { maxReadbackQubits: 4, sampleBlockQubits: 3 },
+  { maxReadbackQubits: 4, sampleBlockQubits: 3, maxWorkgroupsPerDimension: 6 },
+];
+const H = (/** @type {number} */ q) => ({ gate: 'h', targets: [q], controls: [], params: [] });
+const CX = (/** @type {number} */ t, /** @type {number} */ c) => ({ gate: 'cx', targets: [t], controls: [c], params: [] });
+/** @param {number} n */
+const ghz = (n) => ({ numQubits: n, ops: [H(0), ...Array.from({ length: n - 1 }, (_, q) => CX(q + 1, q))] });
+/** @param {Record<string, number>} counts */
+const total = (counts) => Object.values(counts).reduce((s, v) => s + v, 0);
+
+/** @param {any} r @param {number} shots @param {string} label */
+function assertGpuSampled(r, shots, label) {
+  assert.ok(r.gpu, `${label}: no counts`);
+  assert.equal(total(r.gpu), shots, `${label}: total`);
+  assert.equal(r.probabilities, null, `${label}: probabilities above the readback limit`);
+  const reads = /** @type {[string, number][]} */ (r.reads);
+  assert.ok(!reads.some(([what]) => what === 'state'), `${label}: read back the state`);
+  assert.deepEqual(reads.filter(([what]) => what === 'sample-picks'), [['sample-picks', 4 * shots]], label);
+}
+
+test('GPU sampling: the same seed gives the same counts twice; counts add up to shots', async () => {
+  for (const opts of SAMPLE_CONFIGS) {
+    const circuit = { numQubits: 8, ops: qftOps(8) };
+    const a = await call('sampleCompare', circuit, 10000, 7, opts);
+    const b = await call('sampleCompare', circuit, 10000, 7, opts);
+    const c = await call('sampleCompare', circuit, 10000, 8, opts);
+    const label = JSON.stringify(opts);
+    assertGpuSampled(a, 10000, label);
+    assert.deepEqual(a.gpu, b.gpu, label);
+    assert.notDeepEqual(a.gpu, c.gpu, label);
+    assert.equal(a.info.maxSamplingQubits, a.info.maxQubits);
+  }
+});
+
+test('GPU sampling: Bell and GHZ-8 give only the two expected keys and the CPU counts', async () => {
+  const bell = { numQubits: 8, ops: [H(0), CX(1, 0)] };
+  const cases = [[bell, ['00000000', '00000011']], [ghz(8), ['00000000', '11111111']]];
+  for (const opts of SAMPLE_CONFIGS)
+    for (const [circuit, keys] of /** @type {[any, string[]][]} */ (cases))
+      for (const seed of [1, 42]) {
+        const label = `${keys[1]}, seed ${seed}, ${JSON.stringify(opts)}`;
+        const r = await call('sampleCompare', circuit, 10000, seed, opts);
+        assertGpuSampled(r, 10000, label);
+        assert.deepEqual(Object.keys(r.gpu).sort(), keys, label);
+        assert.deepEqual(r.gpu, r.cpu, label);
+      }
+});
+
+test('GPU sampling: QFT-8 at 10,000 shots is uniform (chi-squared)', async () => {
+  for (const opts of SAMPLE_CONFIGS) {
+    const r = await call('sampleCompare', { numQubits: 8, ops: qftOps(8) }, 10000, 3, opts);
+    assertGpuSampled(r, 10000, JSON.stringify(opts));
+    const expected = 10000 / 256;
+    let chi2 = 0;
+    for (let i = 0; i < 256; i++) chi2 += ((r.gpu[i.toString(2).padStart(8, '0')] ?? 0) - expected) ** 2 / expected;
+    // 255 degrees of freedom: 330.5 is the p = 0.001 point, as sampling.test.js uses for 1.
+    assert.ok(chi2 < 330.5, `chi-squared ${chi2}, ${JSON.stringify(opts)}`);
+  }
+});
+
+test('GPU sampling: readback: false still samples and skips the top states', async () => {
+  const r = await call('sampleCompare', ghz(8), 1000, 5, SAMPLE_CONFIGS[1], { readback: false });
+  assertGpuSampled(r, 1000, 'readback: false');
+  assert.equal(r.top, 0);
+  assert.deepEqual(r.gpu, r.cpu);
+});
+
+test('GPU sampling: 1,000,000 shots', async () => {
+  const r = await call('sampleCompare', ghz(8), 1_000_000, 11, SAMPLE_CONFIGS[1]);
+  assertGpuSampled(r, 1_000_000, '1e6 shots');
+  assert.deepEqual(Object.keys(r.gpu).sort(), ['00000000', '11111111']);
+  assert.deepEqual(r.gpu, r.cpu);
+});
+
+test('GPU sampling: GHZ-22 on the default limits at 10,000 shots gives only all-zeros and all-ones', async () => {
+  const n = 22;
+  const r = await call('sampleCompare', ghz(n), 10000, 1, {});
+  assert.equal(r.info.maxReadbackQubits, 20);
+  assertGpuSampled(r, 10000, 'GHZ-22');
+  assert.deepEqual(Object.keys(r.gpu).sort(), ['0'.repeat(n), '1'.repeat(n)]);
+  const blockSums = r.reads.find((/** @type {[string, number]} */ [what]) => what === 'sample-block-sums');
+  assert.deepEqual(blockSums, ['sample-block-sums', 4 * 2 ** (n - 10)]);
 });
 
 test('parse() works on the WebGPU engine and matches the CPU engine', async () => {
