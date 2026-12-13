@@ -6,6 +6,7 @@ import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
 import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
+import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -112,6 +113,28 @@ export function createCpuEngine() {
         numQubits: n, probabilities, top, counts,
         timings: { totalMs: performance.now() - t0, gpuMs: null },
       };
+    },
+
+    /** wallMs spans simulate(); there are no GPU timings.
+     *  @param {Circuit} circuit @param {import('./api.js').BenchmarkOptions} [opts]
+     *  @returns {Promise<import('./api.js').BenchmarkResult>} */
+    async benchmark(circuit, opts) {
+      const { reps, warmup, signal } = benchmarkOptions(opts);
+      const n = circuit.numQubits;
+      if (n > MAX_QUBITS)
+        throw new Error(`The CPU engine supports at most ${MAX_QUBITS} qubits, got ${n}`);
+      /** @type {number[]} */
+      const wallMs = [];
+      for (let i = 0; i < warmup + reps; i++) {
+        // Yield first so an abort (or the UI) gets a turn between runs, outside the timed region.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        checkAborted(signal);
+        const t0 = performance.now();
+        simulate(circuit);
+        const ms = performance.now() - t0;
+        if (i >= warmup) wallMs.push(ms);
+      }
+      return benchmarkResult(n, circuit.ops.length, wallMs, null);
     },
 
     dispose() {},

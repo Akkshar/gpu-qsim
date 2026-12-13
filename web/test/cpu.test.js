@@ -226,3 +226,39 @@ test('more than maxQubits throws a clear error', async () => {
   const ok = await engine.run({ numQubits: 16, ops: [] });
   assert.equal(ok.probabilities?.[0], 1);
 });
+
+test('benchmark(): shape, defaults and invariants', async () => {
+  const circuit = { numQubits: 6, ops: qftOps(6) };
+  const r = await engine.benchmark(circuit);
+  assert.equal(r.numQubits, 6);
+  assert.equal(r.opsRun, circuit.ops.length);
+  assert.equal(r.reps, 5);
+  assert.equal(r.wallMs.length, 5);
+  assert.equal(r.gpuMs, null);
+  assert.ok(r.medianMs >= r.minMs);
+  assert.equal(r.minMs, Math.min(...r.wallMs));
+  const three = await engine.benchmark(circuit, { reps: 3, warmup: 0 });
+  assert.equal(three.wallMs.length, 3);
+  assert.equal(three.reps, 3);
+});
+
+test('benchmark() rejects bad reps and warmup', async () => {
+  const circuit = { numQubits: 2, ops: [op('h', [0])] };
+  for (const reps of [0, 51, 1.5, NaN])
+    await assert.rejects(engine.benchmark(circuit, { reps }), /reps must be/);
+  for (const warmup of [-1, 6, 0.5])
+    await assert.rejects(engine.benchmark(circuit, { warmup }), /warmup must be/);
+});
+
+test('benchmark() rejects with an AbortError when aborted', async () => {
+  const circuit = { numQubits: 2, ops: [op('h', [0])] };
+  await assert.rejects(engine.benchmark(circuit, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  const controller = new AbortController();
+  const p = engine.benchmark({ numQubits: 12, ops: qftOps(12) }, { reps: 50, signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(p, { name: 'AbortError' });
+});
+
+test('benchmark() rejects more than maxQubits', async () => {
+  await assert.rejects(engine.benchmark({ numQubits: 17, ops: [] }), /at most 16 qubits.*17/);
+});
