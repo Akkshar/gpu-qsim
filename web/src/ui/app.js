@@ -3,7 +3,6 @@
 import { createEngine } from '../engine/api.js';
 import {
   BENCHMARK_QUBIT_SIZES,
-  MAX_READBACK_QUBITS,
   generateBenchmarkQasm,
   lookupCudaBenchmark,
 } from './benchmarks.js';
@@ -20,6 +19,7 @@ import {
 } from './render.js';
 
 /** @typedef {import('./benchmarks.js').BenchmarkFamily} BenchmarkFamily */
+/** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -54,13 +54,13 @@ function readIntInput(input, fallback, name) {
 }
 
 /** Human-readable description for a generated benchmark circuit.
- *  @param {BenchmarkFamily} family @param {number} qubits @returns {string} */
-function benchmarkDescription(family, qubits) {
+ *  @param {BenchmarkFamily} family @param {number} qubits @param {EngineInfo} info @returns {string} */
+function benchmarkDescription(family, qubits, info) {
   const base = family === 'ghz'
     ? `${qubits}-qubit GHZ state: equal 50% probability on |${'0'.repeat(Math.min(qubits, 8))}${qubits > 8 ? '…' : ''}⟩ and |${'1'.repeat(Math.min(qubits, 8))}${qubits > 8 ? '…' : ''}⟩.`
     : `${qubits}-qubit QFT of |0…0⟩: uniform magnitude across all 2^${qubits} basis states.`;
-  return qubits > MAX_READBACK_QUBITS
-    ? `${base} Above ${MAX_READBACK_QUBITS} qubits: runs with readback: false (timings only).`
+  return qubits > info.maxTopQubits
+    ? `${base} Above ${info.maxTopQubits} qubits: timings only (top-state limit: ${info.maxTopQubits}q).`
     : base;
 }
 
@@ -79,6 +79,7 @@ async function main() {
   const cudaPresetsEl = byId('cuda-presets');
   const runBtn = /** @type {HTMLButtonElement} */ (byId('run-btn'));
   const shotsInput = /** @type {HTMLInputElement} */ (byId('shots-input'));
+  const shotsLimitNoteEl = byId('shots-limit-note');
   const seedInput = /** @type {HTMLInputElement} */ (byId('seed-input'));
   const editorEl = /** @type {HTMLTextAreaElement} */ (byId('qasm-editor'));
   const lineNumbersEl = byId('line-numbers');
@@ -168,6 +169,7 @@ async function main() {
 
   let activeErrorLine = /** @type {number | null} */ (null);
   let activeBenchmark = /** @type {{ family: BenchmarkFamily, qubits: number } | null} */ (null);
+  let currentCircuitQubits = /** @type {number | null} */ (null);
   let running = false;
   let rerunPending = false;
 
@@ -176,10 +178,35 @@ async function main() {
     lineNumbersEl.scrollTop = editorEl.scrollTop;
   };
 
+  /** Disable the shots input and show a one-line reason when `numQubits > info.maxSamplingQubits`.
+   *  @param {number | null} numQubits */
+  const syncShotsControl = (numQubits) => {
+    if (numQubits !== null) currentCircuitQubits = numQubits;
+    const n = currentCircuitQubits;
+    const overLimit = n !== null && n > engine.info.maxSamplingQubits;
+    shotsInput.disabled = overLimit;
+    if (!overLimit) {
+      shotsLimitNoteEl.hidden = true;
+      shotsLimitNoteEl.textContent = '';
+      shotsInput.removeAttribute('title');
+      return;
+    }
+    const raw = shotsInput.value.trim();
+    const parsedVal = raw === '' ? 0 : Number(raw);
+    const hasPendingShots = Number.isInteger(parsedVal) && parsedVal > 0;
+    const reason = hasPendingShots
+      ? `Sampling limited to ${engine.info.maxSamplingQubits} qubits (${n}q circuit; ${parsedVal.toLocaleString()} shots will not run).`
+      : `Sampling limited to ${engine.info.maxSamplingQubits} qubits (${n}q circuit).`;
+    shotsLimitNoteEl.textContent = reason;
+    shotsLimitNoteEl.hidden = false;
+    shotsInput.title = reason;
+  };
+
   const syncBenchmarkControls = () => {
     const q = Number(qubitSlider.value);
     qubitValueEl.textContent = `${q}q`;
-    readbackPillEl.hidden = q <= MAX_READBACK_QUBITS;
+    readbackPillEl.textContent = `timings only (>${engine.info.maxTopQubits}q)`;
+    readbackPillEl.hidden = q <= engine.info.maxTopQubits;
 
     const activeFamily = activeBenchmark?.family ?? null;
     genGhzBtn.classList.toggle('is-active', activeFamily === 'ghz');
@@ -209,6 +236,8 @@ async function main() {
     renderError(errorPanelEl, null, editorEl.value);
     syncLineNumbers();
     syncBenchmarkControls();
+    const parsed = engine.parse(editorEl.value);
+    syncShotsControl(parsed.circuit?.numQubits ?? null);
   };
 
   /** @param {BenchmarkFamily} family @param {number} qubits */
@@ -217,37 +246,18 @@ async function main() {
     qubitSlider.value = String(clamped);
     activeBenchmark = { family, qubits: clamped };
     exampleSelect.value = `gen:${family}`;
-    exampleDescEl.textContent = benchmarkDescription(family, clamped);
+    exampleDescEl.textContent = benchmarkDescription(family, clamped, engine.info);
     editorEl.value = generateBenchmarkQasm(family, clamped);
     activeErrorLine = null;
     renderError(errorPanelEl, null, editorEl.value);
     syncLineNumbers();
     syncBenchmarkControls();
+    syncShotsControl(clamped);
   };
 
   const runCurrent = async () => {
     if (running) {
       rerunPending = true;
-      return;
-    }
-
-    const shotsParsed = readIntInput(shotsInput, 0, 'Shots');
-    if (shotsParsed.error || shotsParsed.value < 0) {
-      activeErrorLine = null;
-      syncLineNumbers();
-      renderError(
-        errorPanelEl,
-        { message: shotsParsed.error ?? 'Shots must be 0 or greater.' },
-        editorEl.value,
-      );
-      return;
-    }
-
-    const seedParsed = readIntInput(seedInput, 7, 'Seed');
-    if (seedParsed.error) {
-      activeErrorLine = null;
-      syncLineNumbers();
-      renderError(errorPanelEl, { message: seedParsed.error }, editorEl.value);
       return;
     }
 
@@ -261,6 +271,34 @@ async function main() {
       return;
     }
 
+    const n = parsed.circuit.numQubits;
+    syncShotsControl(n);
+
+    const samplingAllowed = n <= engine.info.maxSamplingQubits;
+    const shotsParsed = samplingAllowed
+      ? readIntInput(shotsInput, 0, 'Shots')
+      : { value: 0, error: null };
+    if (shotsParsed.error || shotsParsed.value < 0) {
+      activeErrorLine = null;
+      syncLineNumbers();
+      renderError(
+        errorPanelEl,
+        { message: shotsParsed.error ?? 'Shots must be 0 or greater.' },
+        editorEl.value,
+      );
+      return;
+    }
+    const rawShots = readIntInput(shotsInput, 0, 'Shots');
+    const requestedShots = rawShots.error ? 0 : Math.max(0, rawShots.value);
+
+    const seedParsed = readIntInput(seedInput, 7, 'Seed');
+    if (samplingAllowed && shotsParsed.value > 0 && seedParsed.error) {
+      activeErrorLine = null;
+      syncLineNumbers();
+      renderError(errorPanelEl, { message: seedParsed.error }, editorEl.value);
+      return;
+    }
+
     activeErrorLine = null;
     syncLineNumbers();
     renderError(errorPanelEl, null, source);
@@ -270,14 +308,15 @@ async function main() {
     runBtn.textContent = 'Running…';
 
     try {
-      const n = parsed.circuit.numQubits;
-      const benchmarkMode = n > MAX_READBACK_QUBITS;
-      const requestedShots = shotsParsed.value;
-      const effectiveShots = benchmarkMode ? 0 : requestedShots;
+      const readback = n <= engine.info.maxTopQubits;
+      const effectiveShots = samplingAllowed ? shotsParsed.value : 0;
       const seed = seedParsed.value;
-      const opts = benchmarkMode
-        ? { readback: false }
-        : (effectiveShots > 0 ? { shots: effectiveShots, seed } : {});
+      /** @type {{ shots?: number, seed?: number, readback: boolean }} */
+      const opts = { readback };
+      if (effectiveShots > 0) {
+        opts.shots = effectiveShots;
+        opts.seed = seed;
+      }
 
       const result = await engine.run(parsed.circuit, opts);
       const cudaMatch = activeBenchmark && activeBenchmark.qubits === n
@@ -290,26 +329,35 @@ async function main() {
         benchmarkOnlyPanelEl,
         benchmarkOnlyMetaEl,
         benchmarkOnlyTextEl,
+        engine.info,
         result,
         requestedShots,
       );
 
-      const hasReadback = result.probabilities !== null;
-      histogramSectionEl.hidden = !hasReadback;
-      amplitudesSectionEl.hidden = !hasReadback;
-      if (hasReadback) {
+      const hasTop = result.top.length > 0;
+      histogramSectionEl.hidden = !hasTop;
+      amplitudesSectionEl.hidden = !hasTop;
+      if (hasTop) {
         renderHistogram(histogramEl, histogramMetaEl, result);
-        renderCounts(countsSectionEl, countsMetaEl, countsBodyEl, result, effectiveShots, seed);
         renderAmplitudeTable(amplitudesTbodyEl, amplitudesEmptyEl, result);
-      } else {
-        renderCounts(countsSectionEl, countsMetaEl, countsBodyEl, result, 0, seed);
       }
+      renderCounts(countsSectionEl, countsMetaEl, countsBodyEl, result, effectiveShots, seed);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       renderError(errorPanelEl, { message }, source);
       renderTelemetry(telemetryEl, engine.info, parsed.circuit, null);
       renderCudaComparison(cudaComparisonEl, engine.info, null, null);
-      renderBenchmarkOnlyNotice(benchmarkOnlyPanelEl, benchmarkOnlyMetaEl, benchmarkOnlyTextEl, null, 0);
+      renderBenchmarkOnlyNotice(
+        benchmarkOnlyPanelEl,
+        benchmarkOnlyMetaEl,
+        benchmarkOnlyTextEl,
+        engine.info,
+        null,
+        0,
+      );
+      histogramSectionEl.hidden = true;
+      amplitudesSectionEl.hidden = true;
+      countsSectionEl.hidden = true;
     } finally {
       running = false;
       runBtn.disabled = false;
@@ -337,14 +385,20 @@ async function main() {
   });
 
   qubitSlider.addEventListener('input', () => {
-    const family = activeBenchmark?.family ?? 'ghz';
-    loadBenchmark(family, Number(qubitSlider.value));
+    if (activeBenchmark !== null) {
+      loadBenchmark(activeBenchmark.family, Number(qubitSlider.value));
+    } else {
+      syncBenchmarkControls();
+    }
   });
 
   qubitSlider.addEventListener('change', () => {
-    const family = activeBenchmark?.family ?? 'ghz';
-    loadBenchmark(family, Number(qubitSlider.value));
-    void runCurrent();
+    if (activeBenchmark !== null) {
+      loadBenchmark(activeBenchmark.family, Number(qubitSlider.value));
+      void runCurrent();
+    } else {
+      syncBenchmarkControls();
+    }
   });
 
   for (const btn of presetButtons) {
@@ -366,6 +420,8 @@ async function main() {
       renderError(errorPanelEl, null, editorEl.value);
     }
     syncLineNumbers();
+    const parsed = engine.parse(editorEl.value);
+    if (parsed.circuit) syncShotsControl(parsed.circuit.numQubits);
   });
 
   editorEl.addEventListener('scroll', () => {
