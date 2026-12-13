@@ -478,7 +478,7 @@ export async function createWebGpuEngine(opts = {}) {
 
     parse: parseQasm,
 
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean, fuse?: number }} [opts]
      *  @returns {Promise<RunResult>} */
     run(circuit, opts = {}) {
       return inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts));
