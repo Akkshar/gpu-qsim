@@ -12,14 +12,24 @@
 /** @typedef {{ index: number, bitstring: string, probability: number, re: number, im: number }} BasisState
  *  bitstring is written q(n-1)...q0, so qubit 0 is the rightmost character (the Qiskit convention). */
 /** @typedef {{
+ *    backend: 'webgpu' | 'cpu',
+ *    adapter: string,
+ *    maxQubits: number,          // largest numQubits run() accepts
+ *    maxReadbackQubits: number,  // largest n for which run() returns `probabilities` (all 2^n values)
+ *    maxTopQubits: number,       // largest n for which run() returns `top`, unless readback is false
+ *    maxSamplingQubits: number,  // largest n for which run() accepts shots > 0
+ *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
+ *  }} EngineInfo
+ *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
+/** @typedef {{
  *    numQubits: number,
- *    probabilities: Float32Array | null,      // length 2^n; null when n > 20 or readback is false
+ *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability; [] when there is no readback
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0
  *    timings: { totalMs: number, gpuMs: number | null },
  *  }} RunResult */
 /** @typedef {{
- *    info: { backend: 'webgpu' | 'cpu', adapter: string, maxQubits: number },
+ *    info: EngineInfo,
  *    parse(qasm: string): ParseResult,
  *    run(circuit: Circuit, opts?: { shots?: number, seed?: number, readback?: boolean }): Promise<RunResult>,
  *    dispose(): void,

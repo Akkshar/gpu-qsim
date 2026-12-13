@@ -7,6 +7,7 @@
 
 import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
+import { hostLimits } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
@@ -15,8 +16,8 @@ import { checkShots, sampleCounts } from './random.js';
 /** @typedef {import('./api.js').RunResult} RunResult */
 /** @typedef {import('./api.js').BasisState} BasisState */
 
-const MAX_READBACK_QUBITS = 20;
 const MAX_TARGETS = 6; // dense kernel: k = 2..6 (k = 6 only reachable through 'mat')
+const LOST_MESSAGE = 'The WebGPU device was lost; create a new engine';
 const TOP_K = 32;
 const MIN_PROBABILITY = 1e-12;
 const WORKGROUP_SIZE = 64;
@@ -119,6 +120,11 @@ function checkedMatrix(op, n) {
   return m;
 }
 
+/** @param {number} bytes @returns {string} e.g. "1.0 GiB" */
+function formatBytes(bytes) {
+  return bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(1)} GiB` : `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+}
+
 /** The `k` most likely states, sorted by probability then index, without sorting all 2^n.
  *  @param {Float32Array} amps interleaved re,im @param {Float32Array} prob @param {number} n
  *  @returns {BasisState[]} */
@@ -149,8 +155,9 @@ function topStates(amps, prob, n) {
 
 /** Create the WebGPU engine, or return null when there is no WebGPU adapter.
  *  `maxWorkgroupsPerDimension` lowers the 2D-dispatch threshold; tests use it to reach the 2D path
- *  with small circuits.
- *  @param {{ maxWorkgroupsPerDimension?: number }} [opts] @returns {Promise<Engine | null>} */
+ *  with small circuits. `testMaxQubits` raises `maxQubits` past the device limit so tests can force
+ *  a real GPU error; createEngine() never sets it.
+ *  @param {{ maxWorkgroupsPerDimension?: number, testMaxQubits?: number }} [opts] @returns {Promise<Engine | null>} */
 export async function createWebGpuEngine(opts = {}) {
   /** @type {any} */
   const gpu = /** @type {any} */ (globalThis.navigator)?.gpu;
@@ -170,16 +177,17 @@ export async function createWebGpuEngine(opts = {}) {
   device.lost.then(() => { lost = true; });
 
   const limits = device.limits;
-  const maxQubits = Math.floor(
+  const maxQubits = opts.testMaxQubits ?? Math.floor(
     Math.log2(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 8));
   const maxPerDim = Math.min(
     opts.maxWorkgroupsPerDimension ?? Infinity, limits.maxComputeWorkgroupsPerDimension);
   const align = limits.minUniformBufferOffsetAlignment;
   const paramsStride = Math.ceil(PARAMS_BYTES / align) * align;
 
-  const info = adapter.info ?? {};
+  const adapterInfo = adapter.info ?? {};
   const adapterName =
-    info.description || [info.vendor, info.architecture, info.device].filter(Boolean).join(' ') ||
+    adapterInfo.description ||
+    [adapterInfo.vendor, adapterInfo.architecture, adapterInfo.device].filter(Boolean).join(' ') ||
     'WebGPU adapter';
 
   const S = /** @type {any} */ (globalThis).GPUShaderStage;
@@ -209,24 +217,24 @@ export async function createWebGpuEngine(opts = {}) {
     return [maxPerDim, y];
   }
 
-  return {
-    info: { backend: 'webgpu', adapter: adapterName, maxQubits },
+  /** @type {Engine['info']} */
+  const info = {
+    backend: 'webgpu', adapter: adapterName, ...hostLimits(maxQubits), gpuTimestamps: timestamps,
+  };
 
-    parse: parseQasm,
-
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
-     *  @returns {Promise<RunResult>} */
-    async run(circuit, opts = {}) {
+  /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} opts
+   *  @returns {Promise<RunResult>} */
+  async function execute(circuit, opts) {
+    {
       const t0 = performance.now();
-      if (lost) throw new Error('The WebGPU device was lost; create a new engine');
       const n = circuit.numQubits;
       if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
       if (n > maxQubits)
         throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
       const shots = opts.shots ?? 0;
-      checkShots(shots, n);
+      checkShots(shots, n, info.maxSamplingQubits);
       // Sampling needs the probabilities, so shots force the readback.
-      const readback = (opts.readback !== false || shots > 0) && n <= MAX_READBACK_QUBITS;
+      const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
       const ops = circuit.ops;
 
@@ -323,7 +331,7 @@ export async function createWebGpuEngine(opts = {}) {
         const probabilities = new Float32Array(2 ** n);
         for (let i = 0; i < probabilities.length; i++)
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
-        const top = topStates(amps, probabilities, n);
+        const top = n <= info.maxTopQubits ? topStates(amps, probabilities, n) : [];
         const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
         return {
           numQubits: n, probabilities, top, counts,
@@ -332,6 +340,45 @@ export async function createWebGpuEngine(opts = {}) {
       } finally {
         for (const t of temps) t.destroy();
       }
+    }
+  }
+
+  return {
+    info,
+
+    parse: parseQasm,
+
+    /** Runs the circuit inside GPU error scopes: createBuffer, submit and mapAsync report
+     *  out-of-memory and validation errors there instead of throwing, so without the scopes a run
+     *  can resolve with timings for work that never happened.
+     *  @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean }} [opts]
+     *  @returns {Promise<RunResult>} */
+    async run(circuit, opts = {}) {
+      if (lost) throw new Error(LOST_MESSAGE);
+      const scopes = /** @type {const} */ (['out-of-memory', 'validation', 'internal']);
+      for (const s of scopes) device.pushErrorScope(s);
+      /** @type {RunResult | undefined} */
+      let result;
+      /** @type {unknown} */
+      let failure;
+      try {
+        result = await execute(circuit, opts);
+      } catch (err) {
+        failure = err;
+      }
+      /** @type {Record<string, any>} */
+      const errors = {};
+      for (const s of [...scopes].reverse()) errors[s] = await device.popErrorScope().catch(() => null);
+      if (lost) throw new Error(LOST_MESSAGE);
+      const n = circuit.numQubits;
+      if (errors['out-of-memory'])
+        throw new Error(`Not enough GPU memory for a ${n}-qubit state (${formatBytes(8 * 2 ** n)})`);
+      if (errors.validation)
+        throw new Error(`The GPU rejected the ${n}-qubit run (validation error): ${errors.validation.message}`);
+      if (errors.internal)
+        throw new Error(`The GPU failed during the ${n}-qubit run (internal error): ${errors.internal.message}`);
+      if (failure) throw failure;
+      return /** @type {RunResult} */ (result);
     },
 
     dispose() {

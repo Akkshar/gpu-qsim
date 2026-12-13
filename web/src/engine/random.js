@@ -1,7 +1,7 @@
 // @ts-check
 // Seeded PRNG and shot sampling, shared by both engines so the same seed gives the same counts.
 
-export const MAX_SAMPLING_QUBITS = 20;
+import { HOST_QUBITS } from './limits.js';
 
 /** mulberry32: a small 32-bit generator. Returns uniform floats in [0, 1).
  *  @param {number} seed @returns {() => number} */
@@ -17,13 +17,14 @@ export function createRng(seed) {
 }
 
 /** Throws unless `shots` is a non-negative integer that can be sampled for `n` qubits.
- *  @param {number} shots @param {number} n */
-export function checkShots(shots, n) {
+ *  @param {number} shots @param {number} n
+ *  @param {number} [maxSamplingQubits] the engine's `info.maxSamplingQubits` */
+export function checkShots(shots, n, maxSamplingQubits = HOST_QUBITS) {
   if (!Number.isInteger(shots) || shots < 0)
     throw new Error(`shots must be a non-negative integer, got ${shots}`);
-  if (shots > 0 && n > MAX_SAMPLING_QUBITS)
+  if (shots > 0 && n > maxSamplingQubits)
     throw new Error(
-      `Shot sampling supports at most ${MAX_SAMPLING_QUBITS} qubits, got ${n} (GPU-side sampling is not implemented yet)`);
+      `Shot sampling supports at most ${maxSamplingQubits} qubits, got ${n} (GPU-side sampling is not implemented yet)`);
 }
 
 /** Draw `shots` samples by inverse CDF over a prefix sum of `probabilities`. Counts are keyed by

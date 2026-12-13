@@ -39,7 +39,13 @@ test('Bell: probabilities, top order and amplitudes', async () => {
 });
 
 test('engine info', () => {
-  assert.deepEqual(engine.info, { backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: 16 });
+  assert.deepEqual(engine.info, {
+    backend: 'cpu', adapter: 'CPU reference (JS)', maxQubits: 16, maxReadbackQubits: 16,
+    maxTopQubits: 16, maxSamplingQubits: 16, gpuTimestamps: false,
+  });
+  const { maxQubits, maxReadbackQubits, maxTopQubits, maxSamplingQubits } = engine.info;
+  assert.ok(maxReadbackQubits <= maxTopQubits && maxTopQubits <= maxQubits);
+  assert.ok(maxSamplingQubits <= maxQubits);
 });
 
 test('without WebGPU (Node), createEngine falls back to the CPU engine', async () => {
