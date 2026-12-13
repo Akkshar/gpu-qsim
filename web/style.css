@@ -399,6 +399,17 @@ input[type="number"] {
   width: 100%;
 }
 
+input[type="number"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.field-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--warn-text);
+}
+
 .btn-primary {
   height: 2.375rem;
   padding: 0 1rem;
@@ -573,6 +584,13 @@ input[type="number"] {
   font-size: 0.875rem;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.metric-sub {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .cuda-compare {
