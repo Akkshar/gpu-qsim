@@ -1,98 +1,62 @@
 // @ts-check
-// Generated benchmark circuits (GHZ, QFT) and CUDA f32 reference medians from docs/m4_results.json.
+// UI helpers for M4 benchmark circuits, state sizes, ratios and methodology text.
+// All circuit generators and CUDA reference numbers come from ../engine/api.js.
 
-/** @typedef {'ghz' | 'qft'} BenchmarkFamily */
+import {
+  BENCH_FAMILIES,
+  CUDA_REFERENCE,
+  referenceTimes,
+} from '../engine/api.js';
 
-/** @typedef {{
- *    family: BenchmarkFamily,
- *    qubits: number,
- *    gates: number,
- *    qsimMs: number,
- *    qsimFusedMs: number,
- *  }} CudaBenchmark */
+/** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
+/** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
 
-export const CUDA_BENCHMARK_META = {
-  gpu: 'RTX 3070 Ti Laptop',
-  precision: 'f32',
-  rounds: 3,
-  source: 'docs/m4_results.json',
-};
+/** Qubit counts that appear in the M4 reference dataset, derived from `referenceTimes`. */
+export const M4_QUBIT_SIZES = Array.from({ length: 29 }, (_, i) => i + 2).filter((n) =>
+  BENCH_FAMILIES.some((f) => referenceTimes(f.id, n) !== null),
+);
 
-export const BENCHMARK_QUBIT_SIZES = [16, 20, 24, 26, 28];
-
-/** Median milliseconds (3 rounds, f32) copied from docs/m4_results.json for `ghz` and `qft`.
- *  @type {Record<BenchmarkFamily, Record<number, { gates: number, qsimMs: number, qsimFusedMs: number }>>} */
-const CUDA_M4_DATA = {
-  qft: {
-    16: { gates: 144, qsimMs: 1.313, qsimFusedMs: 1.24 },
-    20: { gates: 220, qsimMs: 6.09, qsimFusedMs: 5.354 },
-    24: { gates: 312, qsimMs: 132.786, qsimFusedMs: 60.963 },
-    26: { gates: 364, qsimMs: 609.49, qsimFusedMs: 303.118 },
-    28: { gates: 420, qsimMs: 2792.914, qsimFusedMs: 1415.331 },
-  },
-  ghz: {
-    16: { gates: 16, qsimMs: 0.12, qsimFusedMs: 0.344 },
-    20: { gates: 20, qsimMs: 0.634, qsimFusedMs: 1.564 },
-    24: { gates: 24, qsimMs: 10.283, qsimFusedMs: 6.712 },
-    26: { gates: 26, qsimMs: 43.942, qsimFusedMs: 21.45 },
-    28: { gates: 28, qsimMs: 187.275, qsimFusedMs: 92.041 },
-  },
-};
-
-/** Generate an N-qubit GHZ state circuit in OpenQASM 2.0 (h q[0], then cx chain).
- *  @param {number} numQubits @returns {string} */
-export function generateGhzQasm(numQubits) {
-  const lines = [
-    `// ${numQubits}-qubit GHZ state: equal 50% probability on |${'0'.repeat(numQubits)}> and |${'1'.repeat(numQubits)}>.`,
-    'OPENQASM 2.0;',
-    'include "qelib1.inc";',
-    `qreg q[${numQubits}];`,
-    'h q[0];',
-  ];
-  for (let i = 0; i < numQubits - 1; i++) {
-    lines.push(`cx q[${i}], q[${i + 1}];`);
-  }
-  return lines.join('\n');
-}
-
-/** Generate an N-qubit textbook QFT on |0...0> in OpenQASM 2.0 (Qiskit qubit order, with swaps).
- *  @param {number} numQubits @returns {string} */
-export function generateQftQasm(numQubits) {
-  const lines = [
-    `// ${numQubits}-qubit QFT on |0...0>: uniform magnitude across all 2^${numQubits} basis states.`,
-    'OPENQASM 2.0;',
-    'include "qelib1.inc";',
-    `qreg q[${numQubits}];`,
-  ];
-  for (let j = numQubits - 1; j >= 0; j--) {
-    lines.push(`h q[${j}];`);
-    for (let k = j - 1; k >= 0; k--) {
-      lines.push(`cp(pi/${2 ** (j - k)}) q[${k}], q[${j}];`);
-    }
-  }
-  for (let i = 0; i < Math.floor(numQubits / 2); i++) {
-    lines.push(`swap q[${i}], q[${numQubits - 1 - i}];`);
-  }
-  return lines.join('\n');
-}
-
-/** Generate OpenQASM 2.0 for a benchmark family and qubit count.
- *  @param {BenchmarkFamily} family @param {number} numQubits @returns {string} */
-export function generateBenchmarkQasm(family, numQubits) {
-  return family === 'ghz' ? generateGhzQasm(numQubits) : generateQftQasm(numQubits);
-}
-
-/** Look up the matching CUDA f32 M4 result if one exists for the same circuit and qubit count.
- *  @param {BenchmarkFamily | null} family @param {number} numQubits @returns {CudaBenchmark | null} */
-export function lookupCudaBenchmark(family, numQubits) {
+/** Look up the CUDA `qsim` (unfused) median ms for an M4 family and qubit count.
+ *  @param {BenchFamily | null} family @param {number} numQubits @returns {number | null} */
+export function lookupCudaQsim(family, numQubits) {
   if (!family) return null;
-  const entry = CUDA_M4_DATA[family]?.[numQubits];
-  if (!entry) return null;
-  return {
-    family,
-    qubits: numQubits,
-    gates: entry.gates,
-    qsimMs: entry.qsimMs,
-    qsimFusedMs: entry.qsimFusedMs,
-  };
+  const times = referenceTimes(family, numQubits);
+  return times && typeof times.qsim === 'number' ? times.qsim : null;
+}
+
+/** Format `8 bytes × 2^n` state-vector memory in KiB, MiB, or GiB.
+ *  @param {number} numQubits @returns {string} */
+export function formatStateBytes(numQubits) {
+  const bytes = 8 * 2 ** numQubits;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
+  return `${(bytes / 1024).toFixed(0)} KiB`;
+}
+
+/** Format the ratio of web benchmark time to CUDA time neutrally (e.g. "3.2× the CUDA time").
+ *  @param {number} webMs @param {number} cudaMs @returns {string} */
+export function formatCudaRatio(webMs, cudaMs) {
+  if (!(webMs > 0) || !(cudaMs > 0)) return 'M4 reference';
+  const ratio = webMs / cudaMs;
+  if (ratio >= 100) return `${ratio.toFixed(0)}× the CUDA time`;
+  if (ratio >= 1) return `${ratio.toFixed(1)}× the CUDA time`;
+  return `${ratio.toFixed(2)}× the CUDA time`;
+}
+
+/** Build the single-line methodology description from `CUDA_REFERENCE.meta` and the web method.
+ *  @param {EngineInfo} info
+ *  @param {number} reps
+ *  @param {number} warmup
+ *  @param {boolean} hasCuda
+ *  @returns {string} */
+export function formatBenchmarkMethodology(info, reps, warmup, hasCuda) {
+  const webLabel = info.backend === 'webgpu' ? 'WebGPU' : 'CPU';
+  const webMethod = `${webLabel}: warm (${warmup} warmup), median of ${reps}, host clock`;
+  if (!hasCuda || info.backend !== 'webgpu') {
+    return `Method: ${webMethod}.`;
+  }
+  const { gpu, precision, rounds, date } = CUDA_REFERENCE.meta;
+  const qsimLabel = CUDA_REFERENCE.backends.qsim;
+  return `Method: ${webMethod} · CUDA (${qsimLabel}): ${gpu}, ${precision}, `
+    + `median of ${rounds} rounds (min of 2 warm runs), host clock (${date}).`;
 }

@@ -51,10 +51,7 @@
             <div class="benchmark-top">
               <div class="benchmark-title-group">
                 <span class="benchmark-label">Benchmark generator</span>
-                <div class="segmented" role="group" aria-label="Benchmark family">
-                  <button id="gen-ghz-btn" type="button" class="seg-btn" aria-pressed="false">GHZ</button>
-                  <button id="gen-qft-btn" type="button" class="seg-btn" aria-pressed="false">QFT</button>
-                </div>
+                <div id="bench-family-group" class="segmented" role="group" aria-label="Benchmark family"></div>
               </div>
               <span id="readback-pill" class="pill-warn" hidden>timings only</span>
             </div>
@@ -66,8 +63,9 @@
             </div>
 
             <div class="presets-row">
-              <span class="presets-label">CUDA M4 sizes:</span>
+              <span class="presets-label">M4 sizes:</span>
               <div id="cuda-presets" class="preset-chips"></div>
+              <span id="presets-limit-note" class="hint" hidden></span>
             </div>
           </div>
 
@@ -82,9 +80,14 @@
               <input id="seed-input" type="number" step="1" value="7" inputmode="numeric">
             </div>
 
-            <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+            <div class="action-buttons">
+              <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+              <button id="bench-btn" type="button" class="btn-secondary">Benchmark</button>
+              <button id="cancel-bench-btn" type="button" class="btn-danger" hidden>Cancel</button>
+            </div>
           </div>
           <p id="shots-limit-note" class="field-note" role="status" hidden></p>
+          <p id="bench-note" class="field-note" role="status" hidden></p>
         </div>
 
         <p id="example-description" class="example-desc"></p>
@@ -116,7 +119,14 @@
             <h2 id="telemetry-heading">Engine &amp; Run Info</h2>
           </div>
           <div id="telemetry" class="telemetry-grid"></div>
-          <div id="cuda-comparison" class="cuda-compare" hidden></div>
+        </section>
+
+        <section id="benchmark-panel" class="panel" aria-labelledby="benchmark-heading" hidden>
+          <div class="panel-head">
+            <h2 id="benchmark-heading">Benchmark</h2>
+            <span id="benchmark-meta" class="hint"></span>
+          </div>
+          <div id="benchmark-body"></div>
         </section>
 
         <section id="benchmark-only-panel" class="panel benchmark-notice" role="status" hidden>

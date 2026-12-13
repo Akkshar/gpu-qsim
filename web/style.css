@@ -238,6 +238,7 @@ a:hover {
 
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   overflow: hidden;
@@ -257,7 +258,7 @@ a:hover {
   border-left: 1px solid var(--border-strong);
 }
 
-.seg-btn:hover {
+.seg-btn:hover:not(:disabled) {
   color: var(--text);
   background: var(--surface-alt);
 }
@@ -265,6 +266,11 @@ a:hover {
 .seg-btn.is-active {
   background: var(--accent-strong);
   color: #ffffff;
+}
+
+.seg-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .pill-warn {
@@ -337,7 +343,7 @@ a:hover {
   cursor: pointer;
 }
 
-.chip-btn:hover {
+.chip-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -346,6 +352,11 @@ a:hover {
   background: rgba(88, 166, 255, 0.16);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.chip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .run-controls {
@@ -410,25 +421,64 @@ input[type="number"]:disabled {
   color: var(--warn-text);
 }
 
-.btn-primary {
+.field-note.is-info {
+  color: var(--accent);
+}
+
+.action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.btn-primary,
+.btn-secondary,
+.btn-danger {
   height: 2.375rem;
-  padding: 0 1rem;
-  border: 1px solid rgba(240, 246, 252, 0.14);
+  padding: 0 0.95rem;
   border-radius: 6px;
-  background: var(--accent-strong);
-  color: #ffffff;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.btn-primary {
+  border: 1px solid rgba(240, 246, 252, 0.14);
+  background: var(--accent-strong);
+  color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
-.btn-primary:disabled {
-  opacity: 0.65;
-  cursor: wait;
+.btn-secondary {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-danger {
+  border: 1px solid var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(248, 81, 73, 0.22);
+}
+
+.btn-primary:disabled,
+.btn-secondary:disabled,
+.btn-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-link {
@@ -593,40 +643,17 @@ input[type="number"]:disabled {
   color: var(--text-muted);
 }
 
-.cuda-compare {
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.cuda-compare-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.4rem;
-  margin-bottom: 0.55rem;
-}
-
-.cuda-compare-title {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.cuda-compare-grid {
+.bench-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
   gap: 0.5rem;
 }
 
 .compare-card {
-  background: var(--surface);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.45rem 0.6rem;
+  padding: 0.5rem 0.625rem;
   min-width: 0;
 }
 
@@ -638,6 +665,26 @@ input[type="number"]:disabled {
   display: block;
   margin-top: 0.125rem;
   font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.bench-reps {
+  margin: 0.55rem 0 0;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.bench-method {
+  margin: 0.3rem 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.bench-status {
+  margin: 0;
+  font-size: 0.85rem;
   color: var(--text-muted);
 }
 
@@ -749,8 +796,7 @@ input[type="number"]:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .telemetry-grid,
-  .cuda-compare-grid {
+  .telemetry-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -762,8 +808,12 @@ input[type="number"]:disabled {
     padding-right: 0.875rem;
   }
 
-  .run-controls .btn-primary {
+  .action-buttons {
     width: 100%;
+  }
+
+  .action-buttons button {
+    flex: 1 1 auto;
   }
 
   .hist-row {

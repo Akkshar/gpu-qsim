@@ -1,12 +1,16 @@
 // @ts-check
 
-import { CUDA_BENCHMARK_META } from './benchmarks.js';
+import {
+  formatBenchmarkMethodology,
+  formatCudaRatio,
+  formatStateBytes,
+} from './benchmarks.js';
 
+/** @typedef {import('../engine/api.js').BenchmarkResult} BenchmarkResult */
 /** @typedef {import('../engine/api.js').Circuit} Circuit */
 /** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('../engine/api.js').ParseError} ParseError */
 /** @typedef {import('../engine/api.js').RunResult} RunResult */
-/** @typedef {import('./benchmarks.js').CudaBenchmark} CudaBenchmark */
 
 /** Normalize -0 to +0 and format with fixed decimals and explicit sign.
  *  @param {number} value @param {number} [digits] @returns {string} */
@@ -22,6 +26,13 @@ function formatMs(ms) {
   if (ms < 0.01) return `${ms.toFixed(4)} ms`;
   if (ms < 10) return `${ms.toFixed(2)} ms`;
   return `${ms.toFixed(1)} ms`;
+}
+
+/** @param {number[]} values @returns {number} */
+function median(values) {
+  const s = [...values].sort((a, b) => a - b);
+  const mid = s.length >> 1;
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
 /** Render synchronized line numbers in the editor gutter and mark any error line.
@@ -105,7 +116,7 @@ export function renderTelemetry(containerEl, info, circuit, result) {
     ? 'Not measured'
     : (result ? (result.timings.gpuMs !== null ? formatMs(result.timings.gpuMs) : 'Unavailable') : '—');
   const gpuTimeSub = info.gpuTimestamps
-    ? 'GPU timestamps: measured'
+    ? 'Single-run GPU timestamps'
     : (info.backend === 'webgpu' ? 'GPU timestamps unavailable' : 'CPU backend');
 
   const items = [
@@ -121,8 +132,9 @@ export function renderTelemetry(containerEl, info, circuit, result) {
       value: circuit ? `${circuit.numQubits}q · ${circuit.ops.length} ops` : '—',
     },
     {
-      label: 'Total time',
+      label: 'Run time',
       value: result ? formatMs(result.timings.totalMs) : '—',
+      sub: 'Single run (includes setup)',
     },
     {
       label: 'GPU time',
@@ -156,99 +168,126 @@ export function renderTelemetry(containerEl, info, circuit, result) {
   containerEl.replaceChildren(frag);
 }
 
-/** Format a human-readable speedup comparison between this run and CUDA.
- *  @param {number} runMs @param {number} cudaMs @returns {string} */
-function formatSpeedComparison(runMs, cudaMs) {
-  if (!(runMs > 0) || !(cudaMs > 0)) return 'M4 reference';
-  const ratio = runMs / cudaMs;
-  if (ratio >= 1.05) return `CUDA ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(1)}× faster`;
-  if (ratio <= 0.95) {
-    const inv = cudaMs / runMs;
-    return `This run ${inv >= 10 ? inv.toFixed(0) : inv.toFixed(1)}× faster`;
-  }
-  return 'On par';
+/** Hide and clear the benchmark panel.
+ *  @param {HTMLElement} panelEl @param {HTMLElement} metaEl @param {HTMLElement} bodyEl */
+export function clearBenchmarkResult(panelEl, metaEl, bodyEl) {
+  panelEl.hidden = true;
+  metaEl.textContent = '';
+  bodyEl.replaceChildren();
 }
 
-/** Render the matching CUDA f32 M4 benchmark next to the current run time.
- *  @param {HTMLElement} containerEl
+/** Show an in-progress status in the benchmark panel while repetitions run.
+ *  @param {HTMLElement} panelEl @param {HTMLElement} metaEl @param {HTMLElement} bodyEl
+ *  @param {Circuit} circuit @param {string | null} familyLabel @param {number} reps @param {number} warmup */
+export function renderBenchmarkPending(panelEl, metaEl, bodyEl, circuit, familyLabel, reps, warmup) {
+  panelEl.hidden = false;
+  metaEl.textContent = `${familyLabel ? `${familyLabel} · ` : ''}${circuit.numQubits}q · ${circuit.ops.length} ops`;
+  const p = document.createElement('p');
+  p.className = 'bench-status';
+  p.textContent = `Running benchmark (${warmup} warmup, ${reps} timed repetitions)…`;
+  bodyEl.replaceChildren(p);
+}
+
+/** Show a cancelled status in the benchmark panel when aborted via AbortController.
+ *  @param {HTMLElement} panelEl @param {HTMLElement} metaEl @param {HTMLElement} bodyEl */
+export function renderBenchmarkCancelled(panelEl, metaEl, bodyEl) {
+  panelEl.hidden = false;
+  metaEl.textContent = 'Cancelled';
+  const p = document.createElement('p');
+  p.className = 'bench-status';
+  p.textContent = 'Benchmark cancelled.';
+  bodyEl.replaceChildren(p);
+}
+
+/** Create a single metric card element for the benchmark grid.
+ *  @param {string} label @param {string} value @param {string} sub @param {boolean} isCurrent */
+function makeCompareCard(label, value, sub, isCurrent) {
+  const card = document.createElement('div');
+  card.className = isCurrent ? 'compare-card is-current' : 'compare-card';
+
+  const dt = document.createElement('span');
+  dt.className = 'metric-label';
+  dt.textContent = label;
+
+  const dd = document.createElement('span');
+  dd.className = 'metric-value';
+  dd.textContent = value;
+
+  const subEl = document.createElement('span');
+  subEl.className = 'compare-sub';
+  subEl.textContent = sub;
+
+  card.append(dt, dd, subEl);
+  return card;
+}
+
+/** Render warm benchmark timings, optional GPU-timestamp median, CUDA qsim (unfused) comparison
+ *  (WebGPU only), and the methodology line.
+ *  @param {HTMLElement} panelEl
+ *  @param {HTMLElement} metaEl
+ *  @param {HTMLElement} bodyEl
  *  @param {Engine['info']} info
- *  @param {CudaBenchmark | null} benchmark
- *  @param {RunResult | null} result */
-export function renderCudaComparison(containerEl, info, benchmark, result) {
-  if (!benchmark || !result) {
-    containerEl.hidden = true;
-    containerEl.replaceChildren();
-    return;
-  }
+ *  @param {BenchmarkResult} result
+ *  @param {number | null} cudaQsimMs
+ *  @param {string | null} familyLabel
+ *  @param {number} warmup */
+export function renderBenchmarkResult(panelEl, metaEl, bodyEl, info, result, cudaQsimMs, familyLabel, warmup) {
+  panelEl.hidden = false;
+  metaEl.textContent = `${familyLabel ? `${familyLabel} · ` : ''}${result.numQubits}q · ${result.opsRun} ops · ${result.reps} reps`;
 
-  containerEl.hidden = false;
-
-  const head = document.createElement('div');
-  head.className = 'cuda-compare-head';
-
-  const title = document.createElement('span');
-  title.className = 'cuda-compare-title';
-  title.textContent = `CUDA f32 comparison · ${benchmark.family.toUpperCase()} ${benchmark.qubits}q`;
-
-  const meta = document.createElement('span');
-  meta.className = 'hint';
-  meta.textContent = `${CUDA_BENCHMARK_META.gpu}, ${CUDA_BENCHMARK_META.precision} median of ${CUDA_BENCHMARK_META.rounds} (${CUDA_BENCHMARK_META.source})`;
-  head.append(title, meta);
-
-  const cards = [
-    {
-      label: info.backend === 'webgpu' ? 'This run (WebGPU)' : 'This run (CPU)',
-      value: formatMs(result.timings.totalMs),
-      sub: result.timings.gpuMs !== null
-        ? `GPU kernel: ${formatMs(result.timings.gpuMs)}`
-        : (info.gpuTimestamps ? 'Wall-clock total' : 'Wall-clock (no GPU timestamps)'),
-      isCurrent: true,
-    },
-    {
-      label: 'CUDA f32 (qsim)',
-      value: formatMs(benchmark.qsimMs),
-      sub: `Unfused · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimMs)}`,
-      isCurrent: false,
-    },
-    {
-      label: 'CUDA f32 (qsim-fused)',
-      value: formatMs(benchmark.qsimFusedMs),
-      sub: `K=5 fusion · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimFusedMs)}`,
-      isCurrent: false,
-    },
-  ];
-
+  const backendLabel = info.backend === 'webgpu' ? 'WebGPU' : 'CPU';
   const grid = document.createElement('div');
-  grid.className = 'cuda-compare-grid';
-  for (const item of cards) {
-    const card = document.createElement('div');
-    card.className = item.isCurrent ? 'compare-card is-current' : 'compare-card';
+  grid.className = 'bench-grid';
 
-    const label = document.createElement('span');
-    label.className = 'metric-label';
-    label.textContent = item.label;
+  grid.appendChild(makeCompareCard(
+    `${backendLabel} median`,
+    formatMs(result.medianMs),
+    `host clock · ${result.reps} reps`,
+    true,
+  ));
 
-    const val = document.createElement('span');
-    val.className = 'metric-value';
-    val.textContent = item.value;
+  grid.appendChild(makeCompareCard(
+    `${backendLabel} min`,
+    formatMs(result.minMs),
+    `fastest of ${result.reps}`,
+    false,
+  ));
 
-    const sub = document.createElement('span');
-    sub.className = 'compare-sub';
-    sub.textContent = item.sub;
-
-    card.append(label, val, sub);
-    grid.appendChild(card);
+  const validGpu = result.gpuMs ? result.gpuMs.filter(Number.isFinite) : [];
+  if (result.gpuMs !== null) {
+    const gpuMedian = validGpu.length > 0 ? median(validGpu) : null;
+    const gpuMin = validGpu.length > 0 ? Math.min(...validGpu) : null;
+    grid.appendChild(makeCompareCard(
+      'GPU timestamp median',
+      gpuMedian !== null ? formatMs(gpuMedian) : 'Unavailable',
+      gpuMin !== null ? `compute pass · min ${formatMs(gpuMin)}` : 'timestamp unusable',
+      false,
+    ));
   }
 
-  containerEl.replaceChildren(head, grid);
-}
+  const showCuda = info.backend === 'webgpu' && cudaQsimMs !== null;
+  if (showCuda) {
+    grid.appendChild(makeCompareCard(
+      'CUDA qsim (unfused)',
+      formatMs(cudaQsimMs),
+      formatCudaRatio(result.medianMs, cudaQsimMs),
+      false,
+    ));
+  }
 
-/** Format byte sizes in MiB or GiB for the timings-only notice.
- *  @param {number} numQubits @returns {string} */
-function formatStateBytes(numQubits) {
-  const bytes = 8 * 2 ** numQubits;
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
-  return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
+  const repsLine = document.createElement('p');
+  repsLine.className = 'bench-reps';
+  const wallText = `wallMs: ${result.wallMs.map(formatMs).join(', ')}`;
+  const gpuText = result.gpuMs !== null && validGpu.length > 0
+    ? ` · gpuMs: ${result.gpuMs.map((v) => (Number.isFinite(v) ? formatMs(v) : 'n/a')).join(', ')}`
+    : '';
+  repsLine.textContent = wallText + gpuText;
+
+  const methodLine = document.createElement('p');
+  methodLine.className = 'bench-method';
+  methodLine.textContent = formatBenchmarkMethodology(info, result.reps, warmup, showCuda);
+
+  bodyEl.replaceChildren(grid, repsLine, methodLine);
 }
 
 /** Render or hide the explanation when readback is skipped (`numQubits > info.maxTopQubits`).
