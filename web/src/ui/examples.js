@@ -21,25 +21,8 @@ export const EXAMPLES = [
     ].join('\n'),
   },
   {
-    id: 'ghz',
-    label: 'GHZ (4 qubits)',
-    description: '4-qubit Greenberger–Horne–Zeilinger state: equal 50% probability on |0000⟩ and |1111⟩.',
-    qasm: [
-      '// 4-qubit GHZ state: |0000> + |1111> (up to 1/sqrt(2)).',
-      'OPENQASM 2.0;',
-      'include "qelib1.inc";',
-      'qreg q[4];',
-      'creg c[4];',
-      'h q[0];',
-      'cx q[0], q[1];',
-      'cx q[1], q[2];',
-      'cx q[2], q[3];',
-      'measure q -> c;',
-    ].join('\n'),
-  },
-  {
     id: 'qft4',
-    label: 'QFT-4 (4 qubits — examples/qft4.qasm)',
+    label: 'QFT-4 on |0011⟩ (4 qubits — examples/qft4.qasm)',
     description: '4-qubit Quantum Fourier Transform of |0011⟩: uniform magnitude 0.25 across all 16 states.',
     qasm: [
       '// 4-qubit QFT of |0011>: equal-magnitude amplitudes, so 1000 shots spread over all 16 outcomes.',
