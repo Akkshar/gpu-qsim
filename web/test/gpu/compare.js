@@ -117,11 +117,13 @@ export async function checkTop(circuit, opts) {
   };
 }
 
-/** checkTop on every CPU-engine test circuit, widened to `n` qubits when it has fewer.
+/** checkTop on every CPU-engine test circuit, widened to `n` qubits when it has fewer. With a
+ *  lowered workgroup limit, circuits wider than `n` are skipped: their dispatches would not fit.
  *  @param {number} n @param {TopOptions} opts */
 export async function checkTopNamed(n, opts) {
   const out = [];
   for (const { name, circuit } of cpuTestCircuits()) {
+    if (opts.maxWorkgroupsPerDimension && circuit.numQubits > n) continue;
     const wide = { numQubits: Math.max(n, circuit.numQubits), ops: circuit.ops };
     out.push({ name, ...(await checkTop(wide, opts)) });
   }

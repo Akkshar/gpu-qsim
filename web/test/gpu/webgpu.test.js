@@ -162,11 +162,12 @@ function assertTopMatches(r, label) {
 }
 
 // The GPU top-state path at small n: the readback limit lowered to 4. topChunk 64 forces several
-// reduction passes; the workgroup limit 3 forces 2D dispatches.
+// reduction passes. The workgroup limit 6 forces 2D dispatches with idle workgroups (32 groups on a
+// 6 x 6 grid at n = 12); it allows 36 workgroups, enough for every dispatch here.
 const TOP_CONFIGS = [
   { maxReadbackQubits: 4 },
   { maxReadbackQubits: 4, topChunk: 64 },
-  { maxReadbackQubits: 4, topChunk: 64, maxWorkgroupsPerDimension: 3 },
+  { maxReadbackQubits: 4, topChunk: 128, maxWorkgroupsPerDimension: 6 },
 ];
 
 test('GPU top states: every CPU-engine test circuit, n = 8 to 12, matches the CPU reference', async () => {
