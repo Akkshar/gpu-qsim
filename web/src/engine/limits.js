@@ -3,7 +3,7 @@
 // (see EngineInfo in api.js), and the UI reads them from there.
 
 /** Largest n for which the host reads back and processes all 2^n amplitudes: probabilities, top
- *  states and shot sampling. GPU-side reductions raise this later.
+ *  states and shot sampling. Above it, the WebGPU engine finds the top states on the GPU.
  *  @type {number} */
 export const HOST_QUBITS = 20;
 
@@ -24,6 +24,15 @@ export const PARSE_LIMITS = Object.freeze({
 export function hostLimits(maxQubits) {
   const n = Math.min(HOST_QUBITS, maxQubits);
   return { maxQubits, maxReadbackQubits: n, maxTopQubits: n, maxSamplingQubits: n };
+}
+
+/** The limits of the WebGPU engine: top states up to `maxQubits` (found on the GPU above the
+ *  readback limit), everything else up to `readbackQubits`, which tests may lower below HOST_QUBITS.
+ *  @param {number} maxQubits @param {number} [readbackQubits]
+ *  @returns {{ maxQubits: number, maxReadbackQubits: number, maxTopQubits: number, maxSamplingQubits: number }} */
+export function gpuLimits(maxQubits, readbackQubits = HOST_QUBITS) {
+  const n = Math.min(readbackQubits, HOST_QUBITS, maxQubits);
+  return { maxQubits, maxReadbackQubits: n, maxTopQubits: maxQubits, maxSamplingQubits: n };
 }
 
 /** `maxQubits` of a GPU engine unless the caller opts in to more: 2^24 amplitudes is 128 MiB.

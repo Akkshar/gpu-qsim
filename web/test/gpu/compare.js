@@ -65,6 +65,86 @@ export async function check(circuit, maxWorkgroupsPerDimension, fuse) {
   };
 }
 
+/** @typedef {{ maxReadbackQubits?: number, topChunk?: number, maxWorkgroupsPerDimension?: number }} TopOptions */
+
+/** @type {Map<string, { engine: Engine, reads: [string, number][] }>} */
+const topEngines = new Map();
+
+/** An engine with test options for the GPU top-state path; `reads` collects its readbacks.
+ *  @param {TopOptions} opts */
+async function topEngineFor(opts) {
+  const key = JSON.stringify(opts);
+  let entry = topEngines.get(key);
+  if (!entry) {
+    /** @type {[string, number][]} */
+    const reads = [];
+    const engine = await createWebGpuEngine({ ...opts, traceReadback: (what, bytes) => reads.push([what, bytes]) });
+    if (!engine) throw new Error('no WebGPU adapter in this browser');
+    topEngines.set(key, (entry = { engine, reads }));
+  }
+  return entry;
+}
+
+/** Run a circuit above the readback limit and compare `top` with the CPU reference: each state's
+ *  probability and amplitude with the CPU's for that index, and the k-th probability with the CPU's
+ *  k-th largest, so near-ties (which f32 may order either way) pass. `sorted`: ordered by the
+ *  returned probabilities, then index.
+ *  @param {Circuit} circuit @param {TopOptions} opts */
+export async function checkTop(circuit, opts) {
+  const { engine, reads } = await topEngineFor(opts);
+  reads.length = 0;
+  const r = await engine.run(circuit);
+  const state = simulate(circuit);
+  const p = (/** @type {number} */ i) => state[2 * i] ** 2 + state[2 * i + 1] ** 2;
+  const cpuProbs = [];
+  for (let i = 0; i < 2 ** circuit.numQubits; i++) if (p(i) >= 1e-12) cpuProbs.push(p(i));
+  cpuProbs.sort((a, b) => b - a);
+  let maxProbErr = 0, maxAmpErr = 0, maxRankErr = 0, sorted = true, bitstrings = true;
+  r.top.forEach((s, k) => {
+    maxProbErr = Math.max(maxProbErr, Math.abs(s.probability - p(s.index)));
+    maxAmpErr = Math.max(maxAmpErr, Math.abs(s.re - state[2 * s.index]), Math.abs(s.im - state[2 * s.index + 1]));
+    maxRankErr = Math.max(maxRankErr, Math.abs(s.probability - cpuProbs[k]));
+    if (s.bitstring !== s.index.toString(2).padStart(circuit.numQubits, '0')) bitstrings = false;
+    const prev = r.top[k - 1];
+    if (prev && (prev.probability < s.probability ||
+                 (prev.probability === s.probability && prev.index > s.index))) sorted = false;
+  });
+  return {
+    maxProbErr, maxAmpErr, maxRankErr, sorted, bitstrings,
+    topLen: r.top.length, expectedTopLen: Math.min(32, cpuProbs.length),
+    topIndices: r.top.map((s) => s.index), probabilities: r.probabilities, counts: r.counts,
+    timings: r.timings, reads: [...reads], info: engine.info,
+  };
+}
+
+/** checkTop on every CPU-engine test circuit, widened to `n` qubits when it has fewer. With a
+ *  lowered workgroup limit, circuits wider than `n` are skipped: their dispatches would not fit.
+ *  @param {number} n @param {TopOptions} opts */
+export async function checkTopNamed(n, opts) {
+  const out = [];
+  for (const { name, circuit } of cpuTestCircuits()) {
+    if (opts.maxWorkgroupsPerDimension && circuit.numQubits > n) continue;
+    const wide = { numQubits: Math.max(n, circuit.numQubits), ops: circuit.ops };
+    out.push({ name, ...(await checkTop(wide, opts)) });
+  }
+  return out;
+}
+
+/** checkTop on a random circuit. @param {number} n @param {number} numOps @param {number} seed
+ *  @param {number} maxMat @param {TopOptions} opts */
+export async function checkTopRandom(n, numOps, seed, maxMat, opts) {
+  return checkTop(randomCircuit(n, numOps, seed, maxMat), opts);
+}
+
+/** Run a circuit on the default engine with readbacks traced; returns `top` and the readbacks.
+ *  @param {Circuit} circuit @param {{ readback?: boolean }} [runOpts] */
+export async function runTraced(circuit, runOpts) {
+  const { engine, reads } = await topEngineFor({});
+  reads.length = 0;
+  const r = await engine.run(circuit, runOpts);
+  return { top: r.top, probabilities: r.probabilities, reads: [...reads], info: engine.info };
+}
+
 /** @param {string} name */
 export async function checkNamed(name) {
   const entry = cpuTestCircuits().find((c) => c.name === name);
