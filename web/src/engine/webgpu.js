@@ -282,6 +282,7 @@ export async function createWebGpuEngine(opts = {}) {
   /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
   async function timeRepetitions(circuit, opts) {
     const { reps, warmup, signal } = benchmarkOptions(opts);
+    checkAborted(signal);
     const n = circuit.numQubits;
     if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
     if (n > maxQubits) throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
@@ -349,12 +350,12 @@ export async function createWebGpuEngine(opts = {}) {
         device.queue.submit([encoder.finish()]);
         await device.queue.onSubmittedWorkDone();
         const ms = performance.now() - t0;
-        if (queryRead) {
+        if (queryRead && i >= warmup) {
           await queryRead.mapAsync(M.READ);
           const [begin, end] = new BigUint64Array(queryRead.getMappedRange());
           queryRead.unmap();
           // NaN when the implementation reports no usable timing for this repetition.
-          if (i >= warmup) gpuMs.push(end > begin ? Number(end - begin) / 1e6 : NaN);
+          gpuMs.push(end > begin ? Number(end - begin) / 1e6 : NaN);
         }
         if (i >= warmup) wallMs.push(ms);
       }
