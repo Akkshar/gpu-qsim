@@ -99,6 +99,68 @@ async function smoke(path, badge) {
   }
 }
 
+// The story page never touches the GPU: it loads, scrolls to the end, and stays clean.
+test('/story.html scrolls to the end with no CSP violations, errors, other origins or WebGPU use', async () => {
+  const page = await browser.newPage();
+  try {
+    /** @type {string[]} */
+    const problems = [];
+    page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
+    page.on('request', (req) => {
+      const { protocol, origin: reqOrigin } = new URL(req.url());
+      if ((protocol === 'http:' || protocol === 'https:') && reqOrigin !== origin) {
+        problems.push(`request to another origin: ${req.url()}`);
+      }
+    });
+    await page.addInitScript(() => {
+      const w = /** @type {any} */ (window);
+      w.__cspViolations = [];
+      w.__gpuCalls = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        w.__cspViolations.push(`${e.violatedDirective} blocked ${e.blockedURI}`);
+      });
+      // Record any request for an adapter or a device, whichever path the page takes.
+      const gpu = navigator.gpu;
+      if (gpu) {
+        const requestAdapter = gpu.requestAdapter.bind(gpu);
+        gpu.requestAdapter = (...args) => { w.__gpuCalls.push('requestAdapter'); return requestAdapter(...args); };
+      }
+      if (typeof GPUAdapter !== 'undefined') {
+        const requestDevice = GPUAdapter.prototype.requestDevice;
+        GPUAdapter.prototype.requestDevice = function (...args) {
+          w.__gpuCalls.push('requestDevice');
+          return requestDevice.apply(this, args);
+        };
+      }
+    });
+
+    await page.goto(`${origin}/story.html`);
+    await page.evaluate(async () => {
+      // Scroll in steps until the bottom stops moving, so scroll-driven code runs at each position.
+      let last = -1;
+      while (window.scrollY !== last) {
+        last = window.scrollY;
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+    });
+
+    assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__gpuCalls), [],
+      'the story page requested a WebGPU adapter or device');
+    const csp = await page.evaluate(() => {
+      const next = document.head.querySelector('meta[charset]')?.nextElementSibling;
+      return next?.getAttribute('http-equiv') === 'Content-Security-Policy' ? next.getAttribute('content') : null;
+    });
+    assert.equal(csp, CSP, 'the CSP meta is not right after <meta charset>, or its directives changed');
+  } finally {
+    await page.close();
+  }
+});
+
 test('/index.html starts on WebGPU, runs, and reports a bad statement', async () => {
   await smoke('/index.html', /^WebGPU$/);
 });
