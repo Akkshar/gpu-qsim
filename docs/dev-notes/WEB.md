@@ -118,7 +118,7 @@ export async function createEngine(opts) {}
 - `referenceTimes(family, n)`: median ms per M4 backend id (`qsim`, `qsim-fused`, `custatevec`, `aer-gpu-cusv`, `aer-gpu`, `aer-cpu`), or `null` when M4 has no row for that family and size.
 - `BENCHMARK_LIMITS`: `{ reps: { min: 1, max: 50, default: 5 }, warmup: { min: 0, max: 5, default: 1 } }`, the ranges `benchmark()` enforces, so the UI need not hard-code them.
 - Engine-free exports, pure host code that makes no WebGPU call (a page can use them without `createEngine()`): `parseQasm(text)` (the parser and limits of `engine.parse`, capped at the largest opt-in, 28 qubits); `stateBytes(n)` (as `info.stateBytes`); `previewFusion(circuit, fuse)` returning `{ circuit, fusion }` as `run()` would (same `fuse` checks, `fusion` null when 0); `OPT_IN_QUBITS` (frozen `[26, 28]`); `MAX_FUSE_QUBITS` (6).
-- `CUDA_REFERENCE`: `{ meta: { gpu, date, precision, fuse, fuseMode, rounds, method }, backends }`, where `backends` maps each id to its label.
+- `CUDA_REFERENCE`: `{ meta: { gpu, date, precision, fuse, fuseMode, rounds, method }, backends }`, where `backends` maps each id to its label. All of `meta` except `method` comes from `M4_META`; `gpu` is written there by `bench/export_web.py`, so no hardware string is typed in `bench.js`.
 
 `engine/m4-reference.js` and `test/fixtures/bench-circuits.json` are generated: run `python bench/export_web.py` from the repository root after `docs/m4_results.json` or `bench/circuits.py` changes. `test/bench.test.js` checks the JS generators against the fixture and the reference numbers against `docs/m4_results.json`.
 ### Fusion
