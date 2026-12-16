@@ -10,7 +10,8 @@ import { parse as parseQasm } from './qasm.js';
 import { gpuLimits, sizeInfo, checkedMaxQubits } from './limits.js';
 import { checkShots, countIndices, drawBlockShots, sampleCounts } from './random.js';
 import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
-import { applyFusion, fuseOption } from './fusion.js';
+import { checkQubits, createBusyGuard, runOptions } from './args.js';
+import { applyFusion } from './fusion.js';
 
 /** @typedef {import('./api.js').Engine} Engine */
 /** @typedef {import('./api.js').Circuit} Circuit */
@@ -522,11 +523,13 @@ export async function createWebGpuEngine(opts = {}) {
    *  pass's start to the last pass's end. Between buffers it waits for the GPU, so a long circuit
    *  never queues more than one buffer's work.
    *  @param {Op[]} ops @param {number} n @param {any} bindGroup @param {any} querySet
-   *  @param {(encoder: any) => void} finish adds commands to the last buffer */
-  async function submitOps(ops, n, bindGroup, querySet, finish) {
+   *  @param {(encoder: any) => void} finish adds commands to the last buffer
+   *  @param {AbortSignal} [signal] checked before each submission */
+  async function submitOps(ops, n, bindGroup, querySet, finish, signal) {
     const runs = splitOps(ops, n);
     for (const [r, [start, end]] of runs.entries()) {
       if (lost) throw lostError ?? new DeviceLostError();
+      checkAborted(signal, 'run()');
       const first = r === 0, last = r === runs.length - 1;
       const encoder = device.createCommandEncoder();
       /** @type {Record<string, any>} */
@@ -760,9 +763,7 @@ export async function createWebGpuEngine(opts = {}) {
   async function timeRepetitions(circuit, opts) {
     const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
     checkAborted(signal);
-    const n = circuit.numQubits;
-    if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
-    if (n > maxQubits) throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
+    const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
     const B = /** @type {any} */ (globalThis).GPUBufferUsage;
     const M = /** @type {any} */ (globalThis).GPUMapMode;
     const { circuit: toRun, fusion } = applyFusion(circuit, fuse);
@@ -833,25 +834,23 @@ export async function createWebGpuEngine(opts = {}) {
     }
   }
 
-  /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean, fuse?: number }} opts
+  /** @param {Circuit} circuit @param {import('./api.js').RunOptions | undefined} opts
    *  @returns {Promise<RunResult>} */
   async function execute(circuit, opts) {
     {
       const t0 = performance.now();
-      const n = circuit.numQubits;
-      if (!Number.isInteger(n) || n < 0) throw new Error(`numQubits must be >= 0, got ${n}`);
-      if (n > maxQubits)
-        throw new Error(`This GPU supports at most ${maxQubits} qubits, got ${n}`);
-      const shots = opts.shots ?? 0;
+      const { shots, seed, readback: wantReadback, fuse, signal } = runOptions(opts);
+      const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
       checkShots(shots, n, info.maxSamplingQubits);
+      checkAborted(signal, 'run()');
       // Sampling needs the probabilities, so shots force the readback.
-      const readback = (opts.readback !== false || shots > 0) && n <= info.maxReadbackQubits;
+      const readback = (wantReadback || shots > 0) && n <= info.maxReadbackQubits;
       // Above the readback limit, the top states come from a reduction on the GPU, and shots are
       // sampled hierarchically (block sums on the GPU, draws on the host, states on the GPU).
-      const gpuTop = opts.readback !== false && n > info.maxReadbackQubits;
+      const gpuTop = wantReadback && n > info.maxReadbackQubits;
       const gpuSample = shots > 0 && n > info.maxReadbackQubits;
       const B = /** @type {any} */ (globalThis).GPUBufferUsage;
-      const { circuit: toRun, fusion } = applyFusion(circuit, fuseOption(opts.fuse));
+      const { circuit: toRun, fusion } = applyFusion(circuit, fuse);
       const ops = toRun.ops;
 
       const { mats, params } = packOps(ops, n);
@@ -896,7 +895,7 @@ export async function createWebGpuEngine(opts = {}) {
           }
           if (gpuTop) candRead = encodeTop(encoder, state, n, temps);
           if (gpuSample) sumsRead = encodeBlockSums(encoder, state, n, temps);
-        });
+        }, signal);
 
         const M = /** @type {any} */ (globalThis).GPUMapMode;
         await Promise.all([
@@ -906,6 +905,7 @@ export async function createWebGpuEngine(opts = {}) {
           candRead?.mapAsync(M.READ),
           sumsRead?.mapAsync(M.READ),
         ]);
+        checkAborted(signal, 'run()');
 
         /** @type {number | null} */
         let gpuMs = null;
@@ -917,7 +917,7 @@ export async function createWebGpuEngine(opts = {}) {
         }
         if (!stateRead) {
           const top = candRead ? await topFromCandidates(candRead, state, n, temps) : [];
-          const counts = sumsRead ? await countsFromBlocks(sumsRead, state, n, shots, opts.seed, temps) : null;
+          const counts = sumsRead ? await countsFromBlocks(sumsRead, state, n, shots, seed, temps) : null;
           return {
             numQubits: n, probabilities: null, top, counts,
             timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
@@ -930,7 +930,7 @@ export async function createWebGpuEngine(opts = {}) {
         for (let i = 0; i < probabilities.length; i++)
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
         const top = topStates(amps, probabilities, n);
-        const counts = shots > 0 ? sampleCounts(probabilities, n, shots, opts.seed) : null;
+        const counts = shots > 0 ? sampleCounts(probabilities, n, shots, seed) : null;
         return {
           numQubits: n, probabilities, top, counts,
           timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
@@ -941,22 +941,21 @@ export async function createWebGpuEngine(opts = {}) {
     }
   }
 
+  const exclusive = createBusyGuard();
   return {
     info,
 
     parse: (text) => parseQasm(text, info.maxQubits),
 
-    /** @param {Circuit} circuit @param {{ shots?: number, seed?: number, readback?: boolean, fuse?: number }} [opts]
+    /** @param {Circuit} circuit @param {import('./api.js').RunOptions} [opts]
      *  @returns {Promise<RunResult>} */
-    run(circuit, opts = {}) {
-      return inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts));
-    },
+    run: (circuit, opts) =>
+      exclusive(() => inErrorScopes(circuit.numQubits, 'run', () => execute(circuit, opts))),
 
     /** Warm, repeated timing of the gate pass only; see "Timing method" in docs/dev-notes/WEB.md.
      *  @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
-    benchmark(circuit, opts) {
-      return inErrorScopes(circuit.numQubits, 'benchmark', () => timeRepetitions(circuit, opts));
-    },
+    benchmark: (circuit, opts) =>
+      exclusive(() => inErrorScopes(circuit.numQubits, 'benchmark', () => timeRepetitions(circuit, opts))),
 
     dispose() {
       device.destroy();
