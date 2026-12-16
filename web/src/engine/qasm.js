@@ -12,6 +12,7 @@
 // Rejected with a clear error: gate/opaque definitions, if(...), reset.
 
 import { GATES } from './gates.js';
+import { PARSE_LIMITS } from './limits.js';
 
 /** @typedef {import('./api.js').Op} Op */
 /** @typedef {import('./api.js').ParseResult} ParseResult */
@@ -36,6 +37,17 @@ class Expr {
     this.s = s;
     this.fail = fail;
     this.i = 0;
+    this.depth = 0;
+  }
+
+  /** Run `f` one nesting level deeper; fails past the limit, before the recursion can overflow the stack.
+   *  @template T @param {() => T} f @returns {T} */
+  nested(f) {
+    if (++this.depth > PARSE_LIMITS.maxExprDepth)
+      this.fail(`expression nested deeper than ${PARSE_LIMITS.maxExprDepth} levels`);
+    const v = f();
+    this.depth--;
+    return v;
   }
 
   eval() {
@@ -82,13 +94,13 @@ class Expr {
   /** @returns {number} */
   power() {
     const base = this.unary();
-    return this.eat('^') ? Math.pow(base, this.power()) : base;
+    return this.eat('^') ? Math.pow(base, this.nested(() => this.power())) : base;
   }
 
   /** @returns {number} */
   unary() {
-    if (this.eat('-')) return -this.unary();
-    if (this.eat('+')) return this.unary();
+    if (this.eat('-')) return -this.nested(() => this.unary());
+    if (this.eat('+')) return this.nested(() => this.unary());
     return this.primary();
   }
 
@@ -96,7 +108,7 @@ class Expr {
   primary() {
     this.skip();
     if (this.eat('(')) {
-      const v = this.sum();
+      const v = this.nested(() => this.sum());
       if (!this.eat(')')) this.fail(`missing ')' in expression '${this.s}'`);
       return v;
     }
@@ -108,7 +120,7 @@ class Expr {
       const fn = FUNCTIONS[id];
       if (!fn) this.fail(`unknown identifier '${id}' in expression '${this.s}'`);
       if (!this.eat('(')) this.fail(`expected '(' after ${id}`);
-      const v = this.sum();
+      const v = this.nested(() => this.sum());
       if (!this.eat(')')) this.fail(`missing ')' after ${id}(...`);
       return fn(v);
     }
@@ -197,8 +209,13 @@ function makeOp(gate, qubits, params, fail) {
 }
 
 /** Parse OpenQASM 2.0 text. Throws QasmError with the first problem found.
- *  @param {string} text @returns {import('./api.js').Circuit} */
-function parseQasm(text) {
+ *  @param {string} text @param {number} maxQubits @returns {import('./api.js').Circuit} */
+function parseQasm(text, maxQubits) {
+  // UTF-8 length is at most 3 bytes per UTF-16 unit, so only count bytes when the cheap bound is unclear.
+  const { maxQasmBytes, maxOps } = PARSE_LIMITS;
+  if (text.length > maxQasmBytes || (text.length * 3 > maxQasmBytes && new TextEncoder().encode(text).length > maxQasmBytes))
+    throw new QasmError(`qasm: text is over the ${maxQasmBytes / 1024} KiB limit`, 0);
+
   // Blank out // comments (keeping offsets, so errors can point at a line and column), then split
   // into ';'-terminated statements.
   const clean = text.replace(/\/\/[^\n]*/g, (m) => ' '.repeat(m.length));
@@ -257,6 +274,8 @@ function parseQasm(text) {
       if (Number.isNaN(size)) fail('expected qreg name[size]');
       if (size < 1) fail('register size must be >= 1');
       if (regs.has(name)) fail(`register '${name}' declared twice`);
+      if (size > maxQubits - total)
+        fail(`qreg ${name}[${size}] brings the total past the limit of ${maxQubits} qubits`);
       regs.set(name, { offset: total, size });
       total += size;
       continue;
@@ -315,6 +334,7 @@ function parseQasm(text) {
       }
 
     for (let r = 0; r < reps; r++) {
+      if (ops.length >= maxOps) fail(`more than ${maxOps} ops`);
       const qs = qargs.map((q) => q.offset + (q.whole ? r : 0));
       if (word === 'id' || word === 'u0') continue; // identity
       if (word === 'u2') {
@@ -334,15 +354,16 @@ function parseQasm(text) {
 
   if (!sawHeader) throw new QasmError("qasm: missing 'OPENQASM 2.0;'", 0);
   if (total === 0) throw new QasmError('qasm: no qreg declared', 0);
-  if (total > 40) throw new QasmError('line 1: qubits must be 1..40', 0);
   return { numQubits: total, ops };
 }
 
 /** Parse OpenQASM 2.0 text into the engine contract's ParseResult. Stops at the first error, as the
- *  C++ parser does. @param {string} text @returns {ParseResult} */
-export function parse(text) {
+ *  C++ parser does. Input is untrusted: see PARSE_LIMITS, and `maxQubits` (an engine's
+ *  `info.maxQubits`) caps the declared qubits before anything is allocated.
+ *  @param {string} text @param {number} [maxQubits] @returns {ParseResult} */
+export function parse(text, maxQubits = 40) {
   try {
-    return { circuit: parseQasm(text), errors: [] };
+    return { circuit: parseQasm(text, maxQubits), errors: [] };
   } catch (e) {
     if (!(e instanceof QasmError)) throw e;
     let line = 1, col = 1;

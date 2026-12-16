@@ -2,6 +2,8 @@
 // Argument checks shared by the CPU and WebGPU engines. The engines never rely on the UI's
 // min/max attributes: every number is checked here, and options are read field by field.
 
+import { fuseOption } from './fusion.js';
+
 /** Largest `shots` run() accepts. */
 export const MAX_SHOTS = 10_000_000;
 /** Largest `seed`: seeds are unsigned 32-bit integers. */
@@ -19,16 +21,17 @@ export function checkInteger(name, value, min, max, expected = `an integer from 
 
 /** Read the run() options field by field (nothing from the caller's object is kept) and check them.
  *  `shots` is range-checked here; the qubit-dependent sampling limit is checked by checkShots().
- *  @param {{ shots?: number, seed?: number, readback?: boolean, signal?: AbortSignal } | undefined} opts
- *  @returns {{ shots: number, seed: number | undefined, readback: boolean, signal: AbortSignal | undefined }} */
+ *  @param {import('./api.js').RunOptions | undefined} opts
+ *  @returns {{ shots: number, seed: number | undefined, readback: boolean, fuse: number, signal: AbortSignal | undefined }} */
 export function runOptions(opts) {
   const shots = opts?.shots === undefined ? 0 : opts.shots;
   const seed = opts?.seed;
   const readback = opts?.readback;
   const signal = opts?.signal;
+  const fuse = fuseOption(opts?.fuse);
   checkInteger('shots', shots, 0, MAX_SHOTS, `a non-negative integer of at most ${MAX_SHOTS}`);
   if (seed !== undefined) checkInteger('seed', seed, 0, MAX_SEED);
-  return { shots, seed, readback: readback !== false, signal };
+  return { shots, seed, readback: readback !== false, fuse, signal };
 }
 
 /** Throws a RangeError unless the circuit's qubit count is an integer from 0 to `maxQubits`.
