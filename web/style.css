@@ -127,6 +127,12 @@ a:hover {
   color: #7ee787;
 }
 
+.badge.is-lost {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
 .header-link {
   font-size: 0.875rem;
   font-weight: 500;
@@ -154,6 +160,27 @@ a:hover {
 
 .notice strong {
   color: var(--warn-text);
+}
+
+.notice-error {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+}
+
+.notice-error strong {
+  color: var(--error-text);
+}
+
+.notice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.notice-row p {
+  flex: 1 1 20rem;
 }
 
 .workspace {
@@ -351,8 +378,16 @@ a:hover {
 .run-controls {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 0.625rem;
+}
+
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1.46875rem;
 }
 
 .field {
@@ -399,15 +434,73 @@ input[type="number"] {
   width: 100%;
 }
 
-input[type="number"]:disabled {
+input[type="number"]:disabled,
+select:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+input[type="number"][aria-invalid="true"] {
+  border-color: var(--error-border);
+}
+
+.editor-shell.is-error {
+  border-color: var(--error-border);
 }
 
 .field-note {
   margin: 0;
   font-size: 0.8rem;
   color: var(--warn-text);
+}
+
+.field-error {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--error-text);
+  overflow-wrap: anywhere;
+}
+
+.run-status {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.confirm-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+}
+
+.confirm-copy {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.confirm-copy strong {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--warn-text);
+}
+
+.confirm-copy p {
+  margin: 0.2rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .btn-primary {
@@ -427,8 +520,51 @@ input[type="number"]:disabled {
 }
 
 .btn-primary:disabled {
-  opacity: 0.65;
-  cursor: wait;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  height: 2.375rem;
+  padding: 0 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-warn {
+  height: 2.375rem;
+  padding: 0 0.9rem;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: rgba(210, 153, 34, 0.22);
+  color: var(--warn-text);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: rgba(210, 153, 34, 0.34);
+}
+
+.btn-warn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-link {
@@ -762,8 +898,14 @@ input[type="number"]:disabled {
     padding-right: 0.875rem;
   }
 
-  .run-controls .btn-primary {
+  .run-actions {
     width: 100%;
+    margin-top: 0;
+  }
+
+  .run-actions .btn-primary,
+  .run-actions .btn-secondary {
+    flex: 1 1 auto;
   }
 
   .hist-row {

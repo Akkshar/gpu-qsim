@@ -16,6 +16,23 @@ function formatSigned(value, digits = 6) {
   return `${sign}${Math.abs(clean).toFixed(digits)}`;
 }
 
+/** Format a byte count cleanly in GiB, MiB, KiB, or B.
+ *  @param {number} bytes @returns {string} */
+export function formatByteSize(bytes) {
+  const GiB = 1024 ** 3;
+  const MiB = 1024 ** 2;
+  if (bytes >= GiB) {
+    const g = bytes / GiB;
+    return Number.isInteger(g) ? `${g} GiB` : `${g.toFixed(2)} GiB`;
+  }
+  if (bytes >= MiB) {
+    const m = bytes / MiB;
+    return Number.isInteger(m) ? `${m} MiB` : `${m.toFixed(1)} MiB`;
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} B`;
+}
+
 /** Format milliseconds cleanly for display.
  *  @param {number} ms @returns {string} */
 function formatMs(ms) {
@@ -109,8 +126,15 @@ export function renderTelemetry(containerEl, info, circuit, result) {
     : (info.backend === 'webgpu' ? 'GPU timestamps unavailable' : 'CPU backend');
 
   const items = [
-    { label: 'Backend', value: info.backend.toUpperCase() },
-    { label: 'Adapter', value: info.adapter },
+    {
+      label: 'Backend',
+      value: info.lost ? `${info.backend.toUpperCase()} (LOST)` : info.backend.toUpperCase(),
+    },
+    {
+      label: 'Adapter',
+      value: info.adapter,
+      sub: info.lost ? 'Device lost — restart engine' : undefined,
+    },
     {
       label: 'Max qubits',
       value: String(info.maxQubits),
@@ -243,14 +267,6 @@ export function renderCudaComparison(containerEl, info, benchmark, result) {
   containerEl.replaceChildren(head, grid);
 }
 
-/** Format byte sizes in MiB or GiB for the timings-only notice.
- *  @param {number} numQubits @returns {string} */
-function formatStateBytes(numQubits) {
-  const bytes = 8 * 2 ** numQubits;
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
-  return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
-}
-
 /** Render or hide the explanation when readback is skipped (`numQubits > info.maxTopQubits`).
  *  @param {HTMLElement} panelEl
  *  @param {HTMLElement} metaEl
@@ -265,7 +281,7 @@ export function renderBenchmarkOnlyNotice(panelEl, metaEl, textEl, info, result,
   }
 
   panelEl.hidden = false;
-  const size = formatStateBytes(result.numQubits);
+  const size = formatByteSize(info.stateBytes(result.numQubits));
   metaEl.textContent = `${result.numQubits}q · ${size} state · timings only`;
   const shotsNote = requestedShots > 0 && result.numQubits > info.maxSamplingQubits
     ? ` Shot sampling is disabled above ${info.maxSamplingQubits} qubits (${requestedShots.toLocaleString()} requested shots not run).`
@@ -273,6 +289,37 @@ export function renderBenchmarkOnlyNotice(panelEl, metaEl, textEl, info, result,
   textEl.textContent = `Top-state readback is limited to ${info.maxTopQubits} qubits `
     + `(full statevector readback: ${info.maxReadbackQubits} qubits). `
     + `This ${result.numQubits}-qubit run skips the ${size} statevector copy and reports timings only.${shotsNote}`;
+}
+
+/** Render non-blank empty/status states for State Probabilities and Top Amplitudes panels.
+ *  @param {HTMLElement} histogramEl
+ *  @param {HTMLElement} histogramMetaEl
+ *  @param {HTMLElement} tableWrapEl
+ *  @param {HTMLElement} tbodyEl
+ *  @param {HTMLElement} emptyEl
+ *  @param {string} metaText
+ *  @param {string} histogramMessage
+ *  @param {string} amplitudesMessage */
+export function renderIdlePanels(
+  histogramEl,
+  histogramMetaEl,
+  tableWrapEl,
+  tbodyEl,
+  emptyEl,
+  metaText,
+  histogramMessage,
+  amplitudesMessage,
+) {
+  histogramMetaEl.textContent = metaText;
+  const p = document.createElement('p');
+  p.className = 'empty-note';
+  p.textContent = histogramMessage;
+  histogramEl.replaceChildren(p);
+
+  tableWrapEl.hidden = true;
+  tbodyEl.replaceChildren();
+  emptyEl.textContent = amplitudesMessage;
+  emptyEl.hidden = false;
 }
 
 /** Render the probability histogram for `result.top`.
@@ -338,14 +385,17 @@ export function renderHistogram(containerEl, metaEl, result) {
 }
 
 /** Render the amplitude table (state, probability, re, im) for `result.top`.
- *  @param {HTMLElement} tbodyEl @param {HTMLElement} emptyEl @param {RunResult} result */
-export function renderAmplitudeTable(tbodyEl, emptyEl, result) {
+ *  @param {HTMLElement} tableWrapEl @param {HTMLElement} tbodyEl @param {HTMLElement} emptyEl @param {RunResult} result */
+export function renderAmplitudeTable(tableWrapEl, tbodyEl, emptyEl, result) {
   if (result.top.length === 0) {
+    tableWrapEl.hidden = true;
     tbodyEl.replaceChildren();
+    emptyEl.textContent = 'No amplitudes to display.';
     emptyEl.hidden = false;
     return;
   }
 
+  tableWrapEl.hidden = false;
   emptyEl.hidden = true;
   const frag = document.createDocumentFragment();
 
@@ -382,7 +432,7 @@ export function renderAmplitudeTable(tbodyEl, emptyEl, result) {
  *  @param {HTMLElement} bodyEl
  *  @param {RunResult} result
  *  @param {number} shots
- *  @param {number} seed */
+ *  @param {number | undefined} seed */
 export function renderCounts(sectionEl, metaEl, bodyEl, result, shots, seed) {
   if (shots <= 0) {
     sectionEl.hidden = true;
@@ -391,12 +441,14 @@ export function renderCounts(sectionEl, metaEl, bodyEl, result, shots, seed) {
   }
 
   sectionEl.hidden = false;
-  metaEl.textContent = `${shots.toLocaleString()} shots · seed ${seed}`;
+  metaEl.textContent = seed === undefined
+    ? `${shots.toLocaleString()} shots · random seed`
+    : `${shots.toLocaleString()} shots · seed ${seed}`;
 
   if (result.counts === null) {
     const note = document.createElement('p');
     note.className = 'empty-note';
-    note.textContent = `Requested ${shots.toLocaleString()} shots (seed ${seed}), `
+    note.textContent = `Requested ${shots.toLocaleString()} shots, `
       + 'but this engine build does not return sampled counts yet.';
     bodyEl.replaceChildren(note);
     return;
