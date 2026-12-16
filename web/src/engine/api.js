@@ -116,7 +116,7 @@ export function previewFusion(circuit, fuse) {
 }
 export { BENCHMARK_LIMITS } from './benchmark.js';
 
-export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, CUDA_REFERENCE } from './bench.js';
+export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, pairReference, CUDA_REFERENCE } from './bench.js';
 /** @typedef {import('./bench.js').BenchFamily} BenchFamily */
 
 /** Returns the WebGPU engine if available, otherwise the CPU reference engine.
