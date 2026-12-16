@@ -89,6 +89,23 @@ test('every CPU-engine test circuit matches the CPU reference', async () => {
   for (const { name } of cpuTestCircuits()) assertMatches(await call('checkNamed', name), name);
 });
 
+test('amplitudes match the CPU reference for every test circuit and agree with probabilities', async () => {
+  for (const { name, circuit } of cpuTestCircuits()) {
+    const r = await call('checkAmplitudes', circuit);
+    assert.equal(r.isNull, false, name);
+    assert.equal(r.length, 2 * 2 ** circuit.numQubits, name);
+    assert.ok(r.maxAmpErr < TOL, `${name}: amplitude error ${r.maxAmpErr}`);
+    assert.ok(r.maxProbErr < 1e-6, `${name}: probability mismatch ${r.maxProbErr}`);
+  }
+});
+
+test('amplitudes are null when not asked, with readback: false, and above the limit', async () => {
+  const circuit = { numQubits: 4, ops: [{ gate: 'h', targets: [0], controls: [], params: [] }] };
+  assert.equal((await call('checkAmplitudes', circuit, { readback: false })).isNull, true);
+  assert.equal((await call('checkAmplitudes', circuit, { readback: false, shots: 3 })).isNull, true);
+  assert.deepEqual(await call('amplitudesNullCases', circuit), { notAsked: true, aboveLimit: true });
+});
+
 test('top ties are ordered by index (h on 6 qubits)', async () => {
   const r = await call('checkNamed', 'h on 6 qubits');
   assert.deepEqual(r.topIndices, Array.from({ length: 32 }, (_, i) => i));

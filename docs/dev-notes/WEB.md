@@ -16,6 +16,7 @@
   - Top states: on WebGPU, `maxTopQubits` is `maxQubits`. Above `maxReadbackQubits`, `run()` finds the top 32 states with a reduction on the GPU (see below) and `probabilities` stays `null`. The CPU engine's `maxTopQubits` equals its `maxReadbackQubits`.
   - Shot sampling: on WebGPU, `maxSamplingQubits` is `maxQubits`. Above `maxReadbackQubits`, shots are sampled hierarchically on the GPU (see below). The CPU engine's `maxSamplingQubits` equals its `maxReadbackQubits`.
   - `run()` rejects when the GPU reports an out-of-memory, validation or internal error, or when the device is lost, instead of resolving with timings.
+  - `amplitudes: true` also returns the whole state as interleaved re, im (`RunResult.amplitudes`), up to `maxReadbackQubits`; above it, or with `readback: false`, it is `null`.
   - `readback: false` skips the readback and the reduction and reports timings only.
 - **CPU reference engine:** a small, plain JS state-vector simulator, intended for n ≤ 16. It serves three purposes:
   - the fallback when WebGPU is missing;
@@ -53,6 +54,7 @@ The UI uses only this interface.
 /** @typedef {{
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
+ *    amplitudes: Float32Array | null,         // length 2^(n+1), interleaved re, im in index order; non-null only when amplitudes is true, readback isn't false and n <= info.maxReadbackQubits (asking above the limit is not an error)
  *    top: BasisState[],                       // up to 32 most likely states, sorted by probability, then index; [] when readback is false
  *    counts: Record<string, number> | null,   // bitstring -> count, when shots > 0 (also when readback is false); keys inserted in ascending state order (JS still lists index-like keys such as '11' first)
  *    timings: { totalMs: number, gpuMs: number | null },  // totalMs includes fusion.ms, the top-state reduction and sampling; gpuMs is the gate pass only
@@ -65,9 +67,10 @@ The UI uses only this interface.
  *  per block of 1024 amplitudes (1 MiB at 28 qubits) and one u32 state index per shot. The uniforms
  *  come from the same seeded stream as on the CPU path, so a seed still gives the same counts twice.
  *  At or below the limit, both engines sample on the host and give identical counts for a seed. */
-/** @typedef {{ shots?: number, seed?: number, readback?: boolean, fuse?: number, signal?: AbortSignal }} RunOptions
+/** @typedef {{ shots?: number, seed?: number, readback?: boolean, amplitudes?: boolean, fuse?: number, signal?: AbortSignal }} RunOptions
  *  shots: integer 0..10,000,000, default 0. seed: integer 0..4294967295, default random.
- *  readback: default true. fuse: as in BenchmarkOptions. signal: checked between submissions; when
+ *  readback: default true. amplitudes: default false; a value that is not a boolean rejects with a
+ *  RangeError. See RunResult.amplitudes. fuse: as in BenchmarkOptions. signal: checked between submissions; when
  *  it is aborted, run() rejects with a DOMException named 'AbortError'. A value that is not an
  *  integer (NaN, Infinity, a fraction, a string) or is out of range rejects with a RangeError. */
 /** @typedef {{ phase: 'warmup' | 'timed', rep: number, reps: number, elapsedMs: number }} BenchmarkProgress

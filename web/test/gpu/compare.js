@@ -173,6 +173,36 @@ export async function runPlain(circuit, opts) {
            timings: r.timings, numQubits: r.numQubits };
 }
 
+/** Run with `amplitudes: true` and compare with the CPU reference and with `probabilities`.
+ *  @param {Circuit} circuit @param {{ readback?: boolean, shots?: number }} [runOpts] */
+export async function checkAmplitudes(circuit, runOpts) {
+  const r = await (await engineFor(undefined)).run(circuit, { ...runOpts, amplitudes: true });
+  if (!r.amplitudes) return { isNull: true, length: 0, maxAmpErr: 0, maxProbErr: 0 };
+  const state = simulate(circuit);
+  let maxAmpErr = 0, maxProbErr = 0;
+  for (let i = 0; i < r.amplitudes.length; i++)
+    maxAmpErr = Math.max(maxAmpErr, Math.abs(r.amplitudes[i] - state[i]));
+  for (let i = 0; i < r.amplitudes.length / 2; i++)
+    maxProbErr = Math.max(maxProbErr, Math.abs(
+      r.amplitudes[2 * i] ** 2 + r.amplitudes[2 * i + 1] ** 2 - (r.probabilities?.[i] ?? NaN)));
+  return { isNull: false, length: r.amplitudes.length, maxAmpErr, maxProbErr };
+}
+
+/** Amplitudes above the readback limit, and when not asked. @param {Circuit} circuit */
+export async function amplitudesNullCases(circuit) {
+  const e = await engineFor(undefined);
+  const low = await createWebGpuEngine({ maxReadbackQubits: circuit.numQubits - 1 });
+  if (!low) throw new Error('no WebGPU adapter in this browser');
+  try {
+    return {
+      notAsked: (await e.run(circuit)).amplitudes === null,
+      aboveLimit: (await low.run(circuit, { amplitudes: true })).amplitudes === null,
+    };
+  } finally {
+    low.dispose();
+  }
+}
+
 /** Counts from the WebGPU engine and the CPU engine for the same shots and seed.
  *  @param {Circuit} circuit @param {number} shots @param {number} seed */
 export async function sampleBoth(circuit, shots, seed) {
