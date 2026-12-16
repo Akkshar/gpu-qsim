@@ -42,7 +42,7 @@ export const DEFAULT_MAX_QUBITS = 24;
 
 /** The caps a caller may opt in to (`maxQubits` in createEngine): 26 qubits is 512 MiB, 28 is 2 GiB.
  *  @type {readonly number[]} */
-export const OPT_IN_QUBITS = [26, 28];
+export const OPT_IN_QUBITS = Object.freeze([26, 28]);
 
 /** Bytes of an n-qubit f32 (complex64) state vector.
  *  @param {number} n @returns {number} */
