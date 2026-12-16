@@ -81,7 +81,7 @@ export function createCpuEngine() {
      *  @returns {Promise<RunResult>} */
     run: (circuit, opts) => exclusive(async () => {
       const t0 = performance.now();
-      const { shots, seed, readback, fuse, signal } = runOptions(opts);
+      const { shots, seed, readback, amplitudes: wantAmps, fuse, signal } = runOptions(opts);
       const n = checkQubits(circuit.numQubits, MAX_QUBITS, 'The CPU engine');
       checkShots(shots, n, info.maxSamplingQubits);
       // Yield first so an abort (or the UI) gets a turn before the synchronous simulation.
@@ -94,7 +94,7 @@ export function createCpuEngine() {
 
       if (!readback && shots === 0)
         return {
-          numQubits: n, probabilities: null, top: [], counts: null,
+          numQubits: n, probabilities: null, amplitudes: null, top: [], counts: null,
           timings: { totalMs: performance.now() - t0, gpuMs: null }, fusion,
         };
 
@@ -116,8 +116,10 @@ export function createCpuEngine() {
         im: state[2 * index + 1],
       }));
       const counts = shots > 0 ? sampleCounts(probabilities, n, shots, seed) : null;
+      // The CPU engine's readback limit is its qubit cap, so n is always within it.
+      const amplitudes = wantAmps && readback && n <= info.maxReadbackQubits ? Float32Array.from(state.subarray(0, 2 * size)) : null;
       return {
-        numQubits: n, probabilities, top, counts,
+        numQubits: n, probabilities, amplitudes, top, counts,
         timings: { totalMs: performance.now() - t0, gpuMs: null }, fusion,
       };
     }),

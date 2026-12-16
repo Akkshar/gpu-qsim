@@ -841,7 +841,7 @@ export async function createWebGpuEngine(opts = {}) {
   async function execute(circuit, opts) {
     {
       const t0 = performance.now();
-      const { shots, seed, readback: wantReadback, fuse, signal } = runOptions(opts);
+      const { shots, seed, readback: wantReadback, amplitudes: wantAmps, fuse, signal } = runOptions(opts);
       const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
       checkShots(shots, n, info.maxSamplingQubits);
       checkAborted(signal, 'run()');
@@ -921,7 +921,7 @@ export async function createWebGpuEngine(opts = {}) {
           const top = candRead ? await topFromCandidates(candRead, state, n, temps) : [];
           const counts = sumsRead ? await countsFromBlocks(sumsRead, state, n, shots, seed, temps) : null;
           return {
-            numQubits: n, probabilities: null, top, counts,
+            numQubits: n, probabilities: null, amplitudes: null, top, counts,
             timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
           };
         }
@@ -933,8 +933,10 @@ export async function createWebGpuEngine(opts = {}) {
           probabilities[i] = amps[2 * i] ** 2 + amps[2 * i + 1] ** 2;
         const top = topStates(amps, probabilities, n);
         const counts = shots > 0 ? sampleCounts(probabilities, n, shots, seed) : null;
+        // `amps` is already a private copy; hand it over when asked (not when shots forced the readback).
+        const amplitudes = wantAmps && wantReadback ? amps : null;
         return {
-          numQubits: n, probabilities, top, counts,
+          numQubits: n, probabilities, amplitudes, top, counts,
           timings: { totalMs: performance.now() - t0, gpuMs }, fusion,
         };
       } finally {

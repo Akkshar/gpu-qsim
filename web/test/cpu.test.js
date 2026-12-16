@@ -233,6 +233,27 @@ test('readback: false returns no probabilities and no top', async () => {
   assert.equal(r.numQubits, 2);
 });
 
+test('amplitudes: interleaved state in index order, null unless asked', async () => {
+  const ops = [op('h', [0]), op('cx', [1], [0]), op('rz', [1], [], [0.7])];
+  const circuit = { numQubits: 3, ops };
+  const r = await engine.run(circuit, { amplitudes: true });
+  const state = simulate(circuit);
+  assert.ok(r.amplitudes instanceof Float32Array);
+  assert.equal(r.amplitudes.length, 2 * 8);
+  for (let i = 0; i < 16; i++) near(r.amplitudes[i], state[i], 'amplitude component', 1e-6);
+  for (let i = 0; i < 8; i++)
+    near(r.amplitudes[2 * i] ** 2 + r.amplitudes[2 * i + 1] ** 2, r.probabilities?.[i] ?? NaN, 'p', 1e-6);
+  assert.equal((await engine.run(circuit)).amplitudes, null);
+  assert.equal((await engine.run(circuit, { amplitudes: false })).amplitudes, null);
+  assert.equal((await engine.run(circuit, { amplitudes: true, readback: false })).amplitudes, null);
+  assert.equal((await engine.run(circuit, { amplitudes: true, readback: false, shots: 5 })).amplitudes, null);
+});
+
+test('amplitudes must be a boolean', async () => {
+  for (const bad of [1, 'true', null, NaN])
+    await assert.rejects(engine.run({ numQubits: 1, ops: [] }, /** @type {any} */ ({ amplitudes: bad })), RangeError);
+});
+
 test('more than maxQubits throws a clear error', async () => {
   await assert.rejects(engine.run({ numQubits: 17, ops: [] }), /at most 16 qubits.*17/);
   const ok = await engine.run({ numQubits: 16, ops: [] });

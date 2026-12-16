@@ -22,16 +22,19 @@ export function checkInteger(name, value, min, max, expected = `an integer from 
 /** Read the run() options field by field (nothing from the caller's object is kept) and check them.
  *  `shots` is range-checked here; the qubit-dependent sampling limit is checked by checkShots().
  *  @param {import('./api.js').RunOptions | undefined} opts
- *  @returns {{ shots: number, seed: number | undefined, readback: boolean, fuse: number, signal: AbortSignal | undefined }} */
+ *  @returns {{ shots: number, seed: number | undefined, readback: boolean, amplitudes: boolean, fuse: number, signal: AbortSignal | undefined }} */
 export function runOptions(opts) {
   const shots = opts?.shots === undefined ? 0 : opts.shots;
   const seed = opts?.seed;
   const readback = opts?.readback;
+  const amplitudes = opts?.amplitudes;
   const signal = opts?.signal;
   const fuse = fuseOption(opts?.fuse);
   checkInteger('shots', shots, 0, MAX_SHOTS, `a non-negative integer of at most ${MAX_SHOTS}`);
   if (seed !== undefined) checkInteger('seed', seed, 0, MAX_SEED);
-  return { shots, seed, readback: readback !== false, fuse, signal };
+  if (amplitudes !== undefined && typeof amplitudes !== 'boolean')
+    throw new RangeError(`amplitudes must be a boolean, got ${String(amplitudes)}`);
+  return { shots, seed, readback: readback !== false, amplitudes: amplitudes === true, fuse, signal };
 }
 
 /** Throws a RangeError unless the circuit's qubit count is an integer from 0 to `maxQubits`.
