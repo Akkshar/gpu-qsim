@@ -25,7 +25,7 @@ jobs:
       - name: Stage the files the page serves (not test/ or the package files)
         run: |
           mkdir _site
-          cp -r web/index.html web/style.css web/src _site/
+          cp -r web/index.html web/story.html web/style.css web/src _site/
           if [ -d web/assets ]; then cp -r web/assets _site/; fi
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:

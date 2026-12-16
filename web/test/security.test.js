@@ -1,5 +1,5 @@
 // @ts-check
-// Static security scan of the page: web/index.html, web/style.css and everything under web/src.
+// Static security scan of the pages: web/index.html, web/story.html, web/style.css and everything under web/src.
 // It keeps out the patterns the page's Content-Security-Policy (see index.html) would block or that
 // get around it. The browser side is checked in gpu/page.test.js.
 
@@ -17,7 +17,7 @@ function walk(dir) {
     e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
 }
 
-const files = [join(webDir, 'index.html'), join(webDir, 'style.css'), ...walk(join(webDir, 'src'))]
+const files = [join(webDir, 'index.html'), join(webDir, 'story.html'), join(webDir, 'style.css'), ...walk(join(webDir, 'src'))]
   .map((path) => ({ name: relative(webDir, path).split(sep).join('/'), text: readFileSync(path, 'utf8') }));
 
 const isCode = (/** @type {string} */ name) => name.endsWith('.js');
