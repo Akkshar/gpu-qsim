@@ -35,6 +35,13 @@
       </p>
     </div>
 
+    <div id="device-lost-notice" class="notice notice-error" role="alert" hidden>
+      <div class="notice-row">
+        <p id="device-lost-text"></p>
+        <button id="restart-engine-btn" type="button" class="btn-secondary">Restart engine</button>
+      </div>
+    </div>
+
     <div class="workspace">
       <section class="panel editor-panel" aria-labelledby="editor-heading">
         <div class="panel-head">
@@ -70,22 +77,40 @@
               <span class="presets-label">CUDA M4 sizes:</span>
               <div id="cuda-presets" class="preset-chips"></div>
             </div>
+            <p id="qubit-error" class="field-error" role="alert" hidden></p>
           </div>
 
           <div class="run-controls">
             <div class="field field-num">
               <label for="shots-input">Shots <span class="label-sub">(0 = none)</span></label>
-              <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric">
+              <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="shots-error">
+              <span id="shots-error" class="field-error" role="alert" hidden></span>
             </div>
 
             <div class="field field-num">
               <label for="seed-input">Seed</label>
-              <input id="seed-input" type="number" step="1" value="7" inputmode="numeric">
+              <input id="seed-input" type="number" step="1" value="7" inputmode="numeric" aria-describedby="seed-error">
+              <span id="seed-error" class="field-error" role="alert" hidden></span>
             </div>
 
-            <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+            <div class="run-actions">
+              <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+              <button id="cancel-btn" type="button" class="btn-secondary" disabled>Cancel</button>
+            </div>
           </div>
+          <p id="run-status" class="run-status" role="status" aria-live="polite" hidden></p>
           <p id="shots-limit-note" class="field-note" role="status" hidden></p>
+
+          <div id="large-qubit-confirm" class="confirm-banner" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" hidden>
+            <div class="confirm-copy">
+              <strong id="confirm-title"></strong>
+              <p id="confirm-body"></p>
+            </div>
+            <div class="confirm-actions">
+              <button id="confirm-large-btn" type="button" class="btn-warn">Enable &amp; run</button>
+              <button id="cancel-large-btn" type="button" class="btn-secondary">Cancel</button>
+            </div>
+          </div>
         </div>
 
         <p id="example-description" class="example-desc"></p>
@@ -149,7 +174,7 @@
             <h2 id="amplitudes-heading">Top Amplitudes</h2>
             <span class="hint">Sorted by probability</span>
           </div>
-          <div class="table-wrap">
+          <div id="amplitudes-table-wrap" class="table-wrap" hidden>
             <table class="amp-table">
               <thead>
                 <tr>
@@ -162,7 +187,7 @@
               <tbody id="amplitudes-tbody"></tbody>
             </table>
           </div>
-          <p id="amplitudes-empty" class="empty-note" hidden>No amplitudes to display.</p>
+          <p id="amplitudes-empty" class="empty-note">Run a circuit to inspect the top amplitudes.</p>
         </section>
       </div>
     </div>
