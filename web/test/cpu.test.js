@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCpuEngine, simulate } from '../src/engine/cpu.js';
-import { createEngine } from '../src/engine/api.js';
+import { createEngine, BENCHMARK_LIMITS } from '../src/engine/api.js';
 import { createWebGpuEngine } from '../src/engine/webgpu.js';
 import { gateMatrix } from '../src/engine/gates.js';
 import { op, qftOps, randomCircuit } from './circuits.js';
@@ -260,6 +260,61 @@ test('benchmark() rejects bad reps and warmup', async () => {
     await assert.rejects(engine.benchmark(circuit, { reps }), /reps must be/);
   for (const warmup of [-1, 6, 0.5])
     await assert.rejects(engine.benchmark(circuit, { warmup }), /warmup must be/);
+});
+
+test('benchmark() calls onProgress for warmup 1..W then timed 1..R', async () => {
+  const circuit = { numQubits: 4, ops: qftOps(4) };
+  /** @type {import('../src/engine/api.js').BenchmarkProgress[]} */
+  const events = [];
+  await engine.benchmark(circuit, { reps: 3, warmup: 2, onProgress: (p) => { events.push(p); } });
+  assert.deepEqual(events.map((p) => [p.phase, p.rep, p.reps]), [
+    ['warmup', 1, 2], ['warmup', 2, 2], ['timed', 1, 3], ['timed', 2, 3], ['timed', 3, 3],
+  ]);
+  assert.ok(events.every((p, i) => i === 0 || p.elapsedMs >= events[i - 1].elapsedMs));
+  const none = [];
+  await engine.benchmark(circuit, { reps: 1, warmup: 0, onProgress: (p) => { none.push(p.phase); } });
+  assert.deepEqual(none, ['timed']);
+});
+
+test('benchmark(): an awaited onProgress delays the next repetition and is not in wallMs', async () => {
+  const circuit = { numQubits: 4, ops: qftOps(4) };
+  const delayMs = 60;
+  const stamps = [];
+  const r = await engine.benchmark(circuit, {
+    reps: 3, warmup: 0,
+    onProgress: async () => {
+      stamps.push(performance.now());
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    },
+  });
+  assert.equal(stamps.length, 3);
+  assert.ok(stamps[1] - stamps[0] >= delayMs * 0.9, 'next repetition waited for the callback');
+  assert.ok(r.wallMs.every((ms) => ms < delayMs), 'callback time is outside wallMs');
+});
+
+test('benchmark(): a throwing or rejecting onProgress rejects with that error; a non-function is a TypeError', async () => {
+  const circuit = { numQubits: 2, ops: [op('h', [0])] };
+  const boom = new Error('boom');
+  await assert.rejects(engine.benchmark(circuit, { onProgress: () => { throw boom; } }), boom);
+  await assert.rejects(engine.benchmark(circuit, { onProgress: async () => { throw boom; } }), boom);
+  await assert.rejects(engine.benchmark(circuit, { onProgress: /** @type {any} */ ('x') }), TypeError);
+});
+
+test('benchmark(): abort is checked after the callback', async () => {
+  const circuit = { numQubits: 2, ops: [op('h', [0])] };
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    engine.benchmark(circuit, { reps: 5, warmup: 0, signal: controller.signal,
+      onProgress: () => { calls++; controller.abort(); } }),
+    { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
+
+test('BENCHMARK_LIMITS holds the enforced ranges', () => {
+  assert.deepEqual(BENCHMARK_LIMITS, {
+    reps: { min: 1, max: 50, default: 5 }, warmup: { min: 0, max: 5, default: 1 },
+  });
 });
 
 test('benchmark() rejects with an AbortError when aborted', async () => {

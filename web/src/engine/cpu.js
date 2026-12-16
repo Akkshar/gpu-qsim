@@ -6,7 +6,7 @@ import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
 import { hostLimits, sizeInfo } from './limits.js';
 import { checkShots, sampleCounts } from './random.js';
-import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
+import { benchmarkOptions, benchmarkResult, checkAborted, reportProgress } from './benchmark.js';
 import { checkQubits, createBusyGuard, runOptions } from './args.js';
 import { applyFusion } from './fusion.js';
 
@@ -126,8 +126,9 @@ export function createCpuEngine() {
      *  @param {Circuit} circuit @param {import('./api.js').BenchmarkOptions} [opts]
      *  @returns {Promise<import('./api.js').BenchmarkResult>} */
     benchmark: (circuit, opts) => exclusive(async () => {
-      const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
+      const { reps, warmup, signal, fuse, onProgress } = benchmarkOptions(opts);
       const n = checkQubits(circuit.numQubits, MAX_QUBITS, 'The CPU engine');
+      const startMs = performance.now();
       const { circuit: toRun, fusion } = applyFusion(circuit, fuse);
       /** @type {number[]} */
       const wallMs = [];
@@ -139,6 +140,7 @@ export function createCpuEngine() {
         simulate(toRun);
         const ms = performance.now() - t0;
         if (i >= warmup) wallMs.push(ms);
+        await reportProgress(onProgress, i, warmup, reps, startMs);
       }
       return benchmarkResult(n, toRun.ops.length, wallMs, null, fusion);
     }),

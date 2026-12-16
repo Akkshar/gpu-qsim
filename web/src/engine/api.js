@@ -47,9 +47,18 @@
  *  readback: default true. fuse: as in BenchmarkOptions. signal: checked between submissions; when
  *  it is aborted, run() rejects with a DOMException named 'AbortError'. A value that is not an
  *  integer (NaN, Infinity, a fraction, a string) or is out of range rejects with a RangeError. */
-/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number }} BenchmarkOptions
- *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
- *  Out-of-range or non-integer values reject with a RangeError.
+/** @typedef {{ phase: 'warmup' | 'timed', rep: number, reps: number, elapsedMs: number }} BenchmarkProgress
+ *  rep: 1-based within its phase. reps: the count for that phase (warmup or timed).
+ *  elapsedMs: host time since benchmark() started, including earlier callbacks. */
+/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number,
+ *    onProgress?: (p: BenchmarkProgress) => void | Promise<void> }} BenchmarkOptions
+ *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1
+ *  (see BENCHMARK_LIMITS). Out-of-range or non-integer values reject with a RangeError.
+ *  onProgress: called after each warm-up run (phase 'warmup', rep 1..warmup) and then each timed
+ *  repetition (phase 'timed', rep 1..reps), outside the timed region. When it returns a promise, the
+ *  engine awaits it before the next repetition, so the UI can let a frame paint. A callback that
+ *  throws or rejects makes benchmark() reject with that error. A value that is not a function is a
+ *  TypeError. The signal is still checked before each repetition, after the callback.
  *  fuse: 0 = off (default); 1..6 = max qubits per fused block, strategy 'best' (as qsim_cli --fuse K).
  *  Other values throw. Fusion runs once per call, outside the timed repetitions.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
@@ -80,6 +89,7 @@ import { createWebGpuEngine } from './webgpu.js';
 import { checkedMaxQubits } from './limits.js';
 
 export { DeviceLostError } from './webgpu.js';
+export { BENCHMARK_LIMITS } from './benchmark.js';
 
 export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, CUDA_REFERENCE } from './bench.js';
 /** @typedef {import('./bench.js').BenchFamily} BenchFamily */
