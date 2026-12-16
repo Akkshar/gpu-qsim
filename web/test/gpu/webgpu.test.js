@@ -367,6 +367,17 @@ test('benchmark() rejects with an AbortError when aborted between repetitions', 
   assertMatches(after, 'run() after an aborted benchmark()');
 });
 
+test('benchmark() calls onProgress for warmup 1..W then timed 1..R, outside the timing', async () => {
+  const circuit = { numQubits: 8, ops: qftOps(8) };
+  const { events, wallMs, delayMs } = await call('benchmarkProgress', circuit, { reps: 3, warmup: 2 });
+  assert.deepEqual(events.map((/** @type {any} */ p) => [p.phase, p.rep, p.reps]), [
+    ['warmup', 1, 2], ['warmup', 2, 2], ['timed', 1, 3], ['timed', 2, 3], ['timed', 3, 3],
+  ]);
+  assert.ok(events.every((/** @type {any} */ p, /** @type {number} */ i) => i === 0 || p.elapsedMs >= events[i - 1].elapsedMs));
+  assert.ok(events[2].elapsedMs - events[1].elapsedMs >= delayMs * 0.9, 'the awaited callback delays the next repetition');
+  assert.ok(wallMs.every((/** @type {number} */ ms) => ms < delayMs), 'the callback is not in wallMs');
+});
+
 test('benchmark() rejects bad reps, warmup and circuits', async () => {
   const circuit = { numQubits: 2, ops: [{ gate: 'h', targets: [0], controls: [], params: [] }] };
   assert.match(await call('benchmarkError', circuit, { reps: 0 }), /reps must be/);

@@ -251,6 +251,23 @@ export async function benchmarkThenRun(circuit, opts, abortAfterMs) {
   return { result, abortedWith, info: e.info, after };
 }
 
+/** The onProgress events of a benchmark, with an awaited callback on the second one.
+ *  @param {Circuit} circuit @param {{ reps: number, warmup: number }} opts */
+export async function benchmarkProgress(circuit, opts) {
+  const e = await engineFor(undefined);
+  /** @type {import('../../src/engine/api.js').BenchmarkProgress[]} */
+  const events = [];
+  const delayMs = 100;
+  const r = await e.benchmark(circuit, {
+    ...opts,
+    onProgress: async (p) => {
+      events.push(p);
+      if (events.length === 2) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    },
+  });
+  return { events, wallMs: r.wallMs, delayMs };
+}
+
 /** The error message of a failing benchmark, or null. @param {Circuit} circuit @param {any} opts */
 export async function benchmarkError(circuit, opts) {
   try {
