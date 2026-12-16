@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { BENCH_FAMILIES, CUDA_REFERENCE, benchmarkQasm, referenceTimes } from '../src/engine/api.js';
 import { parse } from '../src/engine/qasm.js';
+import { M4_META } from '../src/engine/m4-reference.js';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/bench-circuits.json', import.meta.url), 'utf8'));
 const m4 = JSON.parse(readFileSync(new URL('../../docs/m4_results.json', import.meta.url), 'utf8'));
@@ -76,7 +77,9 @@ test('CUDA_REFERENCE agrees with docs/m4_results.json', () => {
   assert.equal(m.fuse, m4.meta.fuse);
   assert.equal(m.fuseMode, m4.meta.fuse_mode);
   assert.equal(m.rounds, m4.meta.rounds);
-  assert.ok(m.gpu && m.method);
+  assert.equal(m.gpu, M4_META.gpu);
+  assert.equal(m.gpu, 'RTX 3070 Ti Laptop GPU');
+  assert.ok(m.method);
   const ids = new Set(m4.runs.map((/** @type {any} */ r) => r.backend));
   assert.deepEqual(new Set(Object.keys(CUDA_REFERENCE.backends)), ids);
 });

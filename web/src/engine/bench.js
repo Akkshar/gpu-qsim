@@ -20,7 +20,7 @@ export const MAX_BENCH_QUBITS = 30;
 /** M4 backend ids and their labels, in the column order of docs/m4_results.md. */
 export const CUDA_REFERENCE = {
   meta: {
-    gpu: 'RTX 3070 Ti Laptop',
+    gpu: M4_META.gpu,
     date: M4_META.date,
     precision: M4_META.precision,
     fuse: M4_META.fuse,
