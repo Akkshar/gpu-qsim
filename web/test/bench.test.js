@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BENCH_FAMILIES, CUDA_REFERENCE, benchmarkQasm, referenceTimes } from '../src/engine/api.js';
+import { BENCH_FAMILIES, CUDA_REFERENCE, benchmarkQasm, pairReference, referenceTimes } from '../src/engine/api.js';
 import { parse } from '../src/engine/qasm.js';
 import { M4_META } from '../src/engine/m4-reference.js';
 
@@ -68,6 +68,58 @@ test('referenceTimes agrees with docs/m4_results.json', () => {
     }
   }
   assert.equal(referenceTimes('qft', 17), null);
+});
+
+/** @param {number} n @param {number} medianMs @param {number | null} k */
+const result = (n, medianMs, k) => ({ numQubits: n, medianMs, fusion: k === null ? null : { maxQubits: k } });
+
+test('pairReference pairs unfused with qsim and reads only reference data', () => {
+  const ref = referenceTimes('qft', 20);
+  assert.ok(ref);
+  const p = pairReference('qft', result(20, ref.qsim * 2, null));
+  assert.ok(p.backend);
+  assert.equal(p.backend, 'qsim');
+  assert.equal(p.label, CUDA_REFERENCE.backends.qsim);
+  assert.equal(p.cudaMs, ref.qsim);
+  assert.equal(p.webMs, ref.qsim * 2);
+  assert.equal(p.fuse, null);
+  assert.equal(p.meta, CUDA_REFERENCE.meta);
+});
+
+test('pairReference pairs fused at the M4 K with qsim-fused', () => {
+  const ref = referenceTimes('layered', 20);
+  assert.ok(ref);
+  const p = pairReference('layered', result(20, ref['qsim-fused'], M4_META.fuse));
+  assert.ok(p.backend);
+  assert.equal(p.backend, 'qsim-fused');
+  assert.equal(p.cudaMs, ref['qsim-fused']);
+  assert.equal(p.fuse, M4_META.fuse);
+  assert.equal(p.ratio, 1);
+});
+
+test('pairReference ratio is webMs / cudaMs', () => {
+  const ref = referenceTimes('ghz', 20);
+  assert.ok(ref);
+  const slower = pairReference('ghz', result(20, ref.qsim * 4, null));
+  const faster = pairReference('ghz', result(20, ref.qsim / 4, null));
+  assert.ok(slower.backend && faster.backend);
+  assert.equal(slower.ratio, 4);
+  assert.equal(faster.ratio, 0.25);
+});
+
+test('pairReference refuses a K that M4 did not run', () => {
+  const p = pairReference('qft', result(20, 5, 3));
+  assert.equal(p.backend, null);
+  assert.ok(!p.backend && p.reason === `No CUDA reference at K=3; M4 used K=${M4_META.fuse}.`);
+});
+
+test('pairReference explains a missing size or an unknown family', () => {
+  const size = pairReference('qft', result(17, 5, null));
+  assert.equal(size.backend, null);
+  assert.ok(!size.backend && /No M4 row for QFT at 17 qubits/.test(size.reason));
+  const fam = pairReference(/** @type {any} */ ('random'), result(20, 5, null));
+  assert.equal(fam.backend, null);
+  assert.ok(!fam.backend && /random/.test(fam.reason));
 });
 
 test('CUDA_REFERENCE agrees with docs/m4_results.json', () => {

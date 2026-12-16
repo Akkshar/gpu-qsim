@@ -157,3 +157,29 @@ export function referenceTimes(family, n) {
   if (rows.length === 0) return null;
   return Object.fromEntries(rows.map((r) => [r.backend, r.median_ms]));
 }
+
+/** @typedef {{ backend: string, label: string, cudaMs: number, webMs: number, ratio: number, fuse: number | null, meta: typeof CUDA_REFERENCE.meta }} ReferencePair */
+
+/** A WebGPU benchmark result with its like-for-like CUDA row: unfused against `qsim`, fused against
+ *  `qsim-fused` only when K equals M4's. `ratio` is webMs / cudaMs, so above 1 means WebGPU took longer.
+ *  Without a match it returns `{ backend: null, reason }`, a sentence the UI can show.
+ *  @param {BenchFamily} family
+ *  @param {{ numQubits: number, medianMs: number, fusion: { maxQubits: number } | null }} result
+ *  @returns {ReferencePair | { backend: null, reason: string }} */
+export function pairReference(family, result) {
+  const { numQubits: n, medianMs: webMs, fusion } = result;
+  const fam = BENCH_FAMILIES.find((f) => f.id === family);
+  if (!fam) return { backend: null, reason: `No M4 reference for the family '${family}'.` };
+  const times = referenceTimes(family, n);
+  const meta = CUDA_REFERENCE.meta;
+  if (fusion !== null && fusion.maxQubits !== meta.fuse)
+    return { backend: null, reason: `No CUDA reference at K=${fusion.maxQubits}; M4 used K=${meta.fuse}.` };
+  const backend = fusion === null ? 'qsim' : 'qsim-fused';
+  const cudaMs = times?.[backend];
+  if (cudaMs === undefined)
+    return { backend: null, reason: `No M4 row for ${fam.label} at ${n} qubits.` };
+  return {
+    backend, label: CUDA_REFERENCE.backends[backend], cudaMs, webMs, ratio: webMs / cudaMs,
+    fuse: fusion === null ? null : meta.fuse, meta,
+  };
+}
