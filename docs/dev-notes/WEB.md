@@ -70,9 +70,18 @@ The UI uses only this interface.
  *  readback: default true. fuse: as in BenchmarkOptions. signal: checked between submissions; when
  *  it is aborted, run() rejects with a DOMException named 'AbortError'. A value that is not an
  *  integer (NaN, Infinity, a fraction, a string) or is out of range rejects with a RangeError. */
-/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number }} BenchmarkOptions
- *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1.
- *  Out-of-range or non-integer values reject with a RangeError.
+/** @typedef {{ phase: 'warmup' | 'timed', rep: number, reps: number, elapsedMs: number }} BenchmarkProgress
+ *  rep: 1-based within its phase. reps: the count for that phase (warmup or timed).
+ *  elapsedMs: host time since benchmark() started, including earlier callbacks. */
+/** @typedef {{ reps?: number, warmup?: number, signal?: AbortSignal, fuse?: number,
+ *    onProgress?: (p: BenchmarkProgress) => void | Promise<void> }} BenchmarkOptions
+ *  reps: timed repetitions, 1..50, default 5. warmup: untimed runs before them, 0..5, default 1
+ *  (see BENCHMARK_LIMITS). Out-of-range or non-integer values reject with a RangeError.
+ *  onProgress: called after each warm-up run (phase 'warmup', rep 1..warmup) and then each timed
+ *  repetition (phase 'timed', rep 1..reps), outside the timed region. When it returns a promise, the
+ *  engine awaits it before the next repetition, so the UI can let a frame paint. A callback that
+ *  throws or rejects makes benchmark() reject with that error. A value that is not a function is a
+ *  TypeError. The signal is still checked before each repetition, after the callback.
  *  signal: checked before each run; when it is aborted, benchmark() rejects with a DOMException
  *  named 'AbortError'. */
 /** @typedef {{
@@ -107,6 +116,7 @@ export async function createEngine(opts) {}
 - `BENCH_FAMILIES`: `{ id, label, description }` for `qft`, `layered`, `qaoa` and `ghz`, in M4 order.
 - `benchmarkQasm(family, n)`: OpenQASM 2.0 for exactly the circuit `bench/circuits.py` builds (layered and qaoa use seed 7, ported from Python's `random.Random`). `n` is an integer from 2 to 30; anything else throws.
 - `referenceTimes(family, n)`: median ms per M4 backend id (`qsim`, `qsim-fused`, `custatevec`, `aer-gpu-cusv`, `aer-gpu`, `aer-cpu`), or `null` when M4 has no row for that family and size.
+- `BENCHMARK_LIMITS`: `{ reps: { min: 1, max: 50, default: 5 }, warmup: { min: 0, max: 5, default: 1 } }`, the ranges `benchmark()` enforces, so the UI need not hard-code them.
 - `CUDA_REFERENCE`: `{ meta: { gpu, date, precision, fuse, fuseMode, rounds, method }, backends }`, where `backends` maps each id to its label. All of `meta` except `method` comes from `M4_META`; `gpu` is written there by `bench/export_web.py`, so no hardware string is typed in `bench.js`.
 
 `engine/m4-reference.js` and `test/fixtures/bench-circuits.json` are generated: run `python bench/export_web.py` from the repository root after `docs/m4_results.json` or `bench/circuits.py` changes. `test/bench.test.js` checks the JS generators against the fixture and the reference numbers against `docs/m4_results.json`.

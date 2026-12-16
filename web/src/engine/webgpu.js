@@ -9,7 +9,7 @@ import { gateMatrix } from './gates.js';
 import { parse as parseQasm } from './qasm.js';
 import { gpuLimits, sizeInfo, checkedMaxQubits } from './limits.js';
 import { checkShots, countIndices, drawBlockShots, sampleCounts } from './random.js';
-import { benchmarkOptions, benchmarkResult, checkAborted } from './benchmark.js';
+import { benchmarkOptions, benchmarkResult, checkAborted, reportProgress } from './benchmark.js';
 import { checkQubits, createBusyGuard, runOptions } from './args.js';
 import { applyFusion } from './fusion.js';
 
@@ -761,7 +761,8 @@ export async function createWebGpuEngine(opts = {}) {
 
   /** @param {Circuit} circuit @param {BenchmarkOptions} [opts] @returns {Promise<BenchmarkResult>} */
   async function timeRepetitions(circuit, opts) {
-    const { reps, warmup, signal, fuse } = benchmarkOptions(opts);
+    const { reps, warmup, signal, fuse, onProgress } = benchmarkOptions(opts);
+    const startMs = performance.now();
     checkAborted(signal);
     const n = checkQubits(circuit.numQubits, maxQubits, 'This GPU');
     const B = /** @type {any} */ (globalThis).GPUBufferUsage;
@@ -827,6 +828,7 @@ export async function createWebGpuEngine(opts = {}) {
           gpuMs.push(end > begin ? Number(end - begin) / 1e6 : NaN);
         }
         if (i >= warmup) wallMs.push(ms);
+        await reportProgress(onProgress, i, warmup, reps, startMs);
       }
       return benchmarkResult(n, ops.length, wallMs, timestamps ? gpuMs : null, fusion);
     } finally {
