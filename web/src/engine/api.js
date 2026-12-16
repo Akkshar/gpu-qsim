@@ -86,9 +86,32 @@
 
 import { createCpuEngine } from './cpu.js';
 import { createWebGpuEngine } from './webgpu.js';
-import { checkedMaxQubits } from './limits.js';
+import { checkedMaxQubits, OPT_IN_QUBITS, stateBytes } from './limits.js';
+import { parse } from './qasm.js';
+import { applyFusion, fuseOption, MAX_FUSE_QUBITS } from './fusion.js';
 
 export { DeviceLostError } from './webgpu.js';
+export { OPT_IN_QUBITS, stateBytes, MAX_FUSE_QUBITS };
+
+// Engine-free exports: pure host code that never touches WebGPU, so a page (the story page) can use
+// them without creating an engine.
+
+/** Parse OpenQASM 2.0 with the same parser and PARSE_LIMITS as `engine.parse`. The qubit cap is the
+ *  largest any engine accepts (the last of OPT_IN_QUBITS); an engine's own `parse` caps at its
+ *  `info.maxQubits`, and run() still checks that.
+ *  @param {string} text @returns {ParseResult} */
+export function parseQasm(text) {
+  return parse(text, OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1]);
+}
+
+/** The fusion pass alone: the circuit run() would simulate with this `fuse`, and its FusionInfo
+ *  (null when fuse is 0). Same option check as run(): an integer from 0 to MAX_FUSE_QUBITS, else a
+ *  RangeError. Allocates nothing on the GPU.
+ *  @param {Circuit} circuit @param {number} [fuse]
+ *  @returns {{ circuit: Circuit, fusion: FusionInfo | null }} */
+export function previewFusion(circuit, fuse) {
+  return applyFusion(circuit, fuseOption(fuse));
+}
 export { BENCHMARK_LIMITS } from './benchmark.js';
 
 export { BENCH_FAMILIES, benchmarkQasm, referenceTimes, CUDA_REFERENCE } from './bench.js';
