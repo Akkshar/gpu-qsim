@@ -16,6 +16,10 @@ import { startServer, launchBrowser } from './harness.js';
 
 const FIRST_RUN_MS = 30_000;
 
+// The policy agreed in the CSP ticket (#41), as it is in index.html.
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+  + "base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+
 const { server, origin } = await startServer();
 
 /** @type {import('playwright').Browser} */
@@ -38,6 +42,19 @@ async function smoke(path, badge) {
     const problems = [];
     page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
+    page.on('request', (req) => {
+      const { protocol, origin: reqOrigin } = new URL(req.url());
+      if ((protocol === 'http:' || protocol === 'https:') && reqOrigin !== origin) {
+        problems.push(`request to another origin: ${req.url()}`);
+      }
+    });
+    // Collect CSP violations from before the page's own scripts run.
+    await page.addInitScript(() => {
+      /** @type {any} */ (window).__cspViolations = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        /** @type {any} */ (window).__cspViolations.push(`${e.violatedDirective} blocked ${e.blockedURI}`);
+      });
+    });
 
     await page.goto(`${origin}${path}`);
 
@@ -55,6 +72,16 @@ async function smoke(path, badge) {
         + `page problems: ${JSON.stringify(problems)}`);
     }
     assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
+
+    // The CSP meta is the element right after <meta charset>, so it applies before anything is loaded.
+    const csp = await page.evaluate(() => {
+      const charset = document.head.querySelector('meta[charset]');
+      const next = charset?.nextElementSibling;
+      return next?.getAttribute('http-equiv') === 'Content-Security-Policy' ? next.getAttribute('content') : null;
+    });
+    assert.equal(csp, CSP, 'the CSP meta is not right after <meta charset>, or its directives changed');
 
     assert.match((await page.textContent('#backend-badge')) ?? '', badge);
     assert.ok(((await page.textContent('#telemetry')) ?? '').trim().length > 0, 'telemetry is empty');
@@ -65,6 +92,8 @@ async function smoke(path, badge) {
     await page.waitForSelector('#error-panel:not([hidden])', { timeout: 5000 });
     assert.match((await page.textContent('#error-panel')) ?? '', /Line 3\b/);
     assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
   } finally {
     await page.close();
   }
