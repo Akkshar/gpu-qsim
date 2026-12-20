@@ -265,8 +265,9 @@ a:hover {
 
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
 }
 
@@ -774,6 +775,41 @@ input[type="number"][aria-invalid="true"] {
   display: block;
   margin-top: 0.125rem;
   font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.bench-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.bench-stat-label {
+  color: var(--text-muted);
+  margin-right: 0.3rem;
+}
+
+.bench-provenance,
+.bench-ref-line,
+.bench-method-line {
+  margin: 0.45rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.bench-ref-line {
+  color: var(--text);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-unavailable-note {
+  margin: 0;
+  font-size: 0.8rem;
   color: var(--text-muted);
 }
 

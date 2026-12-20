@@ -1,18 +1,22 @@
 // @ts-check
 
-import { createEngine, DeviceLostError } from '../engine/api.js';
 import {
-  BENCHMARK_QUBIT_SIZES,
-  generateBenchmarkQasm,
-  lookupCudaBenchmark,
-} from './benchmarks.js';
+  BENCH_FAMILIES,
+  BENCHMARK_LIMITS,
+  OPT_IN_QUBITS,
+  benchmarkQasm,
+  createEngine,
+  DeviceLostError,
+  referenceTimes,
+  stateBytes,
+} from '../engine/api.js';
 import { EXAMPLES } from './examples.js';
 import {
   formatByteSize,
   renderAmplitudeTable,
   renderBenchmarkOnlyNotice,
+  renderBenchmarkResult,
   renderCounts,
-  renderCudaComparison,
   renderError,
   renderHistogram,
   renderIdlePanels,
@@ -20,7 +24,8 @@ import {
   renderTelemetry,
 } from './render.js';
 
-/** @typedef {import('./benchmarks.js').BenchmarkFamily} BenchmarkFamily */
+/** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
+/** @typedef {import('../engine/api.js').BenchmarkProgress} BenchmarkProgress */
 /** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
 
@@ -81,21 +86,49 @@ function canOptIn(info) {
 /** Opt-in `maxQubits` argument for `createEngine()` covering `qubits`.
  *  @param {number} qubits @returns {number} */
 function optInCapFor(qubits) {
-  return [26, 28].find((cap) => qubits <= cap) ?? 28;
+  return OPT_IN_QUBITS.find((cap) => qubits <= cap) ?? OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1];
+}
+
+/** M4 qubit sizes present in `referenceTimes` for `family` up to `maxQubits`.
+ *  @param {BenchFamily} family @param {number} maxQubits @returns {number[]} */
+function availableM4Sizes(family, maxQubits) {
+  /** @type {number[]} */
+  const sizes = [];
+  for (let q = 2; q <= maxQubits; q++) {
+    if (referenceTimes(family, q) !== null) sizes.push(q);
+  }
+  return sizes;
 }
 
 /** Human-readable description for a generated benchmark circuit.
- *  @param {BenchmarkFamily} family @param {number} qubits @param {EngineInfo} info @returns {string} */
+ *  @param {BenchFamily} family @param {number} qubits @param {EngineInfo} info @returns {string} */
 function benchmarkDescription(family, qubits, info) {
-  const base = family === 'ghz'
-    ? `${qubits}-qubit GHZ state: equal 50% probability on |${'0'.repeat(Math.min(qubits, 8))}${qubits > 8 ? '…' : ''}⟩ and |${'1'.repeat(Math.min(qubits, 8))}${qubits > 8 ? '…' : ''}⟩.`
-    : `${qubits}-qubit QFT of |0…0⟩: uniform magnitude across all 2^${qubits} basis states.`;
+  const fam = BENCH_FAMILIES.find((f) => f.id === family);
+  const mem = formatByteSize(info.stateBytes(qubits) || stateBytes(qubits));
+  const base = `${qubits}-qubit ${fam?.label ?? family} (${mem} state). ${fam?.description ?? ''}`;
   if (qubits > info.maxQubits && qubits <= info.optInMaxQubits) {
-    return `${base} Needs ${formatByteSize(info.stateBytes(qubits))} GPU memory confirmation to run.`;
+    return `${base} Needs ${mem} GPU memory confirmation to run or benchmark.`;
+  }
+  if (qubits > info.optInMaxQubits) {
+    return `${base} Exceeds this engine's limit of ${info.maxQubits} qubits.`;
   }
   return qubits > info.maxTopQubits
     ? `${base} Above ${info.maxTopQubits} qubits: timings only (top-state limit: ${info.maxTopQubits}q).`
     : base;
+}
+
+/** Resolve after the browser paints the next frame so progress updates stay outside timed reps.
+ *  @returns {Promise<void>} */
+function waitNextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/** @param {BenchmarkProgress} p @returns {string} */
+function formatProgress(p) {
+  const secs = (p.elapsedMs / 1000).toFixed(1);
+  return p.phase === 'warmup'
+    ? `Warm-up ${p.rep}/${p.reps} · ${secs} s`
+    : `rep ${p.rep}/${p.reps} · ${secs} s`;
 }
 
 /** @param {unknown} err @returns {boolean} */
@@ -118,14 +151,14 @@ async function main() {
   const backendBadgeEl = byId('backend-badge');
   const exampleSelect = /** @type {HTMLSelectElement} */ (byId('example-select'));
   const exampleDescEl = byId('example-description');
-  const genGhzBtn = /** @type {HTMLButtonElement} */ (byId('gen-ghz-btn'));
-  const genQftBtn = /** @type {HTMLButtonElement} */ (byId('gen-qft-btn'));
+  const benchFamilyGroupEl = byId('bench-family-group');
   const qubitSlider = /** @type {HTMLInputElement} */ (byId('qubit-slider'));
   const qubitValueEl = byId('qubit-value');
   const readbackPillEl = byId('readback-pill');
   const cudaPresetsEl = byId('cuda-presets');
   const qubitErrorEl = byId('qubit-error');
   const runBtn = /** @type {HTMLButtonElement} */ (byId('run-btn'));
+  const benchBtn = /** @type {HTMLButtonElement} */ (byId('bench-btn'));
   const cancelBtn = /** @type {HTMLButtonElement} */ (byId('cancel-btn'));
   const runStatusEl = byId('run-status');
   const shotsInput = /** @type {HTMLInputElement} */ (byId('shots-input'));
@@ -176,11 +209,13 @@ async function main() {
   window.addEventListener('pagehide', () => engine.dispose());
 
   let activeErrorLine = /** @type {number | null} */ (null);
-  let activeBenchmark = /** @type {{ family: BenchmarkFamily, qubits: number } | null} */ (null);
+  let activeBenchmark = /** @type {{ family: BenchFamily, qubits: number } | null} */ (null);
   let currentCircuitQubits = /** @type {number | null} */ (null);
   let inFlight = false;
   let activeAbort = /** @type {AbortController | null} */ (null);
-  let pendingLargeConfirm = /** @type {{ qubits: number, targetCap: number } | null} */ (null);
+  let pendingLargeConfirm = /** @type {{ qubits: number, targetCap: number, action: 'run' | 'benchmark' } | null} */ (null);
+  /** @type {Map<BenchFamily, HTMLButtonElement>} */
+  const familyButtons = new Map();
   /** @type {HTMLButtonElement[]} */
   let presetButtons = [];
 
@@ -223,8 +258,8 @@ async function main() {
     confirmBodyEl.textContent = '';
   };
 
-  /** @param {number} qubits */
-  const showLargeQubitConfirm = (qubits) => {
+  /** @param {number} qubits @param {'run' | 'benchmark'} action */
+  const showLargeQubitConfirm = (qubits, action) => {
     const info = engine.info;
     if (!canOptIn(info) || qubits <= info.maxQubits || qubits > info.optInMaxQubits) return;
     const targetCap = optInCapFor(qubits);
@@ -235,9 +270,9 @@ async function main() {
       ? ` and raises the GPU cap to ${effectiveCap} qubits (${capText})`
       : '';
 
-    pendingLargeConfirm = { qubits, targetCap };
+    pendingLargeConfirm = { qubits, targetCap, action };
     confirmTitleEl.textContent = `Confirm ${qubits}-qubit GPU allocation (${memText})`;
-    confirmBodyEl.textContent = `Running ${qubits} qubits needs ${memText} of GPU memory `
+    confirmBodyEl.textContent = `${action === 'benchmark' ? 'Benchmarking' : 'Running'} ${qubits} qubits needs ${memText} of GPU memory `
       + `(2^${qubits} × 8 B)${capNote}. The browser tab may stall or reset the GPU device.`;
     largeConfirmEl.hidden = false;
   };
@@ -271,6 +306,38 @@ async function main() {
     shotsInput.title = reason;
   };
 
+  const renderPresetChips = () => {
+    const info = engine.info;
+    const sliderMax = canOptIn(info) ? info.optInMaxQubits : info.maxQubits;
+    const family = activeBenchmark?.family ?? BENCH_FAMILIES[0].id;
+    const availableSizes = availableM4Sizes(family, sliderMax);
+    presetButtons = [];
+    const chipFrag = document.createDocumentFragment();
+    for (const q of availableSizes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip-btn';
+      btn.dataset.qubits = String(q);
+      btn.textContent = `${q}q`;
+      btn.disabled = inFlight;
+      btn.addEventListener('click', () => {
+        if (inFlight) return;
+        const targetFamily = activeBenchmark?.family ?? BENCH_FAMILIES[0].id;
+        loadBenchmark(targetFamily, Number(btn.dataset.qubits));
+        void runCurrent();
+      });
+      chipFrag.appendChild(btn);
+      presetButtons.push(btn);
+    }
+    if (availableSizes.length === 0) {
+      const none = document.createElement('span');
+      none.className = 'hint';
+      none.textContent = 'None within maxQubits';
+      chipFrag.appendChild(none);
+    }
+    cudaPresetsEl.replaceChildren(chipFrag);
+  };
+
   const syncBenchmarkControls = () => {
     const q = Number(qubitSlider.value);
     const info = engine.info;
@@ -284,10 +351,11 @@ async function main() {
     }
 
     const activeFamily = activeBenchmark?.family ?? null;
-    genGhzBtn.classList.toggle('is-active', activeFamily === 'ghz');
-    genGhzBtn.setAttribute('aria-pressed', String(activeFamily === 'ghz'));
-    genQftBtn.classList.toggle('is-active', activeFamily === 'qft');
-    genQftBtn.setAttribute('aria-pressed', String(activeFamily === 'qft'));
+    for (const [id, btn] of familyButtons) {
+      const selected = activeFamily === id;
+      btn.classList.toggle('is-active', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    }
 
     for (const btn of presetButtons) {
       const btnQ = Number(btn.dataset.qubits);
@@ -295,16 +363,17 @@ async function main() {
     }
   };
 
-  /** @param {boolean} running */
-  const setFlightState = (running) => {
+  /** @param {boolean} running @param {'run' | 'benchmark'} [mode] */
+  const setFlightState = (running, mode = 'run') => {
     inFlight = running;
     runBtn.disabled = running || engine.info.lost;
-    runBtn.textContent = running ? 'Running…' : 'Run circuit';
+    runBtn.textContent = running && mode === 'run' ? 'Running…' : 'Run circuit';
+    benchBtn.disabled = running || engine.info.lost;
+    benchBtn.textContent = running && mode === 'benchmark' ? 'Benchmarking…' : 'Benchmark';
     cancelBtn.disabled = !running;
     cancelBtn.textContent = 'Cancel';
     exampleSelect.disabled = running;
-    genGhzBtn.disabled = running;
-    genQftBtn.disabled = running;
+    for (const btn of familyButtons.values()) btn.disabled = running;
     qubitSlider.disabled = running;
     for (const btn of presetButtons) btn.disabled = running;
     confirmLargeBtn.disabled = running;
@@ -331,10 +400,11 @@ async function main() {
     deviceLostNoticeEl.hidden = false;
 
     runBtn.disabled = true;
+    benchBtn.disabled = true;
     cancelBtn.disabled = true;
 
     renderTelemetry(telemetryEl, engine.info, null, null);
-    renderCudaComparison(cudaComparisonEl, engine.info, null, null);
+    renderBenchmarkResult(cudaComparisonEl, engine.info, null, null);
     renderBenchmarkOnlyNotice(
       benchmarkOnlyPanelEl,
       benchmarkOnlyMetaEl,
@@ -392,51 +462,45 @@ async function main() {
       examplesGroup.appendChild(opt);
     }
     const benchGroup = document.createElement('optgroup');
-    benchGroup.label = 'Generated benchmarks';
-    for (const [id, label] of [
-      ['gen:ghz', `GHZ state (generated, 2–${sliderMax} qubits)`],
-      ['gen:qft', `QFT on |0…0⟩ (generated, 2–${sliderMax} qubits)`],
-    ]) {
+    benchGroup.label = 'M4 benchmark circuits';
+    for (const fam of BENCH_FAMILIES) {
       const opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = label;
+      opt.value = `gen:${fam.id}`;
+      opt.textContent = `${fam.label} (generated, 2–${sliderMax} qubits)`;
       benchGroup.appendChild(opt);
     }
     exampleSelect.replaceChildren(examplesGroup, benchGroup);
     if (prevSelection) exampleSelect.value = prevSelection;
+
+    if (familyButtons.size === 0) {
+      const frag = document.createDocumentFragment();
+      for (const fam of BENCH_FAMILIES) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seg-btn';
+        btn.dataset.family = fam.id;
+        btn.setAttribute('aria-pressed', 'false');
+        btn.textContent = fam.label;
+        btn.addEventListener('click', () => {
+          if (inFlight) return;
+          loadBenchmark(fam.id, Number(qubitSlider.value));
+          void runCurrent();
+        });
+        familyButtons.set(fam.id, btn);
+        frag.appendChild(btn);
+      }
+      benchFamilyGroupEl.replaceChildren(frag);
+    }
 
     const currentSlider = keepQubits ? Number(qubitSlider.value) : Math.min(8, sliderMax);
     qubitSlider.min = '2';
     qubitSlider.max = String(sliderMax);
     qubitSlider.value = String(Math.max(2, Math.min(sliderMax, currentSlider || 2)));
 
-    const availableSizes = BENCHMARK_QUBIT_SIZES.filter((q) => q <= sliderMax);
-    presetButtons = [];
-    const chipFrag = document.createDocumentFragment();
-    for (const q of availableSizes) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'chip-btn';
-      btn.dataset.qubits = String(q);
-      btn.textContent = `${q}q`;
-      btn.addEventListener('click', () => {
-        if (inFlight) return;
-        const family = activeBenchmark?.family ?? 'ghz';
-        loadBenchmark(family, Number(btn.dataset.qubits));
-        void runCurrent();
-      });
-      chipFrag.appendChild(btn);
-      presetButtons.push(btn);
-    }
-    if (availableSizes.length === 0) {
-      const none = document.createElement('span');
-      none.className = 'hint';
-      none.textContent = 'None within maxQubits';
-      chipFrag.appendChild(none);
-    }
-    cudaPresetsEl.replaceChildren(chipFrag);
+    renderPresetChips();
 
     runBtn.disabled = info.lost;
+    benchBtn.disabled = info.lost;
     cancelBtn.disabled = true;
     renderTelemetry(telemetryEl, info, null, null);
     syncBenchmarkControls();
@@ -444,10 +508,13 @@ async function main() {
 
   /** @param {string} id */
   const loadExample = (id) => {
-    if (id === 'gen:ghz' || id === 'gen:qft') {
-      const family = /** @type {BenchmarkFamily} */ (id.slice(4));
-      loadBenchmark(family, Number(qubitSlider.value));
-      return;
+    if (id.startsWith('gen:')) {
+      const maybeId = id.slice(4);
+      const match = BENCH_FAMILIES.find((f) => f.id === maybeId);
+      if (match) {
+        loadBenchmark(match.id, Number(qubitSlider.value));
+        return;
+      }
     }
     const ex = EXAMPLES.find((item) => item.id === id) ?? EXAMPLES[0];
     activeBenchmark = null;
@@ -460,15 +527,17 @@ async function main() {
     activeErrorLine = null;
     renderError(errorPanelEl, null, editorEl.value);
     syncLineNumbers();
+    renderPresetChips();
     syncBenchmarkControls();
     const parsed = engine.parse(editorEl.value);
     syncShotsControl(parsed.circuit?.numQubits ?? estimateDeclaredQubits(editorEl.value));
   };
 
-  /** @param {BenchmarkFamily} family @param {number} qubits */
+  /** @param {BenchFamily} family @param {number} qubits */
   const loadBenchmark = (family, qubits) => {
     const maxAllowed = canOptIn(engine.info) ? engine.info.optInMaxQubits : engine.info.maxQubits;
     const clamped = Math.max(2, Math.min(maxAllowed, qubits));
+    const familyChanged = activeBenchmark?.family !== family;
     qubitSlider.value = String(clamped);
     activeBenchmark = { family, qubits: clamped };
     clearLargeQubitConfirm();
@@ -476,25 +545,18 @@ async function main() {
     setRunStatus(null);
     exampleSelect.value = `gen:${family}`;
     exampleDescEl.textContent = benchmarkDescription(family, clamped, engine.info);
-    editorEl.value = generateBenchmarkQasm(family, clamped);
+    editorEl.value = benchmarkQasm(family, clamped);
     activeErrorLine = null;
     renderError(errorPanelEl, null, editorEl.value);
     syncLineNumbers();
+    if (familyChanged) renderPresetChips();
     syncBenchmarkControls();
     syncShotsControl(clamped);
   };
 
-  const runCurrent = async () => {
-    if (inFlight) return;
-    if (engine.info.lost) {
-      handleDeviceLost('the GPU device is no longer active');
-      return;
-    }
-
-    clearFieldErrors();
-    clearLargeQubitConfirm();
-    setRunStatus(null);
-
+  /** Parse the editor source, handling opt-in qubit confirmations and parse errors.
+   *  @param {'run' | 'benchmark'} action */
+  const parseForAction = (action) => {
     const source = editorEl.value;
     const parsed = engine.parse(source);
     if (!parsed.circuit || parsed.errors.length > 0) {
@@ -509,8 +571,8 @@ async function main() {
           activeErrorLine = null;
           syncLineNumbers();
           renderError(errorPanelEl, null, source);
-          showLargeQubitConfirm(requestedQubits);
-          return;
+          showLargeQubitConfirm(requestedQubits, action);
+          return null;
         }
       }
       activeErrorLine = firstError.line;
@@ -518,16 +580,34 @@ async function main() {
       editorShellEl.classList.add('is-error');
       editorEl.setAttribute('aria-invalid', 'true');
       renderError(errorPanelEl, firstError, source, (l, c) => jumpToLine(editorEl, l, c));
-      return;
+      return null;
     }
 
     const n = parsed.circuit.numQubits;
     syncShotsControl(n);
 
     if (canOptIn(engine.info) && n > engine.info.maxQubits && n <= engine.info.optInMaxQubits) {
-      showLargeQubitConfirm(n);
+      showLargeQubitConfirm(n, action);
+      return null;
+    }
+    return { circuit: parsed.circuit, source };
+  };
+
+  const runCurrent = async () => {
+    if (inFlight) return;
+    if (engine.info.lost) {
+      handleDeviceLost('the GPU device is no longer active');
       return;
     }
+
+    clearFieldErrors();
+    clearLargeQubitConfirm();
+    setRunStatus(null);
+
+    const ready = parseForAction('run');
+    if (!ready) return;
+    const { circuit, source } = ready;
+    const n = circuit.numQubits;
 
     const samplingAllowed = n <= engine.info.maxSamplingQubits;
     const shotsField = samplingAllowed
@@ -547,8 +627,9 @@ async function main() {
 
     const controller = new AbortController();
     activeAbort = controller;
-    setFlightState(true);
+    setFlightState(true, 'run');
 
+    const started = performance.now();
     try {
       const readback = n <= engine.info.maxTopQubits;
       /** @type {{ shots?: number, seed?: number, readback: boolean, signal: AbortSignal }} */
@@ -556,13 +637,10 @@ async function main() {
       if (shotsField.provided) opts.shots = shotsField.value;
       if (seedField.provided) opts.seed = seedField.value;
 
-      const result = await engine.run(parsed.circuit, opts);
-      const cudaMatch = activeBenchmark && activeBenchmark.qubits === n
-        ? lookupCudaBenchmark(activeBenchmark.family, n)
-        : null;
+      const result = await engine.run(circuit, opts);
 
-      renderTelemetry(telemetryEl, engine.info, parsed.circuit, result);
-      renderCudaComparison(cudaComparisonEl, engine.info, cudaMatch, result);
+      renderTelemetry(telemetryEl, engine.info, circuit, result);
+      renderBenchmarkResult(cudaComparisonEl, engine.info, null, null);
       renderBenchmarkOnlyNotice(
         benchmarkOnlyPanelEl,
         benchmarkOnlyMetaEl,
@@ -581,6 +659,7 @@ async function main() {
       }
       const effectiveShots = shotsField.provided ? (shotsField.value ?? 0) : 0;
       renderCounts(countsSectionEl, countsMetaEl, countsBodyEl, result, effectiveShots, seedField.value);
+      setRunStatus(`Done in ${((performance.now() - started) / 1000).toFixed(2)} s.`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
 
@@ -591,8 +670,8 @@ async function main() {
 
       if (isAbortError(err)) {
         setRunStatus('Run cancelled.');
-        renderTelemetry(telemetryEl, engine.info, parsed.circuit, null);
-        renderCudaComparison(cudaComparisonEl, engine.info, null, null);
+        renderTelemetry(telemetryEl, engine.info, circuit, null);
+        renderBenchmarkResult(cudaComparisonEl, engine.info, null, null);
         renderBenchmarkOnlyNotice(
           benchmarkOnlyPanelEl,
           benchmarkOnlyMetaEl,
@@ -635,8 +714,8 @@ async function main() {
       }
 
       renderError(errorPanelEl, { message }, source);
-      renderTelemetry(telemetryEl, engine.info, parsed.circuit, null);
-      renderCudaComparison(cudaComparisonEl, engine.info, null, null);
+      renderTelemetry(telemetryEl, engine.info, circuit, null);
+      renderBenchmarkResult(cudaComparisonEl, engine.info, null, null);
       renderBenchmarkOnlyNotice(
         benchmarkOnlyPanelEl,
         benchmarkOnlyMetaEl,
@@ -664,10 +743,92 @@ async function main() {
     }
   };
 
+  const benchmarkCurrent = async () => {
+    if (inFlight) return;
+    if (engine.info.lost) {
+      handleDeviceLost('the GPU device is no longer active');
+      return;
+    }
+
+    clearFieldErrors();
+    clearLargeQubitConfirm();
+    setRunStatus(null);
+
+    const ready = parseForAction('benchmark');
+    if (!ready) return;
+    const { circuit, source } = ready;
+    const n = circuit.numQubits;
+
+    if (n > engine.info.maxQubits) {
+      renderError(
+        errorPanelEl,
+        { message: `Benchmark unavailable above ${engine.info.maxQubits} qubits on this engine (${n}q requested).` },
+        source,
+      );
+      return;
+    }
+
+    const reps = BENCHMARK_LIMITS.reps.default;
+    const warmup = BENCHMARK_LIMITS.warmup.default;
+    const matchedFamily = activeBenchmark && activeBenchmark.qubits === n
+      ? activeBenchmark.family
+      : null;
+
+    activeErrorLine = null;
+    syncLineNumbers();
+    renderError(errorPanelEl, null, source);
+
+    const controller = new AbortController();
+    activeAbort = controller;
+    /** @type {BenchmarkProgress | null} */
+    let lastProgress = null;
+    setFlightState(true, 'benchmark');
+    const famLabel = matchedFamily
+      ? (BENCH_FAMILIES.find((f) => f.id === matchedFamily)?.label ?? matchedFamily)
+      : 'circuit';
+    setRunStatus(`Benchmarking ${famLabel} ${n}q · starting…`);
+
+    const started = performance.now();
+    try {
+      const result = await engine.benchmark(circuit, {
+        reps,
+        warmup,
+        signal: controller.signal,
+        onProgress: async (p) => {
+          lastProgress = p;
+          setRunStatus(`Benchmarking ${famLabel} ${n}q · ${formatProgress(p)}`);
+          await waitNextFrame();
+        },
+      });
+      renderBenchmarkResult(cudaComparisonEl, engine.info, matchedFamily, result, { warmup });
+      setRunStatus(`Done in ${((performance.now() - started) / 1000).toFixed(2)} s.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (isDeviceLostError(err) || engine.info.lost) {
+        handleDeviceLost(message);
+        return;
+      }
+      if (isAbortError(err)) {
+        const where = lastProgress
+          ? (lastProgress.phase === 'warmup'
+            ? `during warm-up ${lastProgress.rep}/${lastProgress.reps}`
+            : `at rep ${lastProgress.rep}/${lastProgress.reps}`)
+          : 'before first repetition';
+        setRunStatus(`Cancelled ${where}.`);
+        return;
+      }
+      renderError(errorPanelEl, { message }, source);
+      setRunStatus('Benchmark failed.');
+    } finally {
+      activeAbort = null;
+      setFlightState(false);
+    }
+  };
+
   confirmLargeBtn.addEventListener('click', async () => {
     if (inFlight || !pendingLargeConfirm) return;
-    const { qubits, targetCap } = pendingLargeConfirm;
-    setFlightState(true);
+    const { qubits, targetCap, action } = pendingLargeConfirm;
+    setFlightState(true, action);
     setRunStatus(`Enabling ${Math.min(targetCap, engine.info.optInMaxQubits)}-qubit GPU mode…`);
     try {
       engine.dispose();
@@ -703,7 +864,11 @@ async function main() {
     } finally {
       setFlightState(false);
     }
-    void runCurrent();
+    if (action === 'benchmark') {
+      void benchmarkCurrent();
+    } else {
+      void runCurrent();
+    }
   });
 
   cancelLargeBtn.addEventListener('click', () => {
@@ -755,18 +920,6 @@ async function main() {
   exampleSelect.addEventListener('change', () => {
     if (inFlight) return;
     loadExample(exampleSelect.value);
-    void runCurrent();
-  });
-
-  genGhzBtn.addEventListener('click', () => {
-    if (inFlight) return;
-    loadBenchmark('ghz', Number(qubitSlider.value));
-    void runCurrent();
-  });
-
-  genQftBtn.addEventListener('click', () => {
-    if (inFlight) return;
-    loadBenchmark('qft', Number(qubitSlider.value));
     void runCurrent();
   });
 
@@ -828,6 +981,10 @@ async function main() {
 
   runBtn.addEventListener('click', () => {
     void runCurrent();
+  });
+
+  benchBtn.addEventListener('click', () => {
+    void benchmarkCurrent();
   });
 
   cancelBtn.addEventListener('click', () => {

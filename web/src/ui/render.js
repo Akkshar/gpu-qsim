@@ -1,12 +1,13 @@
 // @ts-check
 
-import { CUDA_BENCHMARK_META } from './benchmarks.js';
+import { BENCH_FAMILIES, CUDA_REFERENCE, pairReference } from '../engine/api.js';
 
+/** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
+/** @typedef {import('../engine/api.js').BenchmarkResult} BenchmarkResult */
 /** @typedef {import('../engine/api.js').Circuit} Circuit */
 /** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('../engine/api.js').ParseError} ParseError */
 /** @typedef {import('../engine/api.js').RunResult} RunResult */
-/** @typedef {import('./benchmarks.js').CudaBenchmark} CudaBenchmark */
 
 /** Normalize -0 to +0 and format with fixed decimals and explicit sign.
  *  @param {number} value @param {number} [digits] @returns {string} */
@@ -35,10 +36,27 @@ export function formatByteSize(bytes) {
 
 /** Format milliseconds cleanly for display.
  *  @param {number} ms @returns {string} */
-function formatMs(ms) {
+export function formatMs(ms) {
   if (ms < 0.01) return `${ms.toFixed(4)} ms`;
   if (ms < 10) return `${ms.toFixed(2)} ms`;
   return `${ms.toFixed(1)} ms`;
+}
+
+/** Median of a non-empty numeric array.
+ *  @param {number[]} values @returns {number} */
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Format a ratio neutrally with two significant decimals.
+ *  @param {number} ratio @returns {string} */
+function formatRatio(ratio) {
+  if (!Number.isFinite(ratio)) return '—';
+  if (ratio >= 100) return ratio.toFixed(0);
+  if (ratio >= 10) return ratio.toFixed(1);
+  return ratio.toFixed(2);
 }
 
 /** Render synchronized line numbers in the editor gutter and mark any error line.
@@ -145,8 +163,9 @@ export function renderTelemetry(containerEl, info, circuit, result) {
       value: circuit ? `${circuit.numQubits}q · ${circuit.ops.length} ops` : '—',
     },
     {
-      label: 'Total time',
+      label: 'Total time (cold run)',
       value: result ? formatMs(result.timings.totalMs) : '—',
+      sub: 'Single run: allocation, upload, gate pass, readback',
     },
     {
       label: 'GPU time',
@@ -180,91 +199,95 @@ export function renderTelemetry(containerEl, info, circuit, result) {
   containerEl.replaceChildren(frag);
 }
 
-/** Format a human-readable speedup comparison between this run and CUDA.
- *  @param {number} runMs @param {number} cudaMs @returns {string} */
-function formatSpeedComparison(runMs, cudaMs) {
-  if (!(runMs > 0) || !(cudaMs > 0)) return 'M4 reference';
-  const ratio = runMs / cudaMs;
-  if (ratio >= 1.05) return `CUDA ${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(1)}× faster`;
-  if (ratio <= 0.95) {
-    const inv = cudaMs / runMs;
-    return `This run ${inv >= 10 ? inv.toFixed(0) : inv.toFixed(1)}× faster`;
-  }
-  return 'On par';
-}
-
-/** Render the matching CUDA f32 M4 benchmark next to the current run time.
+/** Render a warm `benchmark()` result and, on WebGPU, its like-for-like CUDA reference line.
+ *  Never called for `run()`'s cold `totalMs`.
  *  @param {HTMLElement} containerEl
  *  @param {Engine['info']} info
- *  @param {CudaBenchmark | null} benchmark
- *  @param {RunResult | null} result */
-export function renderCudaComparison(containerEl, info, benchmark, result) {
-  if (!benchmark || !result) {
+ *  @param {BenchFamily | null} family
+ *  @param {BenchmarkResult | null} result
+ *  @param {{ warmup: number }} [opts] */
+export function renderBenchmarkResult(containerEl, info, family, result, opts) {
+  if (!result) {
     containerEl.hidden = true;
     containerEl.replaceChildren();
     return;
   }
 
   containerEl.hidden = false;
+  const warmup = opts?.warmup ?? 0;
+  const famLabel = family ? (BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family) : 'Custom QASM';
 
   const head = document.createElement('div');
   head.className = 'cuda-compare-head';
 
   const title = document.createElement('span');
   title.className = 'cuda-compare-title';
-  title.textContent = `CUDA f32 comparison · ${benchmark.family.toUpperCase()} ${benchmark.qubits}q`;
+  title.textContent = `Benchmark · ${famLabel} ${result.numQubits}q · ${result.opsRun} ops`;
 
-  const meta = document.createElement('span');
-  meta.className = 'hint';
-  meta.textContent = `${CUDA_BENCHMARK_META.gpu}, ${CUDA_BENCHMARK_META.precision} median of ${CUDA_BENCHMARK_META.rounds} (${CUDA_BENCHMARK_META.source})`;
-  head.append(title, meta);
+  const backendTag = document.createElement('span');
+  backendTag.className = 'hint';
+  backendTag.textContent = `${info.backend === 'webgpu' ? 'WebGPU' : 'CPU'} · ${info.adapter}`;
+  head.append(title, backendTag);
 
-  const cards = [
-    {
-      label: info.backend === 'webgpu' ? 'This run (WebGPU)' : 'This run (CPU)',
-      value: formatMs(result.timings.totalMs),
-      sub: result.timings.gpuMs !== null
-        ? `GPU kernel: ${formatMs(result.timings.gpuMs)}`
-        : (info.gpuTimestamps ? 'Wall-clock total' : 'Wall-clock (no GPU timestamps)'),
-      isCurrent: true,
-    },
-    {
-      label: 'CUDA f32 (qsim)',
-      value: formatMs(benchmark.qsimMs),
-      sub: `Unfused · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimMs)}`,
-      isCurrent: false,
-    },
-    {
-      label: 'CUDA f32 (qsim-fused)',
-      value: formatMs(benchmark.qsimFusedMs),
-      sub: `K=5 fusion · ${formatSpeedComparison(result.timings.totalMs, benchmark.qsimFusedMs)}`,
-      isCurrent: false,
-    },
-  ];
+  const summary = document.createElement('div');
+  summary.className = 'bench-summary';
+  /** @param {string} label @param {string} value */
+  const addStat = (label, value) => {
+    const item = document.createElement('span');
+    const k = document.createElement('span');
+    k.className = 'bench-stat-label';
+    k.textContent = label;
+    item.append(k, document.createTextNode(value));
+    summary.appendChild(item);
+  };
+  addStat('median', formatMs(result.medianMs));
+  addStat('min', formatMs(result.minMs));
+  addStat('n', String(result.reps));
 
-  const grid = document.createElement('div');
-  grid.className = 'cuda-compare-grid';
-  for (const item of cards) {
-    const card = document.createElement('div');
-    card.className = item.isCurrent ? 'compare-card is-current' : 'compare-card';
-
-    const label = document.createElement('span');
-    label.className = 'metric-label';
-    label.textContent = item.label;
-
-    const val = document.createElement('span');
-    val.className = 'metric-value';
-    val.textContent = item.value;
-
-    const sub = document.createElement('span');
-    sub.className = 'compare-sub';
-    sub.textContent = item.sub;
-
-    card.append(label, val, sub);
-    grid.appendChild(card);
+  if (result.gpuMs !== null) {
+    const finiteGpu = result.gpuMs.filter((v) => Number.isFinite(v));
+    if (finiteGpu.length > 0) {
+      const nSuffix = finiteGpu.length < result.gpuMs.length
+        ? ` (n = ${finiteGpu.length}/${result.gpuMs.length})`
+        : '';
+      addStat('GPU timestamps median', `${formatMs(medianOf(finiteGpu))}${nSuffix}`);
+    } else {
+      addStat('GPU timestamps', 'unavailable');
+    }
   }
 
-  containerEl.replaceChildren(head, grid);
+  const prov = document.createElement('p');
+  prov.className = 'bench-provenance';
+  const warmupText = `after ${warmup} warm-up run${warmup === 1 ? '' : 's'}`;
+  prov.textContent = `wallMs: host clock (performance.now, may be coarsened), ${warmupText}.`;
+
+  const refLine = document.createElement('p');
+  refLine.className = 'bench-ref-line';
+  if (info.backend === 'cpu') {
+    refLine.textContent = 'CPU backend: CUDA GPU reference ratios are not shown for CPU timings.';
+  } else if (family === null) {
+    refLine.textContent = 'Custom circuit: no M4 CUDA reference row.';
+  } else {
+    const pair = pairReference(family, result);
+    if (pair.backend !== null) {
+      refLine.textContent = `CUDA ${pair.backend} (${pair.meta.gpu}, ${pair.meta.precision}, `
+        + `median of ${pair.meta.rounds} rounds, ${pair.meta.date}): ${formatMs(pair.cudaMs)} `
+        + `· ratio ${formatRatio(pair.ratio)}: above 1 means WebGPU took longer`;
+    } else {
+      refLine.textContent = pair.reason;
+    }
+  }
+
+  const meta = CUDA_REFERENCE.meta;
+  const method = document.createElement('p');
+  method.className = 'bench-method-line';
+  method.textContent = info.backend === 'cpu'
+    ? `Method — web: warm, median of ${result.reps} (${warmupText}), host clock.`
+    : `Method — web: warm, median of ${result.reps} (${warmupText}), host clock. `
+      + `CUDA: ${meta.gpu}, ${meta.precision}, ${meta.rounds} rounds (${meta.date}). `
+      + `${meta.method} The ratio mixes hardware, browser and API overhead.`;
+
+  containerEl.replaceChildren(head, summary, prov, refLine, method);
 }
 
 /** Render or hide the explanation when readback is skipped (`numQubits > info.maxTopQubits`).
