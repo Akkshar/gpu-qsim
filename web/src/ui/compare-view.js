@@ -16,7 +16,7 @@ import {
   renderLogRatioCellSvg,
   renderLogRatioHeaderSvg,
 } from './charts.js';
-import { formatByteSize, formatMs } from './render.js';
+import { formatByteSize, formatMs } from './format.js';
 import { canOptIn, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
 import { formatRatio, summarizeGpuSamples, summarizeSamples } from './timing-view.js';
 

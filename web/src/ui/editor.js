@@ -1,6 +1,75 @@
 // @ts-check
 
-import { renderError, renderLineNumbers } from './render.js';
+/** Render synchronized line numbers in the editor gutter and mark any error line.
+ *  @param {HTMLElement} gutterEl @param {string} text @param {number | null} errorLine */
+export function renderLineNumbers(gutterEl, text, errorLine) {
+  const lineCount = Math.max(1, text.split('\n').length);
+  const frag = document.createDocumentFragment();
+  for (let line = 1; line <= lineCount; line++) {
+    const span = document.createElement('span');
+    span.className = 'line-num';
+    if (errorLine === line) {
+      span.classList.add('is-error');
+      span.title = `Error on line ${line}`;
+    }
+    span.textContent = String(line);
+    frag.appendChild(span);
+  }
+  gutterEl.replaceChildren(frag);
+}
+
+/** Render parse or runtime errors in the editor alert panel.
+ *  @param {HTMLElement} panelEl
+ *  @param {{ line?: number, col?: number, message: string } | null} error
+ *  @param {string} sourceText
+ *  @param {(line: number, col: number) => void} [onJump] */
+export function renderError(panelEl, error, sourceText, onJump) {
+  if (!error) {
+    panelEl.hidden = true;
+    panelEl.replaceChildren();
+    return;
+  }
+
+  panelEl.hidden = false;
+  const header = document.createElement('div');
+  header.className = 'error-header';
+
+  const title = document.createElement('strong');
+  title.textContent = error.line != null
+    ? `Line ${error.line}, Col ${error.col ?? 1}: `
+    : 'Error: ';
+
+  const msg = document.createElement('span');
+  msg.textContent = error.message;
+  header.append(title, msg);
+
+  const children = [header];
+
+  if (error.line != null) {
+    const lines = sourceText.split('\n');
+    const lineText = lines[error.line - 1];
+    if (lineText !== undefined) {
+      const col = Math.max(1, error.col ?? 1);
+      const snippet = document.createElement('pre');
+      snippet.className = 'error-snippet';
+      const prefix = `${String(error.line).padStart(3, ' ')} | `;
+      const pointer = `${' '.repeat(prefix.length + Math.min(col - 1, lineText.length))}^`;
+      snippet.textContent = `${prefix}${lineText}\n${pointer}`;
+      children.push(snippet);
+    }
+
+    if (onJump) {
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'btn-link error-jump';
+      jumpBtn.textContent = `Go to line ${error.line}`;
+      jumpBtn.addEventListener('click', () => onJump(error.line ?? 1, error.col ?? 1));
+      children.push(jumpBtn);
+    }
+  }
+
+  panelEl.replaceChildren(...children);
+}
 
 /** Move editor selection to the given 1-based line and column.
  *  @param {HTMLTextAreaElement} textarea @param {number} line @param {number} col */
