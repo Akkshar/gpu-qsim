@@ -204,9 +204,57 @@
     </div>
 
     <div id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
-      <section class="panel compare-placeholder">
-        <p class="empty-note">Compare view is coming soon. Run individual circuits in the Simulator tab for now.</p>
-      </section>
+      <div id="compare-capture-header" class="capture-header">Initializing…</div>
+
+      <div id="compare-cpu-notice" class="notice" role="status" hidden>
+        <p>
+          <span id="compare-cpu-notice-text"></span>
+          <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
+             target="_blank" rel="noopener noreferrer">WebGPU browser support</a>
+        </p>
+      </div>
+
+      <div id="compare-lost-notice" class="notice notice-error" role="alert" hidden>
+        <div class="notice-row">
+          <p id="compare-lost-text"></p>
+          <button id="compare-restart-btn" type="button" class="btn-secondary">Restart engine</button>
+        </div>
+      </div>
+
+      <div class="compare-toolbar">
+        <div class="run-actions">
+          <button id="compare-run-btn" type="button" class="btn-primary">Run suite</button>
+          <button id="compare-cancel-btn" type="button" class="btn-secondary" disabled>Cancel</button>
+        </div>
+        <p id="compare-status" class="compare-status mono" role="status" aria-live="polite">Initializing…</p>
+      </div>
+
+      <div id="compare-progress-strip" class="progress-strip" role="status" aria-live="polite" hidden>
+        <div class="progress-head">
+          <span id="compare-progress-text"></span>
+          <span id="compare-progress-meta" class="section-meta"></span>
+        </div>
+        <div class="progress-track">
+          <div id="compare-progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="compare-ref">
+        <span id="compare-ref-line" class="mono"></span>
+        <span id="compare-ref-method" class="timing-note"></span>
+        <span id="compare-ref-note" class="timing-note"></span>
+      </div>
+
+      <div id="compare-families"></div>
+
+      <dialog id="compare-optin-dialog" class="confirm-dialog" aria-labelledby="compare-optin-title" aria-describedby="compare-optin-body">
+        <h3 id="compare-optin-title"></h3>
+        <p id="compare-optin-body"></p>
+        <div class="confirm-actions">
+          <button id="compare-optin-cancel-btn" type="button" class="btn-secondary">Cancel</button>
+          <button id="compare-optin-confirm-btn" type="button" class="btn-warn">Enable &amp; run</button>
+        </div>
+      </dialog>
     </div>
   </main>
 

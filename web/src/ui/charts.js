@@ -216,3 +216,129 @@ export function renderHistogram(items, opts = {}) {
 
   return frag;
 }
+
+/** @typedef {{ lo: number, hi: number, minExp: number, maxExp: number, ticks: number[] }} LogRatioDomain */
+
+/** Compute a base-10 log axis domain for ratios centred on 1.
+ *  Defaults to 0.1..100 and widens by powers of 10 if any value falls outside.
+ *  @param {number[]} ratios @returns {LogRatioDomain} */
+export function logRatioDomain(ratios) {
+  let minExp = -1;
+  let maxExp = 2;
+  for (const r of ratios) {
+    if (!(r > 0) || !Number.isFinite(r)) continue;
+    const exp = Math.log10(r);
+    if (exp < minExp) minExp = Math.floor(exp);
+    if (exp > maxExp) maxExp = Math.ceil(exp);
+  }
+  /** @type {number[]} */
+  const ticks = [];
+  for (let e = minExp; e <= maxExp; e++) {
+    ticks.push(e < 0 ? Number((10 ** e).toFixed(-e)) : 10 ** e);
+  }
+  return { lo: ticks[0], hi: ticks[ticks.length - 1], minExp, maxExp, ticks };
+}
+
+/** Format a power-of-10 tick cleanly without scientific notation for common ranges.
+ *  @param {number} value @returns {string} */
+export function formatLogTick(value) {
+  if (value >= 1 && value < 1e6) return String(Math.round(value));
+  if (value >= 0.0001 && value < 1) {
+    const exp = Math.round(-Math.log10(value));
+    return value.toFixed(Math.max(1, exp));
+  }
+  return value.toExponential(0);
+}
+
+/** Map a positive ratio onto an x coordinate in `[padL, width - padR]`.
+ *  @param {number} value @param {LogRatioDomain} domain @param {number} padL @param {number} axisW */
+function logXOf(value, domain, padL, axisW) {
+  const span = domain.maxExp - domain.minExp || 1;
+  const clamped = Math.max(domain.minExp, Math.min(domain.maxExp, Math.log10(value)));
+  return padL + ((clamped - domain.minExp) / span) * axisW;
+}
+
+/** Render the log ratio axis tick header SVG (decorative; column header carries the text).
+ *  @param {LogRatioDomain} domain @returns {SVGElement} */
+export function renderLogRatioHeaderSvg(domain) {
+  const width = 240;
+  const height = 18;
+  const padL = 16;
+  const padR = 16;
+  const axisW = width - padL - padR;
+
+  const svg = svgEl('svg', {
+    class: 'log-axis-header-svg',
+    viewBox: `0 0 ${width} ${height}`,
+    'aria-hidden': 'true',
+  });
+  svg.appendChild(svgEl('line', { class: 'svg-axis-line', x1: padL, y1: 15, x2: width - padR, y2: 15 }));
+
+  for (const tick of domain.ticks) {
+    const tx = logXOf(tick, domain, padL, axisW).toFixed(1);
+    const label = svgEl('text', {
+      class: tick === 1 ? 'svg-label-strong' : 'svg-label',
+      x: tx,
+      y: 11,
+      'text-anchor': 'middle',
+    });
+    label.textContent = formatLogTick(tick);
+    svg.appendChild(label);
+  }
+  return svg;
+}
+
+/** Render a single row's log ratio stem + dot on the shared log axis centred on 1.
+ *  @param {number} ratio @param {LogRatioDomain} domain @param {string} ariaLabel @param {string} [titleText]
+ *  @returns {SVGElement} */
+export function renderLogRatioCellSvg(ratio, domain, ariaLabel, titleText) {
+  const width = 240;
+  const height = 20;
+  const padL = 16;
+  const padR = 16;
+  const axisW = width - padL - padR;
+
+  const svg = svgEl('svg', {
+    class: 'log-axis-svg',
+    viewBox: `0 0 ${width} ${height}`,
+    role: 'img',
+    'aria-label': ariaLabel,
+  });
+
+  for (const tick of domain.ticks) {
+    const tx = logXOf(tick, domain, padL, axisW).toFixed(1);
+    svg.appendChild(svgEl('line', {
+      class: tick === 1 ? 'svg-ratio-zero' : 'svg-grid-line',
+      x1: tx,
+      y1: 2,
+      x2: tx,
+      y2: 18,
+    }));
+  }
+
+  if (ratio > 0 && Number.isFinite(ratio)) {
+    const x1 = logXOf(1, domain, padL, axisW);
+    const x2 = logXOf(ratio, domain, padL, axisW);
+    svg.appendChild(svgEl('line', {
+      class: 'svg-ratio-stem',
+      x1: x1.toFixed(1),
+      y1: 10,
+      x2: x2.toFixed(1),
+      y2: 10,
+    }));
+    const dot = svgEl('circle', {
+      class: 'svg-dot',
+      cx: x2.toFixed(1),
+      cy: 10,
+      r: 3.5,
+    });
+    if (titleText) {
+      const title = svgEl('title', {});
+      title.textContent = titleText;
+      dot.appendChild(title);
+    }
+    svg.appendChild(dot);
+  }
+
+  return svg;
+}
