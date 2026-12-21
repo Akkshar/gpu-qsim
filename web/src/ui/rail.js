@@ -1,6 +1,6 @@
 // @ts-check
 
-import { BENCH_FAMILIES, BENCHMARK_LIMITS, OPT_IN_QUBITS, stateBytes } from '../engine/api.js';
+import { BENCH_FAMILIES, BENCHMARK_LIMITS, CUDA_REFERENCE, MAX_FUSE_QUBITS, OPT_IN_QUBITS, stateBytes } from '../engine/api.js';
 import { EXAMPLES } from './examples.js';
 import { formatByteSize } from './format.js';
 import { canOptIn } from './session.js';
@@ -57,6 +57,8 @@ function checkIntField(input, label, min, max, optional) {
  *    repsError: HTMLElement,
  *    warmupInput: HTMLInputElement,
  *    warmupError: HTMLElement,
+ *    fusionSelect: HTMLSelectElement,
+ *    fusionNote: HTMLElement,
  *    runBtn: HTMLButtonElement,
  *    benchBtn: HTMLButtonElement,
  *    cancelBtn: HTMLButtonElement,
@@ -106,6 +108,33 @@ export function createRail(els, cb) {
     return opt;
   });
   els.exampleSelect.replaceChildren(...exOpts);
+
+  // Populate fusion select dynamically from MAX_FUSE_QUBITS (default Off = 0).
+  const fuseOpts = [];
+  const offOpt = document.createElement('option');
+  offOpt.value = '0';
+  offOpt.textContent = 'Off';
+  fuseOpts.push(offOpt);
+  for (let k = 1; k <= MAX_FUSE_QUBITS; k++) {
+    const opt = document.createElement('option');
+    opt.value = String(k);
+    opt.textContent = String(k);
+    fuseOpts.push(opt);
+  }
+  els.fusionSelect.replaceChildren(...fuseOpts);
+  els.fusionSelect.value = '0';
+
+  const syncFusionNote = () => {
+    const k = Number(els.fusionSelect.value);
+    if (k > 0) {
+      els.fusionNote.textContent = `Strategy: ${CUDA_REFERENCE.meta.fuseMode}`;
+      els.fusionNote.hidden = false;
+    } else {
+      els.fusionNote.textContent = '';
+      els.fusionNote.hidden = true;
+    }
+  };
+  syncFusionNote();
 
   // Set benchmark limits from BENCHMARK_LIMITS.
   els.repsInput.min = String(BENCHMARK_LIMITS.reps.min);
@@ -288,6 +317,9 @@ export function createRail(els, cb) {
       validateAll();
     });
   }
+  els.fusionSelect.addEventListener('change', () => {
+    syncFusionNote();
+  });
   els.runBtn.addEventListener('click', () => cb.onRun());
   els.benchBtn.addEventListener('click', () => cb.onBenchmark());
   els.cancelBtn.addEventListener('click', () => cb.onCancel());
@@ -340,6 +372,7 @@ export function createRail(els, cb) {
       els.seedInput.disabled = running;
       els.repsInput.disabled = running;
       els.warmupInput.disabled = running;
+      els.fusionSelect.disabled = running;
       syncShotsControl();
       syncButtons();
     },
@@ -366,6 +399,7 @@ export function createRail(els, cb) {
         seed: seed.provided ? seed.value : undefined,
         reps: reps.provided ? reps.value : BENCHMARK_LIMITS.reps.default,
         warmup: warmup.provided ? warmup.value : BENCHMARK_LIMITS.warmup.default,
+        fuse: Number(els.fusionSelect.value) || 0,
       };
     },
     setDisabledForLost() {

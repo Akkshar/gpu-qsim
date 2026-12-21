@@ -18,7 +18,7 @@ import {
 } from './charts.js';
 import { formatByteSize, formatMs } from './format.js';
 import { canOptIn, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
-import { formatRatio, summarizeGpuSamples, summarizeSamples } from './timing-view.js';
+import { formatRatio, formatFusionSummary, summarizeGpuSamples, summarizeSamples } from './timing-view.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkProgress} BenchmarkProgress */
@@ -61,6 +61,32 @@ export function classifySize(n, info) {
   return { status: 'unavailable', selectedByDefault: false, memoryBytes };
 }
 
+/** Fusion modes compared side by side for each M4 circuit size.
+ *  @param {typeof CUDA_REFERENCE.meta} [meta]
+ *  @returns {number[]} */
+export function compareFuseModes(meta = CUDA_REFERENCE.meta) {
+  return [0, meta.fuse];
+}
+
+/** Format a fusion mode label for the Compare table.
+ *  @param {number} fuse @param {typeof CUDA_REFERENCE.meta} [meta] @returns {string} */
+export function formatFuseModeLabel(fuse, meta = CUDA_REFERENCE.meta) {
+  return fuse === 0 ? 'off' : `K=${fuse} (${meta.fuseMode})`;
+}
+
+/** Reference backend id, label and time for a fusion mode before `pairReference` runs.
+ *  @param {Record<string, number> | null} times @param {number} fuse
+ *  @param {typeof CUDA_REFERENCE.meta} [meta]
+ *  @returns {{ backend: string, ms: number | null, subLabel: string }} */
+function referenceForMode(times, fuse, meta = CUDA_REFERENCE.meta) {
+  if (fuse === 0) {
+    const ms = times && Object.prototype.hasOwnProperty.call(times, 'qsim') ? times.qsim : null;
+    return { backend: 'qsim', ms, subLabel: 'qsim (off)' };
+  }
+  const ms = times && Object.prototype.hasOwnProperty.call(times, 'qsim-fused') ? times['qsim-fused'] : null;
+  return { backend: 'qsim-fused', ms, subLabel: `qsim-fused (K=${meta.fuse})` };
+}
+
 /** Build the reference metadata header strings solely from `CUDA_REFERENCE.meta`.
  *  @param {typeof CUDA_REFERENCE.meta} [meta]
  *  @returns {{ line: string, method: string, note: string }} */
@@ -68,16 +94,16 @@ export function formatReferenceLine(meta = CUDA_REFERENCE.meta) {
   return {
     line: `Reference: ${meta.gpu}, ${meta.precision}, median of ${meta.rounds} rounds, measured ${meta.date}.`,
     method: meta.method,
-    note: 'Ratio = WebGPU median / CUDA qsim median (unfused vs unfused). The ratio mixes hardware, browser and API overhead.',
+    note: `Ratio = WebGPU median / CUDA median (unfused vs qsim; fusion K=${meta.fuse} (${meta.fuseMode}) vs qsim-fused). The ratio mixes hardware, browser and API overhead.`,
   };
 }
 
-/** Return secondary CUDA backends (all except `qsim`, which is shown in the primary table).
+/** Return secondary CUDA backends (all except `qsim` and `qsim-fused`, which are in the primary table).
  *  @param {Record<string, number> | null} times
  *  @returns {{ id: string, label: string, ms: number | null }[]} */
 export function secondaryBackendsFor(times) {
   return Object.entries(CUDA_REFERENCE.backends)
-    .filter(([id]) => id !== 'qsim')
+    .filter(([id]) => id !== 'qsim' && id !== 'qsim-fused')
     .map(([id, label]) => ({
       id,
       label,
@@ -92,8 +118,9 @@ export function formatRunTimestamp(date = new Date()) {
 }
 
 /** Format the Compare capture header line from engine info and optional suite run date.
- *  @param {EngineInfo} info @param {string | null} runDate @returns {string} */
-export function formatCompareCaptureHeader(info, runDate) {
+ *  @param {EngineInfo} info @param {string | null} runDate
+ *  @param {typeof CUDA_REFERENCE.meta} [meta] @returns {string} */
+export function formatCompareCaptureHeader(info, runDate, meta = CUDA_REFERENCE.meta) {
   if (info.lost) return formatCaptureHeader(idleSnapshot(info));
   if (!runDate) return formatCaptureHeader(idleSnapshot(info));
   const base = formatCaptureHeader({
@@ -106,38 +133,48 @@ export function formatCompareCaptureHeader(info, runDate) {
     warmup: COMPARE_WARMUP,
     fusion: null,
   });
-  return `${base} · ${runDate}`;
+  const fusionLabel = `fusion off + K=${meta.fuse} (${meta.fuseMode})`;
+  return `${base.replace(/fusion off$/, fusionLabel)} · ${runDate}`;
 }
 
 /** Format live suite progress between repetitions.
- *  @param {number} index 1-based cell index
- *  @param {number} total total selected cells
+ *  @param {number} index 1-based task index
+ *  @param {number} total total tasks
  *  @param {string} familyLabel
  *  @param {number} qubits
  *  @param {BenchmarkProgress | null} p
+ *  @param {number} [fuse]
  *  @returns {string} */
-export function formatSuiteProgress(index, total, familyLabel, qubits, p) {
-  if (!p) return `${index} of ${total} · ${familyLabel} ${qubits} · starting…`;
+export function formatSuiteProgress(index, total, familyLabel, qubits, p, fuse) {
+  const mode = fuse === undefined ? '' : (fuse === 0 ? ' (fusion off)' : ` (fusion K=${fuse})`);
+  if (!p) return `${index} of ${total} · ${familyLabel} ${qubits}${mode} · starting…`;
   const phase = p.phase === 'warmup' ? 'warm-up' : 'rep';
-  return `${index} of ${total} · ${familyLabel} ${qubits} · ${phase} ${p.rep}/${p.reps}`;
+  return `${index} of ${total} · ${familyLabel} ${qubits}${mode} · ${phase} ${p.rep}/${p.reps}`;
 }
 
 /** Format cancellation status for the suite.
- *  @param {number} index 1-based cell index
- *  @param {number} total total selected cells
+ *  @param {number} index 1-based task index
+ *  @param {number} total total tasks
  *  @param {string} familyLabel
  *  @param {number} qubits
  *  @param {BenchmarkProgress | null} p
+ *  @param {number} [fuse]
  *  @returns {string} */
-export function formatSuiteCancelled(index, total, familyLabel, qubits, p) {
-  if (!p) return `Cancelled at ${index} of ${total} · ${familyLabel} ${qubits}`;
+export function formatSuiteCancelled(index, total, familyLabel, qubits, p, fuse) {
+  const mode = fuse === undefined ? '' : (fuse === 0 ? ' (fusion off)' : ` (fusion K=${fuse})`);
+  if (!p) return `Cancelled at ${index} of ${total} · ${familyLabel} ${qubits}${mode}`;
   const phase = p.phase === 'warmup' ? 'warm-up' : 'rep';
-  return `Cancelled at ${index} of ${total} · ${familyLabel} ${qubits} · ${phase} ${p.rep}/${p.reps}`;
+  return `Cancelled at ${index} of ${total} · ${familyLabel} ${qubits}${mode} · ${phase} ${p.rep}/${p.reps}`;
 }
 
 /** @param {BenchFamily} family @param {number} n */
 function cellKey(family, n) {
   return `${family}:${n}`;
+}
+
+/** @param {BenchFamily} family @param {number} n @param {number} fuse */
+function resultKey(family, n, fuse) {
+  return `${family}:${n}:${fuse}`;
 }
 
 /** @param {number} a @param {number} b */
@@ -204,6 +241,14 @@ function buildDetailContent(info, familyLabel, result) {
   note.textContent = `${familyLabel} ${result.numQubits}q · wallMs, host clock (performance.now, may be coarsened) · axis ${loText}–${hiText} (${axisMode})`;
   stripWrap.appendChild(note);
   wrap.appendChild(stripWrap);
+
+  const fusionLine = formatFusionSummary(result.fusion);
+  if (fusionLine) {
+    const p = document.createElement('p');
+    p.className = 'timing-detail mono';
+    p.textContent = fusionLine;
+    wrap.appendChild(p);
+  }
 
   if (info.gpuTimestamps) {
     const gpu = summarizeGpuSamples(result.gpuMs ?? []);
@@ -356,13 +401,15 @@ export function createCompareView(els, deps) {
       setStatus('Comparison requires WebGPU; no CPU numbers are compared with CUDA.');
       return;
     }
+    const modes = compareFuseModes();
     const chosen = getSelectedRunnableCells().length;
     const readyCount = BENCH_FAMILIES.reduce((acc, fam) => {
       return acc + m4SizesForFamily(fam.id).filter((n) => classifySize(n, info).status === 'ready').length;
     }, 0);
     setStatus(
-      `Ready · ${chosen} selected (${readyCount} within ${info.maxQubits}q cap) · `
-      + `${COMPARE_REPS} reps, ${COMPARE_WARMUP} warm-up, fusion off`,
+      `Ready · ${chosen} size${chosen === 1 ? '' : 's'} (${chosen * modes.length} runs; `
+      + `${readyCount} within ${info.maxQubits}q cap) · `
+      + `${COMPARE_REPS} reps, ${COMPARE_WARMUP} warm-up, fusion off + K=${CUDA_REFERENCE.meta.fuse} (${CUDA_REFERENCE.meta.fuseMode})`,
     );
   };
 
@@ -371,6 +418,7 @@ export function createCompareView(els, deps) {
     const currentInfo = info;
     const isCpu = currentInfo.backend !== 'webgpu';
     const domain = computeSharedDomain();
+    const modes = compareFuseModes();
     const frag = document.createDocumentFragment();
 
     for (const fam of BENCH_FAMILIES) {
@@ -393,7 +441,7 @@ export function createCompareView(els, deps) {
       table.className = 'data-table compare-table';
 
       const colgroup = document.createElement('colgroup');
-      for (const cls of ['col-check', 'col-size', 'col-ops', 'col-webgpu', 'col-cuda', 'col-ratio', 'col-plot']) {
+      for (const cls of ['col-check', 'col-size', 'col-mode', 'col-ops', 'col-webgpu', 'col-cuda', 'col-ratio', 'col-plot']) {
         const col = document.createElement('col');
         col.className = cls;
         colgroup.appendChild(col);
@@ -412,9 +460,10 @@ export function createCompareView(els, deps) {
       };
       addTh('Run', 'col-check-cell');
       addTh('Size');
+      addTh('Fusion');
       addTh('Ops', 'num');
-      addTh('WebGPU (fusion off)', 'num');
-      addTh('CUDA qsim (unfused)', 'num');
+      addTh('WebGPU', 'num');
+      addTh('CUDA', 'num');
       addTh('Ratio', 'num');
       const plotTh = addTh('');
       plotTh.appendChild(makeSpan('Log ratio (above 1: WebGPU took longer)'));
@@ -422,7 +471,6 @@ export function createCompareView(els, deps) {
       thead.appendChild(headerRow);
       table.appendChild(thead);
 
-      const tbody = document.createElement('tbody');
       /** @type {{ n: number, times: Record<string, number> | null }[]} */
       const secondaryRows = [];
 
@@ -431,139 +479,185 @@ export function createCompareView(els, deps) {
         const times = referenceTimes(fam.id, n);
         secondaryRows.push({ n, times });
         const cls = classifySize(n, currentInfo);
-        const outcome = isCpu ? undefined : results.get(key);
-        const opsVal = outcome?.kind === 'ok' ? outcome.ops : opsCache.get(key);
         const memText = formatByteSize(cls.memoryBytes);
 
-        const tr = document.createElement('tr');
+        const tbody = document.createElement('tbody');
+        tbody.className = 'compare-pair';
+        const openCount = modes.reduce((acc, fuse) => acc + (expanded.has(resultKey(fam.id, n, fuse)) ? 1 : 0), 0);
+        const pairSpan = modes.length + openCount;
 
-        // Run checkbox
-        const tdCheck = document.createElement('td');
-        tdCheck.className = 'col-check-cell';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !isCpu && cls.status !== 'unavailable' && selected.has(key);
-        cb.disabled = isCpu || currentInfo.lost || suiteRunning || cls.status === 'unavailable';
-        cb.setAttribute('aria-label', `Include ${fam.label} ${n} qubits in suite`);
-        cb.addEventListener('change', () => {
-          if (cb.checked) selected.add(key);
-          else selected.delete(key);
-          if (!suiteRunning) renderSummaryStatus();
-        });
-        tdCheck.appendChild(cb);
-        tr.appendChild(tdCheck);
+        modes.forEach((fuse, modeIdx) => {
+          const rKey = resultKey(fam.id, n, fuse);
+          const outcome = isCpu ? undefined : results.get(rKey);
+          const modeLabel = formatFuseModeLabel(fuse);
+          const refInfo = referenceForMode(times, fuse);
 
-        // Size
-        const tdSize = document.createElement('td');
-        tdSize.className = 'mono';
-        tdSize.textContent = `${n}q`;
-        if (cls.status === 'opt-in' || cls.status === 'unavailable') {
-          const sub = document.createElement('span');
-          sub.className = 'compare-size-sub';
-          sub.textContent = memText;
-          tdSize.appendChild(sub);
-        }
-        tr.appendChild(tdSize);
+          const tr = document.createElement('tr');
 
-        // Ops
-        const tdOps = document.createElement('td');
-        tdOps.className = 'num';
-        tdOps.textContent = opsVal !== undefined ? String(opsVal) : '—';
-        tr.appendChild(tdOps);
+          if (modeIdx === 0) {
+            // Run checkbox (spans both modes + any open detail rows for this size)
+            const tdCheck = document.createElement('td');
+            tdCheck.className = 'col-check-cell compare-pair-span';
+            tdCheck.rowSpan = pairSpan;
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = !isCpu && cls.status !== 'unavailable' && selected.has(key);
+            cb.disabled = isCpu || currentInfo.lost || suiteRunning || cls.status === 'unavailable';
+            cb.setAttribute('aria-label', `Include ${fam.label} ${n} qubits (fusion off and K=${CUDA_REFERENCE.meta.fuse}) in suite`);
+            cb.addEventListener('change', () => {
+              if (cb.checked) selected.add(key);
+              else selected.delete(key);
+              if (!suiteRunning) renderSummaryStatus();
+            });
+            tdCheck.appendChild(cb);
+            tr.appendChild(tdCheck);
 
-        // WebGPU (fusion off)
-        const tdWeb = document.createElement('td');
-        tdWeb.className = 'num';
-        // CUDA qsim (unfused)
-        const tdCuda = document.createElement('td');
-        tdCuda.className = 'num';
-        const cudaQsimMs = outcome?.kind === 'ok' && outcome.pair.backend === 'qsim'
-          ? outcome.pair.cudaMs
-          : times?.qsim;
-        tdCuda.textContent = cudaQsimMs !== undefined ? formatMs(cudaQsimMs) : '—';
-        // Ratio
-        const tdRatio = document.createElement('td');
-        tdRatio.className = 'num';
-        // Plot
-        const tdPlot = document.createElement('td');
-
-        if (isCpu) {
-          tdWeb.textContent = 'Needs WebGPU';
-          tdWeb.classList.add('timing-note');
-          tdRatio.textContent = '—';
-          tdPlot.textContent = 'No CPU vs CUDA comparison';
-          tdPlot.className = 'timing-note';
-        } else if (outcome?.kind === 'ok') {
-          const detailId = `cmp-detail-${fam.id}-${n}`;
-          const isOpen = expanded.has(key);
-          const toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = 'compare-cell-toggle mono';
-          toggleBtn.setAttribute('aria-expanded', String(isOpen));
-          toggleBtn.setAttribute('aria-controls', detailId);
-          const nSpan = makeSpan(` (n=${outcome.result.reps})`, 'timing-note');
-          toggleBtn.append(document.createTextNode(formatMs(outcome.result.medianMs)), nSpan);
-          toggleBtn.addEventListener('click', () => {
-            if (expanded.has(key)) expanded.delete(key);
-            else expanded.add(key);
-            renderFamilies();
-          });
-          tdWeb.appendChild(toggleBtn);
-
-          if (outcome.pair.backend !== null) {
-            const ratioText = formatRatio(outcome.pair.ratio);
-            tdRatio.textContent = ratioText;
-            const aria = `${fam.label} ${n} qubits ratio ${ratioText}: above 1 means WebGPU took longer`;
-            const title = `ratio ${ratioText} (WebGPU ${formatMs(outcome.pair.webMs)} / CUDA qsim ${formatMs(outcome.pair.cudaMs)}; above 1: WebGPU took longer)`;
-            tdPlot.appendChild(renderLogRatioCellSvg(outcome.pair.ratio, domain, aria, title));
-          } else {
-            tdRatio.textContent = '—';
-            tdPlot.textContent = outcome.pair.reason;
-            tdPlot.className = 'timing-note';
+            // Size (spans both modes + any open detail rows for this size)
+            const tdSize = document.createElement('td');
+            tdSize.className = 'mono compare-pair-span';
+            tdSize.rowSpan = pairSpan;
+            tdSize.textContent = `${n}q`;
+            if (cls.status === 'opt-in' || cls.status === 'unavailable') {
+              const sub = document.createElement('span');
+              sub.className = 'compare-size-sub';
+              sub.textContent = memText;
+              tdSize.appendChild(sub);
+            }
+            tr.appendChild(tdSize);
           }
-        } else if (outcome?.kind === 'error') {
-          tdWeb.textContent = 'Error';
-          tdWeb.classList.add('compare-cell-error');
-          tdRatio.textContent = '—';
-          tdPlot.textContent = outcome.message;
-          tdPlot.className = 'compare-cell-error timing-note';
-        } else if (cls.status === 'unavailable') {
-          const cap = canOptIn(currentInfo) ? currentInfo.optInMaxQubits : currentInfo.maxQubits;
-          tdWeb.textContent = `unavailable (>${cap}q cap)`;
-          tdWeb.classList.add('timing-note');
-          tdRatio.textContent = '—';
-          tdPlot.textContent = `${memText} exceeds ${cap}q adapter limit`;
-          tdPlot.className = 'timing-note';
-        } else if (cls.status === 'opt-in') {
-          tdWeb.textContent = `opt-in (${memText})`;
-          tdWeb.classList.add('timing-note');
-          tdRatio.textContent = '—';
-          tdPlot.textContent = selected.has(key) ? 'Opt-in selected · confirms on run' : 'Opt-in · unchecked by default';
-          tdPlot.className = 'timing-note';
-        } else {
-          tdWeb.textContent = selected.has(key) ? 'Not run' : 'Skipped';
-          tdWeb.classList.add('timing-note');
-          tdRatio.textContent = '—';
-          tdPlot.textContent = '';
-        }
 
-        tr.append(tdCheck, tdSize, tdOps, tdWeb, tdCuda, tdRatio, tdPlot);
-        tbody.appendChild(tr);
+          // Fusion mode (WebGPU side)
+          const tdMode = document.createElement('td');
+          tdMode.className = 'mono';
+          tdMode.textContent = modeLabel;
 
-        // Expandable dot-strip detail row for completed WebGPU cells.
-        if (!isCpu && outcome?.kind === 'ok' && expanded.has(key)) {
-          const detailTr = document.createElement('tr');
-          detailTr.className = 'compare-detail-row';
-          detailTr.id = `cmp-detail-${fam.id}-${n}`;
-          const detailTd = document.createElement('td');
-          detailTd.colSpan = 7;
-          detailTd.appendChild(buildDetailContent(currentInfo, fam.label, outcome.result));
-          detailTr.appendChild(detailTd);
-          tbody.appendChild(detailTr);
-        }
+          // Ops (with fusion time on fused rows when completed)
+          const tdOps = document.createElement('td');
+          tdOps.className = 'num';
+          if (outcome?.kind === 'ok' && outcome.result.fusion) {
+            tdOps.textContent = `${outcome.result.fusion.opsIn} → ${outcome.result.fusion.opsOut}`;
+            const sub = document.createElement('span');
+            sub.className = 'compare-cell-sub';
+            sub.textContent = `fused ${formatMs(outcome.result.fusion.ms)}`;
+            tdOps.appendChild(sub);
+          } else if (fuse === 0) {
+            const opsVal = outcome?.kind === 'ok' ? outcome.ops : opsCache.get(key);
+            tdOps.textContent = opsVal !== undefined ? String(opsVal) : '—';
+          } else {
+            tdOps.textContent = '—';
+          }
+
+          // WebGPU
+          const tdWeb = document.createElement('td');
+          tdWeb.className = 'num';
+
+          // CUDA reference (always displays backend + fusion setting)
+          const tdCuda = document.createElement('td');
+          tdCuda.className = 'num';
+          if (outcome?.kind === 'ok' && outcome.pair.backend !== null) {
+            tdCuda.textContent = formatMs(outcome.pair.cudaMs);
+            const sub = document.createElement('span');
+            sub.className = 'compare-cell-sub';
+            sub.textContent = outcome.pair.fuse === null
+              ? `${outcome.pair.backend} (off)`
+              : `${outcome.pair.backend} (K=${outcome.pair.fuse})`;
+            tdCuda.appendChild(sub);
+          } else {
+            tdCuda.textContent = refInfo.ms !== null ? formatMs(refInfo.ms) : '—';
+            const sub = document.createElement('span');
+            sub.className = 'compare-cell-sub';
+            sub.textContent = refInfo.subLabel;
+            tdCuda.appendChild(sub);
+          }
+
+          // Ratio
+          const tdRatio = document.createElement('td');
+          tdRatio.className = 'num';
+
+          // Plot
+          const tdPlot = document.createElement('td');
+
+          if (isCpu) {
+            tdWeb.textContent = 'Needs WebGPU';
+            tdWeb.classList.add('timing-note');
+            tdRatio.textContent = '—';
+            tdPlot.textContent = 'No CPU vs CUDA comparison';
+            tdPlot.className = 'timing-note';
+          } else if (outcome?.kind === 'ok') {
+            const detailId = `cmp-detail-${fam.id}-${n}-${fuse}`;
+            const isOpen = expanded.has(rKey);
+            const toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'compare-cell-toggle mono';
+            toggleBtn.setAttribute('aria-expanded', String(isOpen));
+            toggleBtn.setAttribute('aria-controls', detailId);
+            const nSpan = makeSpan(` (n=${outcome.result.reps})`, 'timing-note');
+            toggleBtn.append(document.createTextNode(formatMs(outcome.result.medianMs)), nSpan);
+            toggleBtn.addEventListener('click', () => {
+              if (expanded.has(rKey)) expanded.delete(rKey);
+              else expanded.add(rKey);
+              renderFamilies();
+            });
+            tdWeb.appendChild(toggleBtn);
+
+            if (outcome.pair.backend !== null) {
+              const ratioText = formatRatio(outcome.pair.ratio);
+              tdRatio.textContent = ratioText;
+              const sideDesc = outcome.pair.fuse === null
+                ? 'fusion off vs qsim'
+                : `fusion K=${outcome.pair.fuse} (${outcome.pair.meta.fuseMode}) vs qsim-fused`;
+              const aria = `${fam.label} ${n} qubits (${sideDesc}) ratio ${ratioText}: above 1 means WebGPU took longer`;
+              const title = `ratio ${ratioText} (WebGPU ${formatMs(outcome.pair.webMs)} / CUDA ${outcome.pair.backend} ${formatMs(outcome.pair.cudaMs)}; ${sideDesc}; above 1: WebGPU took longer)`;
+              tdPlot.appendChild(renderLogRatioCellSvg(outcome.pair.ratio, domain, aria, title));
+            } else {
+              tdRatio.textContent = '—';
+              tdPlot.textContent = outcome.pair.reason;
+              tdPlot.className = 'timing-note';
+            }
+          } else if (outcome?.kind === 'error') {
+            tdWeb.textContent = 'Error';
+            tdWeb.classList.add('compare-cell-error');
+            tdRatio.textContent = '—';
+            tdPlot.textContent = outcome.message;
+            tdPlot.className = 'compare-cell-error timing-note';
+          } else if (cls.status === 'unavailable') {
+            const cap = canOptIn(currentInfo) ? currentInfo.optInMaxQubits : currentInfo.maxQubits;
+            tdWeb.textContent = `unavailable (>${cap}q cap)`;
+            tdWeb.classList.add('timing-note');
+            tdRatio.textContent = '—';
+            tdPlot.textContent = `${memText} exceeds ${cap}q adapter limit`;
+            tdPlot.className = 'timing-note';
+          } else if (cls.status === 'opt-in') {
+            tdWeb.textContent = `opt-in (${memText})`;
+            tdWeb.classList.add('timing-note');
+            tdRatio.textContent = '—';
+            tdPlot.textContent = selected.has(key) ? 'Opt-in selected · confirms on run' : 'Opt-in · unchecked by default';
+            tdPlot.className = 'timing-note';
+          } else {
+            tdWeb.textContent = selected.has(key) ? 'Not run' : 'Skipped';
+            tdWeb.classList.add('timing-note');
+            tdRatio.textContent = '—';
+            tdPlot.textContent = '';
+          }
+
+          tr.append(tdMode, tdOps, tdWeb, tdCuda, tdRatio, tdPlot);
+          tbody.appendChild(tr);
+
+          // Expandable dot-strip detail row for completed WebGPU rows.
+          if (!isCpu && outcome?.kind === 'ok' && expanded.has(rKey)) {
+            const detailTr = document.createElement('tr');
+            detailTr.className = 'compare-detail-row';
+            detailTr.id = `cmp-detail-${fam.id}-${n}-${fuse}`;
+            const detailTd = document.createElement('td');
+            detailTd.colSpan = 6;
+            detailTd.appendChild(buildDetailContent(currentInfo, `${fam.label} · ${modeLabel}`, outcome.result));
+            detailTr.appendChild(detailTd);
+            tbody.appendChild(detailTr);
+          }
+        });
+
+        table.appendChild(tbody);
       }
-
-      table.appendChild(tbody);
       scroll.appendChild(table);
       section.appendChild(scroll);
 
@@ -638,42 +732,51 @@ export function createCompareView(els, deps) {
     syncControls();
     renderFamilies();
 
+    const modes = compareFuseModes();
+    const tasks = cells.flatMap(({ family, n }) => modes.map((fuse) => ({ family, n, fuse })));
+    /** @type {Map<string, import('../engine/api.js').Circuit>} */
+    const circuitCache = new Map();
+
     els.progressStrip.hidden = false;
     els.progressFill.style.width = '0%';
     let completed = 0;
     let cancelled = false;
-    const total = cells.length;
+    const total = tasks.length;
 
     try {
       for (let i = 0; i < total; i++) {
-        if (cancelRequested) {
-          cancelled = true;
-          const fam = BENCH_FAMILIES.find((f) => f.id === cells[i].family);
-          setStatus(formatSuiteCancelled(i + 1, total, fam?.label ?? cells[i].family, cells[i].n, null));
-          break;
-        }
-        const { family, n } = cells[i];
+        const { family, n, fuse } = tasks[i];
         const key = cellKey(family, n);
+        const rKey = resultKey(family, n, fuse);
         const famLabel = BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family;
 
-        /** @type {import('../engine/api.js').Circuit | null} */
-        let circuit = null;
-        try {
-          const parsed = parseQasm(benchmarkQasm(family, n));
-          if (!parsed.circuit || parsed.errors.length > 0) {
-            throw new Error(parsed.errors[0]?.message ?? 'Failed to parse benchmark circuit.');
-          }
-          circuit = parsed.circuit;
-          opsCache.set(key, circuit.ops.length);
-        } catch (err) {
-          results.set(key, { kind: 'error', message: err instanceof Error ? err.message : String(err) });
-          renderFamilies();
-          continue;
+        if (cancelRequested) {
+          cancelled = true;
+          setStatus(formatSuiteCancelled(i + 1, total, famLabel, n, null, fuse));
+          break;
         }
 
-        const startMsg = formatSuiteProgress(i + 1, total, famLabel, n, null);
+        /** @type {import('../engine/api.js').Circuit | undefined} */
+        let circuit = circuitCache.get(key);
+        if (!circuit) {
+          try {
+            const parsed = parseQasm(benchmarkQasm(family, n));
+            if (!parsed.circuit || parsed.errors.length > 0) {
+              throw new Error(parsed.errors[0]?.message ?? 'Failed to parse benchmark circuit.');
+            }
+            circuit = parsed.circuit;
+            circuitCache.set(key, circuit);
+            opsCache.set(key, circuit.ops.length);
+          } catch (err) {
+            results.set(rKey, { kind: 'error', message: err instanceof Error ? err.message : String(err) });
+            renderFamilies();
+            continue;
+          }
+        }
+
+        const startMsg = formatSuiteProgress(i + 1, total, famLabel, n, null, fuse);
         els.progressText.textContent = startMsg;
-        els.progressMeta.textContent = `${circuit.ops.length} ops · updates between repetitions`;
+        els.progressMeta.textContent = `${circuit.ops.length} ops · fusion ${formatFuseModeLabel(fuse)} · updates between repetitions`;
         els.progressFill.style.width = `${((i / total) * 100).toFixed(1)}%`;
         setStatus(startMsg);
 
@@ -683,10 +786,10 @@ export function createCompareView(els, deps) {
           const result = await deps.session.benchmark(circuit, {
             reps: COMPARE_REPS,
             warmup: COMPARE_WARMUP,
-            fuse: 0,
+            fuse,
             onProgress: async (p) => {
               lastProgress = p;
-              const msg = formatSuiteProgress(i + 1, total, famLabel, n, p);
+              const msg = formatSuiteProgress(i + 1, total, famLabel, n, p, fuse);
               els.progressText.textContent = msg;
               setStatus(msg);
               const totalSteps = COMPARE_WARMUP + COMPARE_REPS;
@@ -697,7 +800,7 @@ export function createCompareView(els, deps) {
             },
           });
           const pair = pairReference(family, result);
-          results.set(key, { kind: 'ok', result, pair, ops: result.opsRun });
+          results.set(rKey, { kind: 'ok', result, pair, ops: result.opsRun });
           completed++;
           renderFamilies();
         } catch (err) {
@@ -707,11 +810,11 @@ export function createCompareView(els, deps) {
           }
           if (isAbortError(err) || cancelRequested) {
             cancelled = true;
-            const cancelMsg = formatSuiteCancelled(i + 1, total, famLabel, n, lastProgress);
+            const cancelMsg = formatSuiteCancelled(i + 1, total, famLabel, n, lastProgress, fuse);
             setStatus(cancelMsg);
             break;
           }
-          results.set(key, { kind: 'error', message: err instanceof Error ? err.message : String(err) });
+          results.set(rKey, { kind: 'error', message: err instanceof Error ? err.message : String(err) });
           renderFamilies();
         }
       }
@@ -724,7 +827,7 @@ export function createCompareView(els, deps) {
       syncControls();
       renderFamilies();
       if (!cancelled && !deps.session.getInfo().lost) {
-        setStatus(`Done · ${completed} of ${total} circuits (${lastRunDate}).`);
+        setStatus(`Done · ${completed} of ${total} runs (${lastRunDate}).`);
       }
     }
   };
