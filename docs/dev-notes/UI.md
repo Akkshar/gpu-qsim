@@ -188,7 +188,7 @@ The story is `web/story.html`, linked from the simulator's top bar ("How it work
 
 The cost is a second HTML file that has to be published and scanned (#53), and measured times have to cross pages. They do so through `sessionStorage` (`measurements.js`): the simulator writes `{ family, n, fuse, medianMs, reps, adapter, date }` after each benchmark; the story reads it, drops anything that fails validation (known family, integer n within the M4 sizes, finite positive ms), and otherwise shows the reference numbers only.
 
-Whether the site's root URL should open on the story instead is a question for the owner (see [Open questions](#open-questions)); the page split above works either way.
+The site's root URL stays on the simulator; the owner decided this (see [Open questions](#open-questions)).
 
 ### Scenes
 
@@ -220,7 +220,7 @@ Every ticket below is blocked by #46, so nothing starts until the owner ships th
 | 0. Engine hooks | #48, #49, #50 (after #49), #51, #52, #53 (after #42) | Claude. Small, independent. |
 | 1. Plan and mockup | #46 (this plan), #54 static mockup (`review:owner`) | The owner signs off the mockup before Phase 2 starts. |
 | 2. Shell and run flow | #26 (M4 circuits from the engine and the Benchmark action; at `needs:human` today), #55 shell, #56 rail and capture header, #57 timing view, #58 results by size, #43 (run controls, confirm, device loss) | Absorbs the UI side of #43. |
-| 3. Compare and big results | #28 compare view, then #31 results above 20 qubits once #27 and #29 land #28 now also waits for #57 and #50, and #31 for #58. #31 is also blocked by #30 today (see [Open questions](#open-questions)). |
+| 3. Compare and big results | #28 compare view, then #31 results above 20 qubits once #27 and #29 land #28 now also waits for #57 and #50, and #31 for #58. #31 no longer waits for #30 (see [Open questions](#open-questions)). |
 | 4. Fusion | #30 fusion control and fused comparisons | #25 has landed. |
 | 5. Optional | Not ticketed yet; each needs its own engine ticket first. | See below. |
 | 6. Story page | #59 page and scenes 1 and 5, #60 scene 2, #61 scene 3, #62 scene 4 | After the simulator phases. |
@@ -238,11 +238,17 @@ Each item waits for the owner's go-ahead, then gets an engine ticket and a UI ti
 
 ## Open questions
 
-These are asked on the PR; the plan doesn't guess them.
+The owner answered these on 2026-12-21. Each question is kept, with its answer under it.
 
 1. **Root URL.** The story is `web/story.html` and the simulator stays at `index.html`. Should the site root open on the story instead (which would move the simulator and its tests)?
+   **Answer: no.** The root stays on the simulator. The audience comes to run things and read numbers, and the page tests and the CSP checks target `index.html`. The story is linked from the top bar's "How it works".
 2. **Ownership of the story files.** AGENTS.md gives Antigravity `web/index.html`, `web/src/ui/**`, `web/style.css` and `web/assets/**`, but not `web/story.html`. Should the table add it? (AGENTS.md is a protected path, so that edit is the owner's.)
+   **Answer: yes.** AGENTS.md now lists `web/story.html` under Antigravity. `web/src/ui/story/**` was already covered by `web/src/ui/**`. CI's checks of the story page (#53) stay with Claude Code.
 3. **#43 order.** #43 isn't blocked by this plan, so it may land on the old layout before #55. Should it wait for #56 instead (add `blocked-by` on #43)?
+   **Answer: settled.** #43 landed on the old layout, and #56 carried its controls, the large-qubit confirm and the device-loss handling into the v3 rail.
 4. **#31 and #30.** The brief puts #31 in Phase 3 and #30 in Phase 4, but #31 is blocked by #30. Keep that order (fusion first), or drop the blocker?
+   **Answer: drop the blocker.** #31 doesn't use fusion, so it waits only for #58. Antigravity runs one ticket at a time, and the dispatcher takes the lowest number first, so #30 still comes before #31 when both are ready. #31 just no longer stalls if #30 does.
 5. **Phase 5.** File the optional items now, or wait?
+   **Answer: wait.** Revisit them after the story page (#62) ships. Each still needs the owner's go-ahead and an engine ticket first.
 6. **#53.** It is a CI ticket rather than an engine hook, but the story page can't be published or checked without it. Keep it, or fold it into #42?
+   **Answer: settled.** It stayed a separate ticket and is merged.

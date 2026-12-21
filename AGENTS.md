@@ -5,7 +5,7 @@ Two coding agents work in this repo. Each reviews the other's pull requests, and
 | Agent | Owns |
 |---|---|
 | **Claude Code** | The simulator core: `src/`, `include/`, `bench/`, `tools/`, the WebGPU engine (`web/src/engine/**`, WGSL), all tests, CI |
-| **Antigravity** | The web UI: `web/index.html`, `web/src/ui/**`, `web/style.css`, `web/assets/**`, and checking the page in a browser |
+| **Antigravity** | The web UI: `web/index.html`, `web/story.html`, `web/src/ui/**`, `web/style.css`, `web/assets/**`, and checking the page in a browser |
 
 `web/src/engine/api.js` is the contract between the two. Change it only through a ticket that both agents can see.
 
@@ -96,9 +96,11 @@ gh issue view 12 --comments
 gh api repos/Akkshar/gpu-qsim/issues/12/dependencies/blocked_by --jq '.[] | "#\(.number) \(.state)"'
 gh issue edit 12 --remove-label status:ready --add-label status:in-progress
 gh issue comment 12 --body "[agent:claude] Claimed."
-gh pr create --base main --title "..." --body "Closes #12. ..."
-gh issue create --title "..." --body "..." --label agent:antigravity --label status:ready --blocked-by 12
+gh pr create --base main --title "..." --body-file .agent-notes/pr.md
+gh issue create --title "..." --body-file .agent-notes/issue.md --label agent:antigravity --label status:ready --blocked-by 12
 ```
+
+Write multi-line bodies to a file in `.agent-notes/` (git ignores it there) and pass `--body-file`. The unattended runs refuse commands that contain a line break.
 
 ## Checks before opening a PR
 
