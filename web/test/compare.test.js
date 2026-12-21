@@ -8,7 +8,9 @@ import {
   COMPARE_REPS,
   COMPARE_WARMUP,
   classifySize,
+  compareFuseModes,
   formatCompareCaptureHeader,
+  formatFuseModeLabel,
   formatReferenceLine,
   formatSuiteCancelled,
   formatSuiteProgress,
@@ -59,6 +61,15 @@ test('classifySize reads limits from EngineInfo without hard-coding caps', () =>
   assert.deepEqual(classifySize(24, small), { status: 'unavailable', selectedByDefault: false, memoryBytes: stateBytes(24) });
 });
 
+test('compareFuseModes and formatFuseModeLabel read CUDA_REFERENCE.meta', () => {
+  assert.deepEqual(compareFuseModes(), [0, CUDA_REFERENCE.meta.fuse]);
+  assert.equal(formatFuseModeLabel(0), 'off');
+  assert.equal(
+    formatFuseModeLabel(CUDA_REFERENCE.meta.fuse),
+    `K=${CUDA_REFERENCE.meta.fuse} (${CUDA_REFERENCE.meta.fuseMode})`,
+  );
+});
+
 test('formatReferenceLine uses CUDA_REFERENCE.meta and stays neutral', () => {
   const ref = formatReferenceLine();
   assert.ok(ref.line.includes(CUDA_REFERENCE.meta.gpu));
@@ -66,15 +77,19 @@ test('formatReferenceLine uses CUDA_REFERENCE.meta and stays neutral', () => {
   assert.ok(ref.line.includes(`median of ${CUDA_REFERENCE.meta.rounds} rounds`));
   assert.ok(ref.line.includes(CUDA_REFERENCE.meta.date));
   assert.equal(ref.method, CUDA_REFERENCE.meta.method);
+  assert.ok(ref.note.includes('qsim'));
+  assert.ok(ref.note.includes('qsim-fused'));
+  assert.ok(ref.note.includes(`K=${CUDA_REFERENCE.meta.fuse}`));
   assert.match(ref.note, /mixes hardware, browser and API overhead/);
   assert.doesNotMatch(`${ref.line} ${ref.note}`, /\b(faster|slower|speedup)\b/i);
 });
 
-test('secondaryBackendsFor lists every backend except qsim with its times', () => {
+test('secondaryBackendsFor lists every backend except qsim and qsim-fused with its times', () => {
   const times = referenceTimes('qft', 20);
   const rows = secondaryBackendsFor(times);
   assert.equal(rows.some((r) => r.id === 'qsim'), false);
-  const expectedIds = Object.keys(CUDA_REFERENCE.backends).filter((id) => id !== 'qsim');
+  assert.equal(rows.some((r) => r.id === 'qsim-fused'), false);
+  const expectedIds = Object.keys(CUDA_REFERENCE.backends).filter((id) => id !== 'qsim' && id !== 'qsim-fused');
   assert.deepEqual(rows.map((r) => r.id), expectedIds);
   for (const r of rows) {
     assert.equal(r.label, CUDA_REFERENCE.backends[r.id]);
@@ -120,6 +135,14 @@ test('progress, cancel, and capture header formatting', () => {
     formatSuiteCancelled(7, 12, 'QFT', 24, { phase: 'timed', rep: 2, reps: 3, elapsedMs: 500 }),
     'Cancelled at 7 of 12 · QFT 24 · rep 2/3',
   );
+  assert.equal(
+    formatSuiteProgress(8, 24, 'QFT', 24, { phase: 'timed', rep: 2, reps: 3, elapsedMs: 500 }, CUDA_REFERENCE.meta.fuse),
+    `8 of 24 · QFT 24 (fusion K=${CUDA_REFERENCE.meta.fuse}) · rep 2/3`,
+  );
+  assert.equal(
+    formatSuiteCancelled(7, 24, 'QFT', 24, null, 0),
+    'Cancelled at 7 of 24 · QFT 24 (fusion off)',
+  );
 
   /** @type {import('../src/engine/api.js').EngineInfo} */
   const info = {
@@ -142,6 +165,6 @@ test('progress, cancel, and capture header formatting', () => {
   const ran = formatCompareCaptureHeader(info, '2026-12-21 12:00 UTC');
   assert.match(ran, new RegExp(`${COMPARE_REPS} reps`));
   assert.match(ran, new RegExp(`${COMPARE_WARMUP} warm-up`));
-  assert.match(ran, /fusion off/);
+  assert.match(ran, new RegExp(`fusion off \\+ K=${CUDA_REFERENCE.meta.fuse} \\(${CUDA_REFERENCE.meta.fuseMode}\\)`));
   assert.match(ran, /2026-12-21 12:00 UTC/);
 });

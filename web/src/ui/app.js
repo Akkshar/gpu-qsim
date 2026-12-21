@@ -378,8 +378,8 @@ async function main() {
     }
     const started = performance.now();
     try {
-      /** @type {{ shots?: number, seed?: number, readback: boolean, amplitudes: boolean }} */
-      const opts = { readback: n <= info.maxTopQubits, amplitudes: true };
+      /** @type {{ shots?: number, seed?: number, readback: boolean, amplitudes: boolean, fuse: number }} */
+      const opts = { readback: n <= info.maxTopQubits, amplitudes: true, fuse: vals.fuse };
       if (samplingAllowed && vals.shotsProvided) opts.shots = vals.shots;
       if (samplingAllowed && vals.seedProvided) opts.seed = vals.seed;
 
@@ -457,6 +457,7 @@ async function main() {
       const result = await session.benchmark(circuit, {
         reps,
         warmup,
+        fuse: vals.fuse,
         onProgress: async (p) => {
           lastProgress = p;
           rail.setStatus(`Running ${famLabel} ${n}q · ${formatProgress(p)}`);
@@ -528,6 +529,8 @@ async function main() {
       repsError: byId('reps-error'),
       warmupInput: /** @type {HTMLInputElement} */ (byId('warmup-input')),
       warmupError: byId('warmup-error'),
+      fusionSelect: /** @type {HTMLSelectElement} */ (byId('fusion-select')),
+      fusionNote: byId('fusion-note'),
       runBtn: /** @type {HTMLButtonElement} */ (byId('run-btn')),
       benchBtn: /** @type {HTMLButtonElement} */ (byId('bench-btn')),
       cancelBtn: /** @type {HTMLButtonElement} */ (byId('cancel-btn')),

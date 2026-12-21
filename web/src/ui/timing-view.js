@@ -1,6 +1,6 @@
 // @ts-check
 
-import { BENCH_FAMILIES, pairReference } from '../engine/api.js';
+import { BENCH_FAMILIES, CUDA_REFERENCE, pairReference } from '../engine/api.js';
 import { dotStripDomain, renderDotStrip } from './charts.js';
 import { formatMs } from './format.js';
 
@@ -8,6 +8,7 @@ import { formatMs } from './format.js';
 /** @typedef {import('../engine/api.js').BenchmarkResult} BenchmarkResult */
 /** @typedef {import('../engine/api.js').Circuit} Circuit */
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
+/** @typedef {import('../engine/api.js').FusionInfo} FusionInfo */
 /** @typedef {import('../engine/api.js').RunResult} RunResult */
 /** @typedef {{ n: number, min: number, q1: number, median: number, q3: number, max: number, iqr: number, sorted: number[] }} SampleSummary */
 /** @typedef {
@@ -65,6 +66,14 @@ export function formatRatio(ratio) {
   return ratio.toFixed(2);
 }
 
+/** Format a concise fusion summary with op counts and host fusion time.
+ *  @param {FusionInfo | null} fusion @returns {string | null} */
+export function formatFusionSummary(fusion) {
+  if (!fusion) return null;
+  return `Fusion K=${fusion.maxQubits} (${CUDA_REFERENCE.meta.fuseMode}): `
+    + `${fusion.opsIn} → ${fusion.opsOut} ops, fused in ${formatMs(fusion.ms)}`;
+}
+
 /** Build the reference comparison line and method note for a benchmark result.
  *  Returns null for the CPU backend (no CUDA line is shown for CPU timings).
  *  @param {EngineInfo} info
@@ -76,8 +85,11 @@ export function buildReferenceText(info, family, result) {
   if (family === null) return { line: 'Custom circuit: no M4 reference row.', note: '' };
   const pair = pairReference(family, result);
   if (pair.backend === null) return { line: pair.reason, note: '' };
+  const fuseLabel = pair.fuse === null
+    ? 'unfused'
+    : `fused K=${pair.fuse}, ${pair.meta.fuseMode}`;
   return {
-    line: `CUDA ${pair.backend} (${pair.meta.gpu}, ${pair.meta.precision}, `
+    line: `CUDA ${pair.backend} (${fuseLabel}; ${pair.meta.gpu}, ${pair.meta.precision}, `
       + `median of ${pair.meta.rounds} rounds, ${pair.meta.date}): ${formatMs(pair.cudaMs)} `
       + `· ratio ${formatRatio(pair.ratio)}: above 1 means WebGPU took longer`,
     note: 'The ratio mixes hardware, browser and API overhead.',
@@ -163,6 +175,9 @@ export function renderTimingView(containerEl, metaEl, state) {
 
     children.push(lineEl('single cold run (allocation, upload, gate pass, readback)', 'timing-note'));
 
+    const fusionLine = formatFusionSummary(result.fusion);
+    if (fusionLine) children.push(lineEl(fusionLine));
+
     if (info.gpuTimestamps) {
       const gpuText = result.timings.gpuMs !== null ? formatMs(result.timings.gpuMs) : 'unavailable';
       children.push(lineEl(`GPU timestamps: ${gpuText}`));
@@ -174,7 +189,10 @@ export function renderTimingView(containerEl, metaEl, state) {
   // Warm benchmark() result
   const { info, family, result, warmup } = state;
   const famLabel = family ? (BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family) : 'Custom QASM';
-  metaEl.textContent = `${famLabel} ${result.numQubits}q · ${result.opsRun} ops · ${warmupPhrase(warmup)}`;
+  const fusionMeta = result.fusion
+    ? ` · fusion K=${result.fusion.maxQubits}: ${result.fusion.opsIn} → ${result.fusion.opsOut} ops`
+    : '';
+  metaEl.textContent = `${famLabel} ${result.numQubits}q · ${result.opsRun} ops${fusionMeta} · ${warmupPhrase(warmup)}`;
 
   const stats = summarizeSamples(result.wallMs);
   if (!stats) {
@@ -221,6 +239,9 @@ export function renderTimingView(containerEl, metaEl, state) {
     'timing-note mono',
   ));
   children.push(stripWrap);
+
+  const fusionLine = formatFusionSummary(result.fusion);
+  if (fusionLine) children.push(lineEl(fusionLine));
 
   if (info.gpuTimestamps) {
     const gpu = summarizeGpuSamples(result.gpuMs ?? []);

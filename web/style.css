@@ -478,7 +478,24 @@ a:hover {
 
 .compare-table {
   table-layout: fixed;
-  min-width: 820px;
+  min-width: 900px;
+}
+
+.compare-pair + .compare-pair {
+  border-top: 2px solid var(--border);
+}
+
+.compare-table tbody:last-of-type tr:last-child td {
+  border-bottom: 0;
+}
+
+.compare-table tbody:not(:last-of-type) tr:last-child td {
+  border-bottom: 0;
+}
+
+.compare-pair-span {
+  vertical-align: middle;
+  border-bottom: 0;
 }
 
 .col-check {
@@ -500,23 +517,27 @@ a:hover {
 }
 
 .col-size {
-  width: 84px;
+  width: 76px;
+}
+
+.col-mode {
+  width: 112px;
 }
 
 .col-ops {
-  width: 68px;
+  width: 116px;
 }
 
 .col-webgpu {
-  width: 190px;
+  width: 160px;
 }
 
 .col-cuda {
-  width: 164px;
+  width: 138px;
 }
 
 .col-ratio {
-  width: 78px;
+  width: 68px;
 }
 
 .col-plot {
@@ -524,7 +545,8 @@ a:hover {
   min-width: 264px;
 }
 
-.compare-size-sub {
+.compare-size-sub,
+.compare-cell-sub {
   display: block;
   font-size: 11px;
   color: var(--text-muted);

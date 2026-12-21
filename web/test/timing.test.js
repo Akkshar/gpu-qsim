@@ -2,7 +2,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quantile, summarizeSamples, summarizeGpuSamples, formatRatio, buildReferenceText } from '../src/ui/timing-view.js';
+import { CUDA_REFERENCE } from '../src/engine/api.js';
+import { quantile, summarizeSamples, summarizeGpuSamples, formatRatio, formatFusionSummary, buildReferenceText } from '../src/ui/timing-view.js';
 import { dotStripDomain } from '../src/ui/charts.js';
 
 const approx = (/** @type {number} */ actual, /** @type {number} */ expected, eps = 1e-9) => {
@@ -99,4 +100,37 @@ test('buildReferenceText omits CUDA line on CPU and avoids faster/slower wording
   assert.equal(formatRatio(1.054), '1.05');
   assert.equal(formatRatio(12.34), '12.3');
   assert.equal(formatRatio(123.4), '123');
+});
+
+test('formatFusionSummary and fused buildReferenceText use pairReference', () => {
+  assert.equal(formatFusionSummary(null), null);
+  const info = { maxQubits: CUDA_REFERENCE.meta.fuse, opsIn: 220, opsOut: 40, ms: 1.25 };
+  assert.equal(
+    formatFusionSummary(info),
+    `Fusion K=${CUDA_REFERENCE.meta.fuse} (${CUDA_REFERENCE.meta.fuseMode}): 220 → 40 ops, fused in 1.25 ms`,
+  );
+
+  const gpuInfo = /** @type {import('../src/engine/api.js').EngineInfo} */ ({ backend: 'webgpu' });
+  /** @type {import('../src/engine/api.js').BenchmarkResult} */
+  const fusedM4 = {
+    numQubits: 20, opsRun: 40, reps: 5,
+    wallMs: [5, 5, 5, 5, 5], gpuMs: null,
+    medianMs: 5, minMs: 5, fusion: info,
+  };
+  const paired = buildReferenceText(gpuInfo, 'qft', fusedM4);
+  assert.ok(paired !== null);
+  assert.match(paired.line, /CUDA qsim-fused/);
+  assert.match(paired.line, new RegExp(`fused K=${CUDA_REFERENCE.meta.fuse}, ${CUDA_REFERENCE.meta.fuseMode}`));
+  assert.doesNotMatch(paired.line, /\b(faster|slower)\b/i);
+
+  const nonM4K = CUDA_REFERENCE.meta.fuse === 3 ? 2 : 3;
+  /** @type {import('../src/engine/api.js').BenchmarkResult} */
+  const fusedOther = {
+    ...fusedM4,
+    fusion: { maxQubits: nonM4K, opsIn: 220, opsOut: 80, ms: 0.9 },
+  };
+  const unpaired = buildReferenceText(gpuInfo, 'qft', fusedOther);
+  assert.ok(unpaired !== null);
+  assert.match(unpaired.line, new RegExp(`No CUDA reference at K=${nonM4K}; M4 used K=${CUDA_REFERENCE.meta.fuse}`));
+  assert.equal(unpaired.note, '');
 });
