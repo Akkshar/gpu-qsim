@@ -11,73 +11,56 @@
 <body>
   <a class="skip-link" href="#main-content">Skip to simulator</a>
 
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand">
-        <h1>gpu-qsim</h1>
-        <p class="subtitle">State-vector quantum circuit simulator (OpenQASM 2.0)</p>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1 class="wordmark">gpu-qsim</h1>
+      <div id="view-tabs" class="tabs" role="tablist" aria-label="Views">
+        <button id="tab-simulator" type="button" class="tab" role="tab" aria-selected="true" aria-controls="view-simulator">Simulator</button>
+        <button id="tab-compare" type="button" class="tab" role="tab" aria-selected="false" aria-controls="view-compare" tabindex="-1">Compare</button>
       </div>
-      <div class="header-meta">
-        <span id="backend-badge" class="badge" aria-live="polite">Initializing…</span>
-        <a class="header-link" href="https://github.com/Akkshar/gpu-qsim" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="backend-badge" class="badge" aria-live="polite">Initializing…</span>
+      <a class="topbar-link" href="./story.html">How it works -&gt;</a>
+      <a class="topbar-link" href="https://github.com/Akkshar/gpu-qsim" target="_blank" rel="noopener noreferrer">GitHub</a>
     </div>
   </header>
 
-  <main id="main-content" class="container">
-    <div id="cpu-notice" class="notice" role="status" hidden>
-      <p>
-        <strong>CPU reference mode:</strong> This page is running on the JavaScript CPU engine
-        (up to <span id="cpu-max-qubits">—</span> qubits).
-        <span id="cpu-notice-reason">WebGPU is not active in this build or browser.</span>
-        <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
-           target="_blank" rel="noopener noreferrer">Learn about WebGPU browser support</a>.
-      </p>
-    </div>
+  <main id="main-content" class="app-main">
+    <div id="view-simulator" role="tabpanel" aria-labelledby="tab-simulator">
+      <div class="workspace">
+        <aside class="rail" aria-label="Circuit controls">
+          <div class="rail-group">
+            <p class="section-label">Source</p>
+            <div class="field field-example">
+              <label for="example-select">Circuit</label>
+              <select id="example-select"></select>
+            </div>
+            <p id="example-description" class="example-desc"></p>
 
-    <div id="device-lost-notice" class="notice notice-error" role="alert" hidden>
-      <div class="notice-row">
-        <p id="device-lost-text"></p>
-        <button id="restart-engine-btn" type="button" class="btn-secondary">Restart engine</button>
-      </div>
-    </div>
-
-    <div class="workspace">
-      <section class="panel editor-panel" aria-labelledby="editor-heading">
-        <div class="panel-head">
-          <h2 id="editor-heading">QASM Editor</h2>
-          <span class="hint">Qubit order: q(n−1)…q0 (Qiskit)</span>
-        </div>
-
-        <div class="toolbar">
-          <div class="field field-example">
-            <label for="example-select">Circuit</label>
-            <select id="example-select"></select>
-          </div>
-
-          <div class="benchmark-bar" aria-label="Generated benchmark circuits">
-            <div class="benchmark-top">
-              <div class="benchmark-title-group">
+            <div class="benchmark-bar" aria-label="Generated benchmark circuits">
+              <div class="benchmark-top">
                 <span class="benchmark-label">Benchmark generator</span>
-                <div id="bench-family-group" class="segmented" role="group" aria-label="Benchmark family"></div>
+                <span id="readback-pill" class="pill-warn" hidden>timings only</span>
               </div>
-              <span id="readback-pill" class="pill-warn" hidden>timings only</span>
-            </div>
+              <div id="bench-family-group" class="segmented" role="group" aria-label="Benchmark family"></div>
 
-            <div class="slider-row">
-              <label for="qubit-slider">Qubits</label>
-              <input id="qubit-slider" type="range" min="2" max="2" value="2" step="1">
-              <span id="qubit-value" class="qubit-value">2q</span>
-            </div>
+              <div class="slider-row">
+                <label for="qubit-slider">Qubits</label>
+                <input id="qubit-slider" type="range" min="2" max="2" value="2" step="1">
+                <span id="qubit-value" class="qubit-value">2q</span>
+              </div>
 
-            <div class="presets-row">
-              <span class="presets-label">CUDA M4 sizes:</span>
-              <div id="cuda-presets" class="preset-chips"></div>
+              <div class="presets-row">
+                <span class="presets-label">CUDA M4 sizes:</span>
+                <div id="cuda-presets" class="preset-chips"></div>
+              </div>
+              <p id="qubit-error" class="field-error" role="alert" hidden></p>
             </div>
-            <p id="qubit-error" class="field-error" role="alert" hidden></p>
           </div>
 
-          <div class="run-controls">
+          <div class="rail-group">
+            <p class="section-label">Parameters</p>
             <div class="field field-num">
               <label for="shots-input">Shots <span class="label-sub">(0 = none)</span></label>
               <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="shots-error">
@@ -89,105 +72,143 @@
               <input id="seed-input" type="number" step="1" value="7" inputmode="numeric" aria-describedby="seed-error">
               <span id="seed-error" class="field-error" role="alert" hidden></span>
             </div>
+          </div>
 
+          <div class="rail-group">
             <div class="run-actions">
               <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
               <button id="bench-btn" type="button" class="btn-secondary">Benchmark</button>
               <button id="cancel-btn" type="button" class="btn-secondary" disabled>Cancel</button>
             </div>
-          </div>
-          <p id="run-status" class="run-status" role="status" aria-live="polite" hidden></p>
-          <p id="shots-limit-note" class="field-note" role="status" hidden></p>
+            <p id="run-status" class="run-status" role="status" aria-live="polite" hidden></p>
+            <p id="shots-limit-note" class="field-note" role="status" hidden></p>
 
-          <div id="large-qubit-confirm" class="confirm-banner" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" hidden>
-            <div class="confirm-copy">
-              <strong id="confirm-title"></strong>
-              <p id="confirm-body"></p>
+            <div id="large-qubit-confirm" class="confirm-banner" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" hidden>
+              <div class="confirm-copy">
+                <strong id="confirm-title"></strong>
+                <p id="confirm-body"></p>
+              </div>
+              <div class="confirm-actions">
+                <button id="confirm-large-btn" type="button" class="btn-warn">Enable &amp; run</button>
+                <button id="cancel-large-btn" type="button" class="btn-secondary">Cancel</button>
+              </div>
             </div>
-            <div class="confirm-actions">
-              <button id="confirm-large-btn" type="button" class="btn-warn">Enable &amp; run</button>
-              <button id="cancel-large-btn" type="button" class="btn-secondary">Cancel</button>
+          </div>
+        </aside>
+
+        <div class="main-col">
+          <div id="capture-header" class="capture-header">
+            OpenQASM 2.0 · f32 state vector
+          </div>
+
+          <div id="cpu-notice" class="notice" role="status" hidden>
+            <p>
+              <strong>CPU reference mode:</strong> This page is running on the JavaScript CPU engine
+              (up to <span id="cpu-max-qubits">—</span> qubits).
+              <span id="cpu-notice-reason">WebGPU is not active in this build or browser.</span>
+              <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
+                 target="_blank" rel="noopener noreferrer">Learn about WebGPU browser support</a>.
+            </p>
+          </div>
+
+          <div id="device-lost-notice" class="notice notice-error" role="alert" hidden>
+            <div class="notice-row">
+              <p id="device-lost-text"></p>
+              <button id="restart-engine-btn" type="button" class="btn-secondary">Restart engine</button>
             </div>
           </div>
+
+          <section class="panel editor-panel" aria-labelledby="editor-heading">
+            <div class="panel-head">
+              <h2 id="editor-heading" class="section-label">QASM Editor</h2>
+              <span class="shortcut-hint">Ctrl/⌘ + Enter to run</span>
+            </div>
+
+            <div class="editor-label-row">
+              <label for="qasm-editor">OpenQASM 2.0 source</label>
+              <span class="hint">Qubit order: q(n−1)…q0 (Qiskit)</span>
+            </div>
+
+            <div class="editor-shell">
+              <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
+              <textarea
+                id="qasm-editor"
+                class="qasm-editor"
+                rows="12"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                wrap="off"
+              ></textarea>
+            </div>
+
+            <div id="error-panel" class="error-panel" role="alert" hidden></div>
+          </section>
+
+          <section class="panel" aria-labelledby="telemetry-heading">
+            <div class="panel-head">
+              <h2 id="telemetry-heading" class="section-label">Timing &amp; Engine Info</h2>
+            </div>
+            <div id="telemetry" class="telemetry-grid"></div>
+            <div id="cuda-comparison" class="cuda-compare" hidden></div>
+          </section>
+
+          <section id="benchmark-only-panel" class="panel benchmark-notice" role="status" hidden>
+            <div class="panel-head">
+              <h2 class="section-label">Benchmark mode (timings only)</h2>
+              <span id="benchmark-only-meta" class="hint"></span>
+            </div>
+            <p id="benchmark-only-text" class="benchmark-notice-body"></p>
+          </section>
+
+          <section class="panel results-panel" aria-label="Results">
+            <div class="results-split">
+              <section id="histogram-section" class="subpanel" aria-labelledby="histogram-heading">
+                <div class="panel-head">
+                  <h2 id="histogram-heading" class="section-label">State Probabilities</h2>
+                  <span id="histogram-meta" class="hint"></span>
+                </div>
+                <div id="histogram" class="histogram"></div>
+              </section>
+
+              <section id="amplitudes-section" class="subpanel" aria-labelledby="amplitudes-heading">
+                <div class="panel-head">
+                  <h2 id="amplitudes-heading" class="section-label">Top Amplitudes</h2>
+                  <span class="hint">Sorted by probability</span>
+                </div>
+                <div id="amplitudes-table-wrap" class="table-wrap" hidden>
+                  <table class="amp-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">State</th>
+                        <th scope="col" class="num">Probability</th>
+                        <th scope="col" class="num">Re</th>
+                        <th scope="col" class="num">Im</th>
+                      </tr>
+                    </thead>
+                    <tbody id="amplitudes-tbody"></tbody>
+                  </table>
+                </div>
+                <p id="amplitudes-empty" class="empty-note">Run a circuit to inspect the top amplitudes.</p>
+              </section>
+            </div>
+
+            <section id="counts-section" class="subpanel counts-subpanel" aria-labelledby="counts-heading" hidden>
+              <div class="panel-head">
+                <h2 id="counts-heading" class="section-label">Sampled Counts</h2>
+                <span id="counts-meta" class="hint"></span>
+              </div>
+              <div id="counts-body" class="histogram"></div>
+            </section>
+          </section>
         </div>
-
-        <p id="example-description" class="example-desc"></p>
-
-        <div class="editor-label-row">
-          <label for="qasm-editor">OpenQASM 2.0 source</label>
-          <span class="shortcut-hint">Ctrl/⌘ + Enter to run</span>
-        </div>
-
-        <div class="editor-shell">
-          <div id="line-numbers" class="line-numbers" aria-hidden="true"></div>
-          <textarea
-            id="qasm-editor"
-            class="qasm-editor"
-            rows="18"
-            spellcheck="false"
-            autocapitalize="off"
-            autocomplete="off"
-            wrap="off"
-          ></textarea>
-        </div>
-
-        <div id="error-panel" class="error-panel" role="alert" hidden></div>
-      </section>
-
-      <div class="results-col">
-        <section class="panel" aria-labelledby="telemetry-heading">
-          <div class="panel-head">
-            <h2 id="telemetry-heading">Engine &amp; Run Info</h2>
-          </div>
-          <div id="telemetry" class="telemetry-grid"></div>
-          <div id="cuda-comparison" class="cuda-compare" hidden></div>
-        </section>
-
-        <section id="benchmark-only-panel" class="panel benchmark-notice" role="status" hidden>
-          <div class="panel-head">
-            <h2>Benchmark mode (timings only)</h2>
-            <span id="benchmark-only-meta" class="hint"></span>
-          </div>
-          <p id="benchmark-only-text" class="benchmark-notice-body"></p>
-        </section>
-
-        <section id="histogram-section" class="panel" aria-labelledby="histogram-heading">
-          <div class="panel-head">
-            <h2 id="histogram-heading">State Probabilities</h2>
-            <span id="histogram-meta" class="hint"></span>
-          </div>
-          <div id="histogram" class="histogram"></div>
-        </section>
-
-        <section id="counts-section" class="panel" aria-labelledby="counts-heading" hidden>
-          <div class="panel-head">
-            <h2 id="counts-heading">Sampled Counts</h2>
-            <span id="counts-meta" class="hint"></span>
-          </div>
-          <div id="counts-body" class="histogram"></div>
-        </section>
-
-        <section id="amplitudes-section" class="panel" aria-labelledby="amplitudes-heading">
-          <div class="panel-head">
-            <h2 id="amplitudes-heading">Top Amplitudes</h2>
-            <span class="hint">Sorted by probability</span>
-          </div>
-          <div id="amplitudes-table-wrap" class="table-wrap" hidden>
-            <table class="amp-table">
-              <thead>
-                <tr>
-                  <th scope="col">State</th>
-                  <th scope="col" class="num">Probability</th>
-                  <th scope="col" class="num">Re</th>
-                  <th scope="col" class="num">Im</th>
-                </tr>
-              </thead>
-              <tbody id="amplitudes-tbody"></tbody>
-            </table>
-          </div>
-          <p id="amplitudes-empty" class="empty-note">Run a circuit to inspect the top amplitudes.</p>
-        </section>
       </div>
+    </div>
+
+    <div id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+      <section class="panel compare-placeholder">
+        <p class="empty-note">Compare view is coming soon. Run individual circuits in the Simulator tab for now.</p>
+      </section>
     </div>
   </main>
 
