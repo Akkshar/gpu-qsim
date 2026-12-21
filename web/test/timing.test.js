@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CUDA_REFERENCE } from '../src/engine/api.js';
-import { quantile, summarizeSamples, summarizeGpuSamples, formatRatio, formatFusionSummary, buildReferenceText } from '../src/ui/timing-view.js';
+import { quantile, summarizeSamples, summarizeGpuSamples, formatRatio, formatFusionSummary, buildReferenceText, estimateScaledTime } from '../src/ui/timing-view.js';
 import { dotStripDomain } from '../src/ui/charts.js';
 
 const approx = (/** @type {number} */ actual, /** @type {number} */ expected, eps = 1e-9) => {
@@ -133,4 +133,29 @@ test('formatFusionSummary and fused buildReferenceText use pairReference', () =>
   assert.ok(unpaired !== null);
   assert.match(unpaired.line, new RegExp(`No CUDA reference at K=${nonM4K}; M4 used K=${CUDA_REFERENCE.meta.fuse}`));
   assert.equal(unpaired.note, '');
+});
+
+test('estimateScaledTime uses closest smaller matching measurement on the same adapter', () => {
+  /** @type {import('../src/ui/timing-view.js').MeasuredMedian[]} */
+  const history = [
+    { adapter: 'gpu-a', family: 'ghz', numQubits: 16, fuse: 0, medianMs: 1.0, reps: 5 },
+    { adapter: 'gpu-a', family: 'ghz', numQubits: 20, fuse: 0, medianMs: 2.0, reps: 5 },
+    { adapter: 'gpu-b', family: 'ghz', numQubits: 22, fuse: 0, medianMs: 5.0, reps: 5 },
+    { adapter: 'gpu-a', family: 'qft', numQubits: 22, fuse: 0, medianMs: 9.0, reps: 5 },
+    { adapter: 'gpu-a', family: 'ghz', numQubits: 22, fuse: 4, medianMs: 3.0, reps: 5 },
+  ];
+
+  const est = estimateScaledTime(history, { adapter: 'gpu-a', family: 'ghz', numQubits: 24, fuse: 0 });
+  assert.ok(est !== null);
+  assert.equal(est.baseQubits, 20);
+  assert.equal(est.delta, 4);
+  assert.equal(est.estimatedMs, 32.0);
+  assert.match(est.text, /Est\./);
+  assert.match(est.text, /20q median 2\.00 ms × 2\^4/);
+
+  // Returns null when an exact measurement exists for the target size, or when none is smaller.
+  assert.equal(estimateScaledTime(history, { adapter: 'gpu-a', family: 'ghz', numQubits: 20, fuse: 0 }), null);
+  assert.equal(estimateScaledTime(history, { adapter: 'gpu-a', family: 'ghz', numQubits: 16, fuse: 0 }), null);
+  assert.equal(estimateScaledTime(history, { adapter: 'gpu-a', family: 'ghz', numQubits: 12, fuse: 0 }), null);
+  assert.equal(estimateScaledTime(history, { adapter: 'gpu-c', family: 'ghz', numQubits: 24, fuse: 0 }), null);
 });

@@ -11,7 +11,7 @@ import { createCompareView } from './compare-view.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
 import { formatByteSize } from './format.js';
 import { createResultsView } from './results-view.js';
-import { renderTimingView, setTimingDimmed } from './timing-view.js';
+import { renderTimingView, setTimingDimmed, estimateScaledTime } from './timing-view.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkProgress} BenchmarkProgress */
@@ -93,6 +93,7 @@ async function main() {
     resultsPanel: byId('results-panel'),
     resultsMeta: byId('results-meta'),
     previousNote: byId('results-previous-note'),
+    limitNotice: byId('results-limit-notice'),
     benchmarkOnlyPanel: byId('benchmark-only-panel'),
     benchmarkOnlyMeta: byId('benchmark-only-meta'),
     benchmarkOnlyText: byId('benchmark-only-text'),
@@ -111,6 +112,8 @@ async function main() {
     && urlParams.get('cpu') !== '0'
     && urlParams.get('cpu') !== 'false';
 
+  /** @type {import('./timing-view.js').MeasuredMedian[]} */
+  const benchmarkHistory = [];
   /** @type {{ family: BenchFamily, qubits: number } | null} */
   let activeBenchmark = null;
   /** @type {number | null} */
@@ -293,12 +296,28 @@ async function main() {
         clearLargeQubitConfirm();
         const parsed = session.parse(editor.getValue());
         rail.setCircuitQubits(parsed.circuit?.numQubits ?? estimateDeclaredQubits(editor.getValue()));
+        updateQubitEstimate();
       },
       onRunShortcut: () => {
         if (!session.isBusy()) void runCurrent();
       },
     },
   );
+
+  const updateQubitEstimate = () => {
+    if (!activeBenchmark) {
+      rail.setQubitEstimate(null);
+      return;
+    }
+    const info = session.getInfo();
+    const est = estimateScaledTime(benchmarkHistory, {
+      adapter: info.adapter,
+      family: activeBenchmark.family,
+      numQubits: activeBenchmark.qubits,
+      fuse: rail.getValues().fuse,
+    });
+    rail.setQubitEstimate(est ? est.text : null);
+  };
 
   /** @param {string} id */
   const loadExample = (id) => {
@@ -309,6 +328,7 @@ async function main() {
     editor.setValue(ex.qasm);
     const parsed = session.parse(ex.qasm);
     rail.setCircuitQubits(parsed.circuit?.numQubits ?? estimateDeclaredQubits(ex.qasm));
+    updateQubitEstimate();
   };
 
   /** @param {BenchFamily} family @param {number} qubits */
@@ -323,6 +343,7 @@ async function main() {
     editor.setValue(benchmarkQasm(family, clamped));
     rail.setCircuitQubits(clamped);
     rail.setFamilyDescription(benchmarkDescription(family, clamped, info));
+    updateQubitEstimate();
   };
 
   /** @param {'run' | 'benchmark'} action */
@@ -478,6 +499,25 @@ async function main() {
         },
       });
       setTiming({ kind: 'benchmark', info, family: matchedFamily, result, warmup });
+      if (matchedFamily) {
+        const idx = benchmarkHistory.findIndex(
+          (e) => e.adapter === info.adapter
+            && e.family === matchedFamily
+            && e.numQubits === result.numQubits
+            && e.fuse === vals.fuse,
+        );
+        const entry = {
+          adapter: info.adapter,
+          family: matchedFamily,
+          numQubits: result.numQubits,
+          fuse: vals.fuse,
+          medianMs: result.medianMs,
+          reps: result.reps,
+        };
+        if (idx >= 0) benchmarkHistory[idx] = entry;
+        else benchmarkHistory.push(entry);
+        updateQubitEstimate();
+      }
       if (lastRunSource !== null && lastRunSource !== source) {
         resultsView.setPrevious(true, 'Results from the previous run; the circuit has changed since.');
       }
@@ -519,6 +559,7 @@ async function main() {
       exampleDesc: byId('example-description'),
       qubitInput: /** @type {HTMLInputElement} */ (byId('qubit-input')),
       qubitMemory: byId('qubit-memory'),
+      qubitEstimate: byId('qubit-estimate'),
       qubitError: byId('qubit-error'),
       shotsInput: /** @type {HTMLInputElement} */ (byId('shots-input')),
       shotsError: byId('shots-error'),
@@ -553,6 +594,7 @@ async function main() {
       onFamilyChange: (family, qubits) => loadBenchmark(family, qubits),
       onExampleChange: (id) => loadExample(id),
       onBenchmarkQubitsChange: (qubits) => loadBenchmark(rail.getFamily(), qubits),
+      onFusionChange: () => updateQubitEstimate(),
       onRun: () => void runCurrent(),
       onBenchmark: () => void benchmarkCurrent(),
       onCancel: () => {

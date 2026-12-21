@@ -2,8 +2,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatBitstring, formatByteSize, formatHistProb, formatMs, formatProb, formatSigned, indexToBitstring } from '../src/ui/format.js';
-import { selectResultsLayout, summarizeCounts } from '../src/ui/results-view.js';
+import { bitstringDisplayLength, formatBitstring, formatByteSize, formatHistProb, formatMs, formatProb, formatSigned, indexToBitstring } from '../src/ui/format.js';
+import { formatResultsLimitNotice, selectResultsLayout, summarizeCounts } from '../src/ui/results-view.js';
 import { computeVirtualWindow, MAX_DOM_ROWS, MAX_SCROLL_HEIGHT, ROW_HEIGHT, HEADER_HEIGHT, scrollTopForRow } from '../src/ui/virtual-table.js';
 import { MAX_BARS } from '../src/ui/charts.js';
 
@@ -19,6 +19,38 @@ test('formatBitstring groups q(n-1)..q0 in fours from the right', () => {
   assert.equal(indexToBitstring(1, 20), '0000 0000 0000 0000 0001');
   assert.equal(indexToBitstring((1 << 20) - 1, 20), '1111 1111 1111 1111 1111');
   assert.equal(indexToBitstring(0, 0), '');
+});
+
+test('bitstring grouping and display length handle 21 to 30 qubits', () => {
+  assert.equal(indexToBitstring(1, 24), '0000 0000 0000 0000 0000 0001');
+  assert.equal(bitstringDisplayLength(24), indexToBitstring(0, 24).length);
+  assert.equal(indexToBitstring(0b10101, 26), '00 0000 0000 0000 0000 0001 0101');
+  assert.equal(bitstringDisplayLength(26), indexToBitstring(0, 26).length);
+  assert.equal(indexToBitstring(0x0fffffff, 28), '1111 1111 1111 1111 1111 1111 1111');
+  assert.equal(bitstringDisplayLength(28), indexToBitstring(0, 28).length);
+  assert.equal(indexToBitstring(0x3fffffff, 30), '11 1111 1111 1111 1111 1111 1111 1111');
+  assert.equal(bitstringDisplayLength(30), indexToBitstring(0, 30).length);
+  assert.equal(bitstringDisplayLength(0), 0);
+});
+
+test('formatResultsLimitNotice reads limits from engine.info and returns null below maxReadbackQubits', () => {
+  const gpuLike = { maxReadbackQubits: 12, maxTopQubits: 15, maxSamplingQubits: 14 };
+  assert.equal(formatResultsLimitNotice(gpuLike, 12), null);
+  assert.equal(
+    formatResultsLimitNotice(gpuLike, 13),
+    "Above 12 qubits, full probabilities aren't read back; top 32 states and sampled counts are.",
+  );
+  assert.equal(
+    formatResultsLimitNotice(gpuLike, 15),
+    "Above 12 qubits, full probabilities aren't read back; top 32 states are (sampling is limited to 14 qubits).",
+  );
+  assert.equal(formatResultsLimitNotice(gpuLike, 16), null);
+
+  const samplingBeyondTop = { maxReadbackQubits: 10, maxTopQubits: 12, maxSamplingQubits: 14 };
+  assert.equal(
+    formatResultsLimitNotice(samplingBeyondTop, 13),
+    "Above 10 qubits, full probabilities aren't read back; top states are limited to 12 qubits, but sampled counts are read back.",
+  );
 });
 
 test('format helpers format probabilities, signed values, bytes, and ms', () => {

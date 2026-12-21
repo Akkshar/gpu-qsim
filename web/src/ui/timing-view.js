@@ -66,6 +66,38 @@ export function formatRatio(ratio) {
   return ratio.toFixed(2);
 }
 
+/** @typedef {{ adapter: string, family: BenchFamily, numQubits: number, fuse: number, medianMs: number, reps: number }} MeasuredMedian */
+
+/** Estimate warm execution time for a larger circuit by scaling this adapter's closest smaller
+ *  measured benchmark median by 2^Δn. Returns null when no smaller matching measurement exists.
+ *  @param {MeasuredMedian[]} history
+ *  @param {{ adapter: string, family: BenchFamily, numQubits: number, fuse: number }} query
+ *  @returns {{ estimatedMs: number, baseMs: number, baseQubits: number, delta: number, text: string } | null} */
+export function estimateScaledTime(history, query) {
+  /** @type {MeasuredMedian | null} */
+  let best = null;
+  for (const entry of history) {
+    if (entry.adapter !== query.adapter) continue;
+    if (entry.family !== query.family) continue;
+    if (entry.fuse !== query.fuse) continue;
+    if (!Number.isFinite(entry.medianMs) || entry.medianMs <= 0) continue;
+    if (entry.numQubits === query.numQubits) return null;
+    if (entry.numQubits > query.numQubits) continue;
+    if (!best || entry.numQubits > best.numQubits) best = entry;
+  }
+  if (!best) return null;
+  const delta = query.numQubits - best.numQubits;
+  const estimatedMs = best.medianMs * 2 ** delta;
+  if (!Number.isFinite(estimatedMs)) return null;
+  return {
+    estimatedMs,
+    baseMs: best.medianMs,
+    baseQubits: best.numQubits,
+    delta,
+    text: `Est. ~${formatMs(estimatedMs)} (${best.numQubits}q median ${formatMs(best.medianMs)} × 2^${delta}; state-size scaling only)`,
+  };
+}
+
 /** Format a concise fusion summary with op counts and host fusion time.
  *  @param {FusionInfo | null} fusion @returns {string | null} */
 export function formatFusionSummary(fusion) {
