@@ -11,6 +11,8 @@ import {
   stateBytes,
 } from '../engine/api.js';
 import { EXAMPLES } from './examples.js';
+import { initRouter } from './router.js';
+import { createStore } from './store.js';
 import {
   formatByteSize,
   renderAmplitudeTable,
@@ -142,6 +144,19 @@ function isAbortError(err) {
 }
 
 async function main() {
+  const store = createStore();
+  initRouter(store, {
+    tablist: byId('view-tabs'),
+    tabs: {
+      simulator: /** @type {HTMLButtonElement} */ (byId('tab-simulator')),
+      compare: /** @type {HTMLButtonElement} */ (byId('tab-compare')),
+    },
+    panels: {
+      simulator: byId('view-simulator'),
+      compare: byId('view-compare'),
+    },
+  });
+
   const cpuNoticeEl = byId('cpu-notice');
   const cpuMaxQubitsEl = byId('cpu-max-qubits');
   const cpuNoticeReasonEl = byId('cpu-notice-reason');
