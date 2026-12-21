@@ -7,6 +7,7 @@ import { createStore } from './store.js';
 import { createEditor, estimateDeclaredQubits } from './editor.js';
 import { createRail } from './rail.js';
 import { canOptIn, createSession, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
+import { createCompareView } from './compare-view.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
 import {
   formatByteSize,
@@ -121,6 +122,9 @@ async function main() {
   let pendingLargeConfirm = null;
   /** @type {TimingState} */
   let lastTiming = { kind: 'empty' };
+  /** @type {import('./compare-view.js').CompareView | null} */
+  let compareView = null;
+  let compareSuiteRunning = false;
 
   /** @param {TimingState} next */
   const setTiming = (next) => {
@@ -131,6 +135,9 @@ async function main() {
   store.subscribe((state, prev) => {
     if (state.capture && state.capture !== prev.capture) {
       renderCaptureHeader(captureHeaderEl, state.capture);
+    }
+    if (state.view === 'compare' && prev.view !== 'compare') {
+      compareView?.onViewActivated();
     }
   });
 
@@ -189,6 +196,7 @@ async function main() {
       'WebGPU device was lost. Click "Restart engine" above to create a fresh engine.',
       'No amplitudes — click "Restart engine" to continue.',
     );
+    compareView?.handleDeviceLost(detail);
   };
 
   /** @param {EngineInfo} info */
@@ -210,6 +218,7 @@ async function main() {
     }
 
     rail.bindInfo(info, true);
+    compareView?.bindInfo(info);
     setTiming({ kind: 'empty' });
   };
 
@@ -219,11 +228,73 @@ async function main() {
     onInfo: bindInfo,
     onLost: handleDeviceLost,
     onFlightChange: (busy, mode) => {
-      rail.setFlightState(busy, mode);
-      confirmLargeBtn.disabled = busy;
-      cancelLargeBtn.disabled = busy;
+      rail.setFlightState(busy || compareSuiteRunning, mode);
+      compareView?.setExternalBusy(busy && !compareSuiteRunning);
+      confirmLargeBtn.disabled = busy || compareSuiteRunning;
+      cancelLargeBtn.disabled = busy || compareSuiteRunning;
     },
   });
+
+  /** @param {number} [maxQubits] @returns {Promise<EngineInfo>} */
+  const restartEngineShared = async (maxQubits) => {
+    const nextInfo = await session.restart(maxQubits);
+    store.setState({ capture: idleSnapshot(nextInfo) });
+    rail.clearFieldErrors();
+    editor.clearError();
+    if (maxQubits === undefined) {
+      rail.setStatus('Engine restarted.');
+      const parsed = session.parse(editor.getValue());
+      rail.setCircuitQubits(parsed.circuit?.numQubits ?? estimateDeclaredQubits(editor.getValue()));
+      countsSectionEl.hidden = true;
+      histogramSectionEl.hidden = false;
+      amplitudesSectionEl.hidden = false;
+      renderIdlePanels(
+        histogramEl, histogramMetaEl, amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl,
+        'Ready',
+        'Engine restarted. Choose a circuit and press Run (Ctrl+Enter).',
+        'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
+      );
+    }
+    return nextInfo;
+  };
+
+  compareView = createCompareView(
+    {
+      captureHeader: byId('compare-capture-header'),
+      cpuNotice: byId('compare-cpu-notice'),
+      cpuNoticeText: byId('compare-cpu-notice-text'),
+      lostNotice: byId('compare-lost-notice'),
+      lostText: byId('compare-lost-text'),
+      restartBtn: /** @type {HTMLButtonElement} */ (byId('compare-restart-btn')),
+      runBtn: /** @type {HTMLButtonElement} */ (byId('compare-run-btn')),
+      cancelBtn: /** @type {HTMLButtonElement} */ (byId('compare-cancel-btn')),
+      status: byId('compare-status'),
+      progressStrip: byId('compare-progress-strip'),
+      progressText: byId('compare-progress-text'),
+      progressMeta: byId('compare-progress-meta'),
+      progressFill: byId('compare-progress-fill'),
+      refLine: byId('compare-ref-line'),
+      refMethod: byId('compare-ref-method'),
+      refNote: byId('compare-ref-note'),
+      familiesRoot: byId('compare-families'),
+      optInDialog: /** @type {HTMLDialogElement} */ (byId('compare-optin-dialog')),
+      optInTitle: byId('compare-optin-title'),
+      optInBody: byId('compare-optin-body'),
+      optInConfirmBtn: /** @type {HTMLButtonElement} */ (byId('compare-optin-confirm-btn')),
+      optInCancelBtn: /** @type {HTMLButtonElement} */ (byId('compare-optin-cancel-btn')),
+    },
+    {
+      forceCpu,
+      session,
+      onRestartEngine: restartEngineShared,
+      onSuiteRunningChange: (active) => {
+        compareSuiteRunning = active;
+        rail.setFlightState(active || session.isBusy(), 'benchmark');
+        confirmLargeBtn.disabled = active || session.isBusy();
+        cancelLargeBtn.disabled = active || session.isBusy();
+      },
+    },
+  );
 
   const editor = createEditor(
     {
@@ -537,26 +608,11 @@ async function main() {
   cancelLargeBtn.addEventListener('click', clearLargeQubitConfirm);
 
   restartEngineBtn.addEventListener('click', async () => {
-    if (session.isBusy()) return;
+    if (session.isBusy() || compareSuiteRunning) return;
     restartEngineBtn.disabled = true;
     restartEngineBtn.textContent = 'Restarting…';
     try {
-      const info = await session.restart();
-      store.setState({ capture: idleSnapshot(info) });
-      rail.clearFieldErrors();
-      editor.clearError();
-      rail.setStatus('Engine restarted.');
-      const parsed = session.parse(editor.getValue());
-      rail.setCircuitQubits(parsed.circuit?.numQubits ?? estimateDeclaredQubits(editor.getValue()));
-      countsSectionEl.hidden = true;
-      histogramSectionEl.hidden = false;
-      amplitudesSectionEl.hidden = false;
-      renderIdlePanels(
-        histogramEl, histogramMetaEl, amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl,
-        'Ready',
-        'Engine restarted. Choose a circuit and press Run (Ctrl+Enter).',
-        'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
-      );
+      await restartEngineShared();
     } catch (err) {
       deviceLostTextEl.textContent = `Failed to restart engine: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
@@ -581,6 +637,9 @@ async function main() {
     'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
     'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
   );
+  if (store.getState().view === 'compare') {
+    compareView?.onViewActivated();
+  }
 }
 
 main().catch((err) => {
