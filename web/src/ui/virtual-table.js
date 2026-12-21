@@ -1,6 +1,6 @@
 // @ts-check
 
-import { formatProb, formatSigned, indexToBitstring } from './format.js';
+import { bitstringDisplayLength, formatProb, formatSigned, indexToBitstring } from './format.js';
 
 /** @typedef {import('../engine/api.js').BasisState} BasisState */
 
@@ -213,7 +213,7 @@ export function createVirtualTable(containerEl) {
       return;
     }
 
-    controls.hidden = false;
+    controls.hidden = sortBtn.hidden && noteEl.hidden;
     viewport.hidden = false;
     footer.hidden = false;
     emptyEl.hidden = true;
@@ -314,6 +314,9 @@ export function createVirtualTable(containerEl) {
   });
 
   const updateBitsHeader = (/** @type {number} */ n) => {
+    const dispLen = bitstringDisplayLength(n);
+    table.classList.toggle('is-long-bits', dispLen > 20 && dispLen <= 30);
+    table.classList.toggle('is-very-long-bits', dispLen > 30);
     if (n > 0) {
       const sub = makeEl('span', 'th-sub', ` (q${n - 1}…q0)`);
       thBits.replaceChildren(document.createTextNode('Bitstring'), sub);
@@ -336,6 +339,7 @@ export function createVirtualTable(containerEl) {
       sortBtn.hidden = false;
       sortBtn.setAttribute('aria-pressed', 'false');
       sortBtn.textContent = 'Sort by probability';
+      noteEl.hidden = false;
       noteEl.textContent = amplitudes
         ? `All ${probabilities.length.toLocaleString()} states`
         : `All ${probabilities.length.toLocaleString()} states (re/im unavailable)`;
@@ -355,6 +359,7 @@ export function createVirtualTable(containerEl) {
       state.sortedOrder = null;
       state.totalRows = states.length;
       sortBtn.hidden = true;
+      noteEl.hidden = !note;
       noteEl.textContent = note;
       updateBitsHeader(numQubits);
       viewport.scrollTop = 0;

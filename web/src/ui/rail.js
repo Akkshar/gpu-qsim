@@ -47,6 +47,7 @@ function checkIntField(input, label, min, max, optional) {
  *    exampleDesc: HTMLElement,
  *    qubitInput: HTMLInputElement,
  *    qubitMemory: HTMLElement,
+ *    qubitEstimate: HTMLElement,
  *    qubitError: HTMLElement,
  *    shotsInput: HTMLInputElement,
  *    shotsError: HTMLElement,
@@ -69,6 +70,7 @@ function checkIntField(input, label, min, max, optional) {
  *    onFamilyChange: (family: BenchFamily, qubits: number) => void,
  *    onExampleChange: (id: string) => void,
  *    onBenchmarkQubitsChange: (qubits: number) => void,
+ *    onFusionChange?: (fuse: number) => void,
  *    onRun: () => void,
  *    onBenchmark: () => void,
  *    onCancel: () => void,
@@ -209,8 +211,18 @@ export function createRail(els, cb) {
 
   const syncShotsControl = () => {
     if (!info) return;
-    const overLimit = circuitQubits !== null && circuitQubits > info.maxSamplingQubits;
+    const canOptInSampling = canOptIn(info)
+      && info.maxSamplingQubits === info.maxQubits
+      && circuitQubits !== null
+      && circuitQubits <= info.optInMaxQubits;
+    const overLimit = circuitQubits !== null && circuitQubits > info.maxSamplingQubits && !canOptInSampling;
     els.shotsInput.disabled = overLimit || inFlight;
+    if (canOptInSampling && circuitQubits !== null && circuitQubits > info.maxSamplingQubits) {
+      els.shotsLimitNote.textContent = `Sampling runs after opt-in to ${circuitQubits} qubits.`;
+      els.shotsLimitNote.hidden = false;
+      els.shotsInput.removeAttribute('title');
+      return;
+    }
     if (!overLimit) {
       els.shotsLimitNote.hidden = true;
       els.shotsLimitNote.textContent = '';
@@ -319,6 +331,7 @@ export function createRail(els, cb) {
   }
   els.fusionSelect.addEventListener('change', () => {
     syncFusionNote();
+    cb.onFusionChange?.(Number(els.fusionSelect.value) || 0);
   });
   els.runBtn.addEventListener('click', () => cb.onRun());
   els.benchBtn.addEventListener('click', () => cb.onBenchmark());
@@ -358,6 +371,15 @@ export function createRail(els, cb) {
       if (source === 'qasm' && n !== null) els.qubitInput.value = String(n);
       syncQubitMemory();
       syncShotsControl();
+    },
+    setQubitEstimate(/** @type {string | null} */ text) {
+      if (!text) {
+        els.qubitEstimate.hidden = true;
+        els.qubitEstimate.textContent = '';
+      } else {
+        els.qubitEstimate.hidden = false;
+        els.qubitEstimate.textContent = text;
+      }
     },
     setFlightState(/** @type {boolean} */ running, /** @type {'run' | 'benchmark'} */ mode = 'run') {
       inFlight = running;

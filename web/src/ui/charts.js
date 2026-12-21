@@ -183,7 +183,7 @@ export function renderHistogram(items, opts = {}) {
 
   for (const item of shown) {
     const row = document.createElement('div');
-    row.className = 'hist-row';
+    row.className = item.label.length >= 25 ? 'hist-row is-long-bits' : 'hist-row';
 
     const label = document.createElement('code');
     label.className = 'hist-label';

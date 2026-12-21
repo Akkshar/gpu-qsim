@@ -54,8 +54,9 @@
             <p class="section-label">Parameters</p>
             <div class="field-row">
               <label for="qubit-input">Qubits</label>
-              <input id="qubit-input" type="number" step="1" inputmode="numeric" aria-describedby="qubit-memory qubit-error">
+              <input id="qubit-input" type="number" step="1" inputmode="numeric" aria-describedby="qubit-memory qubit-estimate qubit-error">
               <span id="qubit-memory" class="field-sub mono"></span>
+              <span id="qubit-estimate" class="field-sub mono" hidden></span>
               <span id="qubit-error" class="field-error-msg" role="alert" hidden></span>
             </div>
 
@@ -179,6 +180,7 @@
               <span id="results-meta" class="section-meta"></span>
             </div>
             <p id="results-previous-note" class="timing-note" hidden></p>
+            <p id="results-limit-notice" class="notice-inline" role="status" hidden></p>
 
             <div id="results-split" class="results-split">
               <section id="histogram-section" class="subpanel" aria-labelledby="histogram-heading">

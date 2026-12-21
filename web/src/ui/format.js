@@ -62,6 +62,13 @@ export function formatBitstring(bitstring) {
   return parts.reverse().join(' ');
 }
 
+/** Character length of a q(n-1)…q0 bitstring after grouping in fours from the right.
+ *  @param {number} numQubits @returns {number} */
+export function bitstringDisplayLength(numQubits) {
+  if (numQubits <= 0) return 0;
+  return numQubits + Math.floor((numQubits - 1) / 4);
+}
+
 /** Convert a state index to a q(n-1)…q0 bitstring grouped in fours from the right.
  *  @param {number} index @param {number} numQubits @returns {string} */
 export function indexToBitstring(index, numQubits) {

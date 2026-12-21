@@ -1,7 +1,7 @@
 // @ts-check
 
 import { MAX_BARS, renderHistogram } from './charts.js';
-import { formatBitstring, formatByteSize, formatHistProb } from './format.js';
+import { bitstringDisplayLength, formatBitstring, formatByteSize, formatHistProb } from './format.js';
 import { createVirtualTable } from './virtual-table.js';
 
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
@@ -22,6 +22,28 @@ export function selectResultsLayout(info, numQubits, hasCounts) {
       : 'timings-only';
   const countsAllowed = numQubits <= info.maxSamplingQubits;
   return { mode, showCounts: countsAllowed && hasCounts, countsAllowed };
+}
+
+/** Single notice explaining what is and isn't read back above `info.maxReadbackQubits`.
+ *  Returns null at or below `info.maxReadbackQubits`.
+ *  @param {Pick<EngineInfo, 'maxReadbackQubits' | 'maxTopQubits' | 'maxSamplingQubits'>} info
+ *  @param {number} numQubits
+ *  @returns {string | null} */
+export function formatResultsLimitNotice(info, numQubits) {
+  if (numQubits <= info.maxReadbackQubits) return null;
+  if (numQubits <= info.maxTopQubits) {
+    if (numQubits <= info.maxSamplingQubits) {
+      return `Above ${info.maxReadbackQubits} qubits, full probabilities aren't read back; `
+        + `top ${MAX_BARS} states and sampled counts are.`;
+    }
+    return `Above ${info.maxReadbackQubits} qubits, full probabilities aren't read back; `
+      + `top ${MAX_BARS} states are (sampling is limited to ${info.maxSamplingQubits} qubits).`;
+  }
+  if (numQubits <= info.maxSamplingQubits) {
+    return `Above ${info.maxReadbackQubits} qubits, full probabilities aren't read back; `
+      + `top states are limited to ${info.maxTopQubits} qubits, but sampled counts are read back.`;
+  }
+  return null;
 }
 
 /** Sort and bound sampled counts to at most `maxBars` outcomes.
@@ -50,6 +72,7 @@ export function summarizeCounts(counts, maxBars = MAX_BARS, fallbackShots = 0) {
  *    resultsPanel: HTMLElement,
  *    resultsMeta: HTMLElement,
  *    previousNote: HTMLElement,
+ *    limitNotice: HTMLElement,
  *    benchmarkOnlyPanel: HTMLElement,
  *    benchmarkOnlyMeta: HTMLElement,
  *    benchmarkOnlyText: HTMLElement,
@@ -70,8 +93,11 @@ export function createResultsView(els) {
     els.resultsPanel.classList.remove('is-previous');
     els.previousNote.hidden = true;
     els.previousNote.textContent = '';
+    els.limitNotice.hidden = true;
+    els.limitNotice.textContent = '';
     els.benchmarkOnlyPanel.hidden = true;
     els.resultsSplit.hidden = false;
+    els.resultsSplit.classList.remove('is-wide-bits');
     els.countsSection.hidden = true;
     els.countsBody.replaceChildren();
     els.resultsMeta.textContent = '';
@@ -93,6 +119,14 @@ export function createResultsView(els) {
     els.resultsPanel.classList.remove('is-previous');
     els.previousNote.hidden = true;
     els.previousNote.textContent = '';
+    const limitNotice = formatResultsLimitNotice(info, n);
+    if (limitNotice) {
+      els.limitNotice.textContent = limitNotice;
+      els.limitNotice.hidden = false;
+    } else {
+      els.limitNotice.textContent = '';
+      els.limitNotice.hidden = true;
+    }
 
     // Timings-only mode above info.maxTopQubits.
     if (layout.mode === 'timings-only') {
@@ -106,12 +140,14 @@ export function createResultsView(els) {
         `Timings only: n = ${n} is above this adapter's top-state limit of ${info.maxTopQubits} qubits.`
         + shotsNote;
       els.resultsSplit.hidden = true;
+      els.resultsSplit.classList.remove('is-wide-bits');
       els.resultsMeta.textContent = `n = ${n} > maxTopQubits (${info.maxTopQubits}) · timings only`;
       els.histogram.replaceChildren();
       vtable.setEmpty('');
     } else {
       els.benchmarkOnlyPanel.hidden = true;
       els.resultsSplit.hidden = false;
+      els.resultsSplit.classList.toggle('is-wide-bits', bitstringDisplayLength(n) > 30);
 
       const totalStates = 2 ** n;
       const limitLabel = layout.mode === 'full'
@@ -147,9 +183,8 @@ export function createResultsView(els) {
         vtable.setFullState(n, result.probabilities, result.amplitudes);
       } else {
         els.amplitudesHeading.textContent = `Top ${top.length} States`;
-        const note = `Full probabilities aren't read back above ${info.maxReadbackQubits} qubits.`;
-        if (top.length === 0) vtable.setEmpty(note);
-        else vtable.setTopStates(n, top, note);
+        if (top.length === 0) vtable.setEmpty('No basis states above the probability threshold.');
+        else vtable.setTopStates(n, top, limitNotice ? '' : `Full probabilities aren't read back above ${info.maxReadbackQubits} qubits.`);
       }
     }
 

@@ -342,6 +342,25 @@ a:hover {
     grid-template-columns: minmax(300px, 0.9fr) minmax(0, 1.3fr);
     gap: 20px;
   }
+
+  .results-split.is-wide-bits {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1520px) {
+  .results-split.is-wide-bits {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  }
+}
+
+.notice-inline {
+  margin: 0;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-left: 3px solid var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text);
 }
 
 .subpanel {
@@ -1485,6 +1504,42 @@ input[type="number"][aria-invalid="true"] {
   width: 88px;
 }
 
+.vtable.is-long-bits {
+  min-width: 590px;
+}
+
+.vtable.is-long-bits col.col-index {
+  width: 84px;
+}
+
+.vtable.is-long-bits col.col-bitstring {
+  width: 236px;
+}
+
+.vtable.is-long-bits col.col-prob,
+.vtable.is-long-bits col.col-re,
+.vtable.is-long-bits col.col-im {
+  width: 90px;
+}
+
+.vtable.is-very-long-bits {
+  min-width: 676px;
+}
+
+.vtable.is-very-long-bits col.col-index {
+  width: 98px;
+}
+
+.vtable.is-very-long-bits col.col-bitstring {
+  width: 300px;
+}
+
+.vtable.is-very-long-bits col.col-prob,
+.vtable.is-very-long-bits col.col-re,
+.vtable.is-very-long-bits col.col-im {
+  width: 92px;
+}
+
 .vtable thead tr {
   height: 28px;
   background: var(--surface);
@@ -1562,5 +1617,18 @@ input[type="number"][aria-invalid="true"] {
 
   .hist-value {
     min-width: 3.75rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .hist-row.is-long-bits {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 3px;
+  }
+
+  .hist-row.is-long-bits .hist-label {
+    grid-column: 1 / -1;
+    font-size: 11px;
+    overflow-wrap: anywhere;
   }
 }
