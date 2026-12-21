@@ -28,7 +28,7 @@
     <div id="cpu-notice" class="notice" role="status" hidden>
       <p>
         <strong>CPU reference mode:</strong> This page is running on the JavaScript CPU engine
-        (up to <span id="cpu-max-qubits">16</span> qubits).
+        (up to <span id="cpu-max-qubits">—</span> qubits).
         <span id="cpu-notice-reason">WebGPU is not active in this build or browser.</span>
         <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
            target="_blank" rel="noopener noreferrer">Learn about WebGPU browser support</a>.
@@ -59,18 +59,15 @@
             <div class="benchmark-top">
               <div class="benchmark-title-group">
                 <span class="benchmark-label">Benchmark generator</span>
-                <div class="segmented" role="group" aria-label="Benchmark family">
-                  <button id="gen-ghz-btn" type="button" class="seg-btn" aria-pressed="false">GHZ</button>
-                  <button id="gen-qft-btn" type="button" class="seg-btn" aria-pressed="false">QFT</button>
-                </div>
+                <div id="bench-family-group" class="segmented" role="group" aria-label="Benchmark family"></div>
               </div>
               <span id="readback-pill" class="pill-warn" hidden>timings only</span>
             </div>
 
             <div class="slider-row">
               <label for="qubit-slider">Qubits</label>
-              <input id="qubit-slider" type="range" min="2" max="16" value="4" step="1">
-              <span id="qubit-value" class="qubit-value">4q</span>
+              <input id="qubit-slider" type="range" min="2" max="2" value="2" step="1">
+              <span id="qubit-value" class="qubit-value">2q</span>
             </div>
 
             <div class="presets-row">
@@ -95,6 +92,7 @@
 
             <div class="run-actions">
               <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+              <button id="bench-btn" type="button" class="btn-secondary">Benchmark</button>
               <button id="cancel-btn" type="button" class="btn-secondary" disabled>Cancel</button>
             </div>
           </div>
