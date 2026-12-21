@@ -65,6 +65,21 @@ const ALLOWED_URLS = [
   'https://developer.mozilla.org/',
 ];
 
+// Identifiers rather than origins: nothing is requested from them. They match the whole URL, not a prefix.
+const ALLOWED_NAMESPACES = [
+  'http://www.w3.org/2000/svg', // for document.createElementNS in web/src/ui/charts.js
+];
+
+/** @param {string} url */
+const isAllowedUrl = (url) => ALLOWED_NAMESPACES.includes(url) || ALLOWED_URLS.some((ok) => url.startsWith(ok));
+
+test('the SVG namespace is allowed only as an exact match', () => {
+  assert.equal(isAllowedUrl('http://www.w3.org/2000/svg'), true);
+  assert.equal(isAllowedUrl('http://www.w3.org/2000/svg/x'), false);
+  assert.equal(isAllowedUrl('http://www.w3.org/'), false);
+  assert.equal(isAllowedUrl('https://www.w3.org/2000/svg'), false);
+});
+
 test('URLs to other origins are limited to the allowlist', () => {
   /** @type {string[]} */
   const hits = [];
@@ -75,7 +90,7 @@ test('URLs to other origins are limited to the allowlist', () => {
       const urls = line.match(/(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s'"`)<>]+/gi) ?? [];
       for (const url of urls) {
         if (/^(?:https?|wss?|ftp):\/\//i.test(url) || (url.startsWith('//') && !isCode(name))) {
-          if (!ALLOWED_URLS.some((ok) => url.startsWith(ok))) hits.push(`${name}:${i + 1}: ${url}`);
+          if (!isAllowedUrl(url)) hits.push(`${name}:${i + 1}: ${url}`);
         }
       }
     });
