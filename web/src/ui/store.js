@@ -1,9 +1,13 @@
 // @ts-check
 
+/** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
+/** @typedef {import('./capture-header.js').CaptureSnapshot} CaptureSnapshot */
 /** @typedef {'simulator' | 'compare'} ViewId */
 /** @typedef {{
  *    view: ViewId,
  *    source: 'benchmark' | 'qasm',
+ *    info: EngineInfo | null,
+ *    capture: CaptureSnapshot | null,
  *    settings: Record<string, unknown>,
  *    lastResult: unknown,
  *    status: string,
@@ -14,7 +18,9 @@
 function defaultState() {
   return {
     view: 'simulator',
-    source: 'benchmark',
+    source: 'qasm',
+    info: null,
+    capture: null,
     settings: {},
     lastResult: null,
     status: 'idle',

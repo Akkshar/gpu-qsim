@@ -32,56 +32,66 @@
         <aside class="rail" aria-label="Circuit controls">
           <div class="rail-group">
             <p class="section-label">Source</p>
-            <div class="field field-example">
-              <label for="example-select">Circuit</label>
-              <select id="example-select"></select>
+            <label class="radio-row">
+              <input id="source-benchmark" type="radio" name="circuit-source" value="benchmark">
+              <span>Benchmark</span>
+            </label>
+            <div id="bench-family-wrap" class="source-sub" hidden>
+              <select id="bench-family-select" aria-label="Benchmark family"></select>
+              <p id="bench-family-desc" class="example-desc"></p>
             </div>
-            <p id="example-description" class="example-desc"></p>
-
-            <div class="benchmark-bar" aria-label="Generated benchmark circuits">
-              <div class="benchmark-top">
-                <span class="benchmark-label">Benchmark generator</span>
-                <span id="readback-pill" class="pill-warn" hidden>timings only</span>
-              </div>
-              <div id="bench-family-group" class="segmented" role="group" aria-label="Benchmark family"></div>
-
-              <div class="slider-row">
-                <label for="qubit-slider">Qubits</label>
-                <input id="qubit-slider" type="range" min="2" max="2" value="2" step="1">
-                <span id="qubit-value" class="qubit-value">2q</span>
-              </div>
-
-              <div class="presets-row">
-                <span class="presets-label">CUDA M4 sizes:</span>
-                <div id="cuda-presets" class="preset-chips"></div>
-              </div>
-              <p id="qubit-error" class="field-error" role="alert" hidden></p>
+            <label class="radio-row">
+              <input id="source-qasm" type="radio" name="circuit-source" value="qasm" checked>
+              <span>QASM</span>
+            </label>
+            <div id="example-wrap" class="source-sub">
+              <select id="example-select" aria-label="QASM example"></select>
+              <p id="example-description" class="example-desc"></p>
             </div>
           </div>
 
           <div class="rail-group">
             <p class="section-label">Parameters</p>
-            <div class="field field-num">
-              <label for="shots-input">Shots <span class="label-sub">(0 = none)</span></label>
-              <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="shots-error">
-              <span id="shots-error" class="field-error" role="alert" hidden></span>
+            <div class="field-row">
+              <label for="qubit-input">Qubits</label>
+              <input id="qubit-input" type="number" step="1" inputmode="numeric" aria-describedby="qubit-memory qubit-error">
+              <span id="qubit-memory" class="field-sub mono"></span>
+              <span id="qubit-error" class="field-error-msg" role="alert" hidden></span>
             </div>
 
-            <div class="field field-num">
+            <div class="field-row">
+              <label for="shots-input">Shots</label>
+              <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="shots-error shots-limit-note">
+              <span id="shots-error" class="field-error-msg" role="alert" hidden></span>
+              <span id="shots-limit-note" class="field-note field-sub" role="status" hidden></span>
+            </div>
+
+            <div class="field-row">
               <label for="seed-input">Seed</label>
               <input id="seed-input" type="number" step="1" value="7" inputmode="numeric" aria-describedby="seed-error">
-              <span id="seed-error" class="field-error" role="alert" hidden></span>
+              <span id="seed-error" class="field-error-msg" role="alert" hidden></span>
+            </div>
+
+            <div class="field-row">
+              <label for="reps-input">Reps</label>
+              <input id="reps-input" type="number" step="1" inputmode="numeric" aria-describedby="reps-error">
+              <span id="reps-error" class="field-error-msg" role="alert" hidden></span>
+            </div>
+
+            <div class="field-row">
+              <label for="warmup-input">Warm-up</label>
+              <input id="warmup-input" type="number" step="1" inputmode="numeric" aria-describedby="warmup-error">
+              <span id="warmup-error" class="field-error-msg" role="alert" hidden></span>
             </div>
           </div>
 
           <div class="rail-group">
             <div class="run-actions">
-              <button id="run-btn" type="button" class="btn-primary">Run circuit</button>
+              <button id="run-btn" type="button" class="btn-primary">Run</button>
               <button id="bench-btn" type="button" class="btn-secondary">Benchmark</button>
               <button id="cancel-btn" type="button" class="btn-secondary" disabled>Cancel</button>
             </div>
             <p id="run-status" class="run-status" role="status" aria-live="polite" hidden></p>
-            <p id="shots-limit-note" class="field-note" role="status" hidden></p>
 
             <div id="large-qubit-confirm" class="confirm-banner" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" hidden>
               <div class="confirm-copy">
@@ -97,17 +107,13 @@
         </aside>
 
         <div class="main-col">
-          <div id="capture-header" class="capture-header">
-            OpenQASM 2.0 · f32 state vector
-          </div>
+          <div id="capture-header" class="capture-header">Initializing…</div>
 
           <div id="cpu-notice" class="notice" role="status" hidden>
             <p>
-              <strong>CPU reference mode:</strong> This page is running on the JavaScript CPU engine
-              (up to <span id="cpu-max-qubits">—</span> qubits).
-              <span id="cpu-notice-reason">WebGPU is not active in this build or browser.</span>
+              <span id="cpu-notice-text"></span>
               <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility"
-                 target="_blank" rel="noopener noreferrer">Learn about WebGPU browser support</a>.
+                 target="_blank" rel="noopener noreferrer">WebGPU browser support</a>
             </p>
           </div>
 
@@ -118,7 +124,7 @@
             </div>
           </div>
 
-          <section class="panel editor-panel" aria-labelledby="editor-heading">
+          <section id="editor-panel" class="panel editor-panel" aria-labelledby="editor-heading">
             <div class="panel-head">
               <h2 id="editor-heading" class="section-label">QASM Editor</h2>
               <span class="shortcut-hint">Ctrl/⌘ + Enter to run</span>
@@ -141,9 +147,9 @@
                 wrap="off"
               ></textarea>
             </div>
-
-            <div id="error-panel" class="error-panel" role="alert" hidden></div>
           </section>
+
+          <div id="error-panel" class="error-panel error-bar" role="alert" hidden></div>
 
           <section class="panel" aria-labelledby="telemetry-heading">
             <div class="panel-head">
