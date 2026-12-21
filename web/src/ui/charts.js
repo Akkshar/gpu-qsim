@@ -165,3 +165,54 @@ export function renderDotStrip(sortedValues, stats, domain, formatValue) {
 
   return svg;
 }
+
+/** Hard upper bound on bars rendered by any histogram or counts chart. */
+export const MAX_BARS = 32;
+
+/** @typedef {{ label: string, value: number, valueText: string, ariaLabel: string, fillClass?: string }} BarItem */
+
+/** Render a bounded list of horizontal SVG bars (`createElementNS` + presentation attributes only).
+ *  @param {BarItem[]} items
+ *  @param {{ maxBars?: number, maxValue?: number }} [opts]
+ *  @returns {DocumentFragment} */
+export function renderHistogram(items, opts = {}) {
+  const maxBars = Math.max(0, opts.maxBars ?? MAX_BARS);
+  const shown = items.slice(0, maxBars);
+  const maxValue = opts.maxValue ?? Math.max(...shown.map((item) => item.value), 1e-12);
+  const frag = document.createDocumentFragment();
+
+  for (const item of shown) {
+    const row = document.createElement('div');
+    row.className = 'hist-row';
+
+    const label = document.createElement('code');
+    label.className = 'hist-label';
+    label.textContent = item.label;
+
+    const svg = svgEl('svg', {
+      class: 'hist-bar-svg',
+      viewBox: '0 0 100 10',
+      preserveAspectRatio: 'none',
+      role: 'img',
+      'aria-label': item.ariaLabel,
+    });
+    svg.appendChild(svgEl('rect', { class: 'hist-bar-bg', x: 0, y: 0, width: 100, height: 10 }));
+    const pct = item.value > 0 ? Math.max(0.8, Math.min(100, (item.value / maxValue) * 100)) : 0;
+    svg.appendChild(svgEl('rect', {
+      class: item.fillClass ? `hist-bar-fill ${item.fillClass}` : 'hist-bar-fill',
+      x: 0,
+      y: 0,
+      width: pct.toFixed(2),
+      height: 10,
+    }));
+
+    const value = document.createElement('span');
+    value.className = 'hist-value';
+    value.textContent = item.valueText;
+
+    row.append(label, svg, value);
+    frag.appendChild(row);
+  }
+
+  return frag;
+}

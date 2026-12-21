@@ -1,6 +1,6 @@
 // @ts-check
 
-import { formatMs } from './render.js';
+import { formatMs } from './format.js';
 
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
 /** @typedef {import('../engine/api.js').FusionInfo} FusionInfo */

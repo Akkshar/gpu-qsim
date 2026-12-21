@@ -2,7 +2,7 @@
 
 import { BENCH_FAMILIES, BENCHMARK_LIMITS, OPT_IN_QUBITS, stateBytes } from '../engine/api.js';
 import { EXAMPLES } from './examples.js';
-import { formatByteSize } from './render.js';
+import { formatByteSize } from './format.js';
 import { canOptIn } from './session.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */

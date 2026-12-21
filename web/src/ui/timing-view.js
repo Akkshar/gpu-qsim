@@ -2,7 +2,7 @@
 
 import { BENCH_FAMILIES, pairReference } from '../engine/api.js';
 import { dotStripDomain, renderDotStrip } from './charts.js';
-import { formatMs } from './render.js';
+import { formatMs } from './format.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkResult} BenchmarkResult */

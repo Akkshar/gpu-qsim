@@ -167,11 +167,17 @@
             <p id="benchmark-only-text" class="benchmark-notice-body"></p>
           </section>
 
-          <section class="panel results-panel" aria-label="Results">
-            <div class="results-split">
+          <section id="results-panel" class="panel results-panel" aria-labelledby="results-heading">
+            <div class="panel-head">
+              <h2 id="results-heading" class="section-label">Results</h2>
+              <span id="results-meta" class="section-meta"></span>
+            </div>
+            <p id="results-previous-note" class="timing-note" hidden></p>
+
+            <div id="results-split" class="results-split">
               <section id="histogram-section" class="subpanel" aria-labelledby="histogram-heading">
                 <div class="panel-head">
-                  <h2 id="histogram-heading" class="section-label">State Probabilities</h2>
+                  <h3 id="histogram-heading" class="section-label">Top states</h3>
                   <span id="histogram-meta" class="hint"></span>
                 </div>
                 <div id="histogram" class="histogram"></div>
@@ -179,29 +185,15 @@
 
               <section id="amplitudes-section" class="subpanel" aria-labelledby="amplitudes-heading">
                 <div class="panel-head">
-                  <h2 id="amplitudes-heading" class="section-label">Top Amplitudes</h2>
-                  <span class="hint">Sorted by probability</span>
+                  <h3 id="amplitudes-heading" class="section-label">Amplitudes</h3>
                 </div>
-                <div id="amplitudes-table-wrap" class="table-wrap" hidden>
-                  <table class="amp-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">State</th>
-                        <th scope="col" class="num">Probability</th>
-                        <th scope="col" class="num">Re</th>
-                        <th scope="col" class="num">Im</th>
-                      </tr>
-                    </thead>
-                    <tbody id="amplitudes-tbody"></tbody>
-                  </table>
-                </div>
-                <p id="amplitudes-empty" class="empty-note">Run a circuit to inspect the top amplitudes.</p>
+                <div id="amplitudes-view" class="vtable-root"></div>
               </section>
             </div>
 
             <section id="counts-section" class="subpanel counts-subpanel" aria-labelledby="counts-heading" hidden>
               <div class="panel-head">
-                <h2 id="counts-heading" class="section-label">Sampled Counts</h2>
+                <h3 id="counts-heading" class="section-label">Sampled counts</h3>
                 <span id="counts-meta" class="hint"></span>
               </div>
               <div id="counts-body" class="histogram"></div>

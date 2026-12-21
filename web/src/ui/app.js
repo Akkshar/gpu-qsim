@@ -8,14 +8,8 @@ import { createEditor, estimateDeclaredQubits } from './editor.js';
 import { createRail } from './rail.js';
 import { canOptIn, createSession, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
-import {
-  formatByteSize,
-  renderAmplitudeTable,
-  renderBenchmarkOnlyNotice,
-  renderCounts,
-  renderHistogram,
-  renderIdlePanels,
-} from './render.js';
+import { formatByteSize } from './format.js';
+import { createResultsView } from './results-view.js';
 import { renderTimingView, setTimingDimmed } from './timing-view.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
@@ -94,19 +88,22 @@ async function main() {
   const cancelLargeBtn = /** @type {HTMLButtonElement} */ (byId('cancel-large-btn'));
   const telemetryEl = byId('telemetry');
   const timingMetaEl = byId('timing-meta');
-  const benchmarkOnlyPanelEl = byId('benchmark-only-panel');
-  const benchmarkOnlyMetaEl = byId('benchmark-only-meta');
-  const benchmarkOnlyTextEl = byId('benchmark-only-text');
-  const histogramSectionEl = byId('histogram-section');
-  const histogramMetaEl = byId('histogram-meta');
-  const histogramEl = byId('histogram');
-  const countsSectionEl = byId('counts-section');
-  const countsMetaEl = byId('counts-meta');
-  const countsBodyEl = byId('counts-body');
-  const amplitudesSectionEl = byId('amplitudes-section');
-  const amplitudesTableWrapEl = byId('amplitudes-table-wrap');
-  const amplitudesTbodyEl = byId('amplitudes-tbody');
-  const amplitudesEmptyEl = byId('amplitudes-empty');
+  const resultsView = createResultsView({
+    resultsPanel: byId('results-panel'),
+    resultsMeta: byId('results-meta'),
+    previousNote: byId('results-previous-note'),
+    benchmarkOnlyPanel: byId('benchmark-only-panel'),
+    benchmarkOnlyMeta: byId('benchmark-only-meta'),
+    benchmarkOnlyText: byId('benchmark-only-text'),
+    resultsSplit: byId('results-split'),
+    histogramMeta: byId('histogram-meta'),
+    histogram: byId('histogram'),
+    amplitudesHeading: byId('amplitudes-heading'),
+    amplitudesView: byId('amplitudes-view'),
+    countsSection: byId('counts-section'),
+    countsMeta: byId('counts-meta'),
+    countsBody: byId('counts-body'),
+  });
 
   const urlParams = new URLSearchParams(window.location.search);
   const forceCpu = urlParams.has('cpu')
@@ -119,6 +116,8 @@ async function main() {
   let lastBenchmarkQubits = null;
   /** @type {{ qubits: number, targetCap: number, action: 'run' | 'benchmark' } | null} */
   let pendingLargeConfirm = null;
+  /** @type {string | null} */
+  let lastRunSource = null;
   /** @type {TimingState} */
   let lastTiming = { kind: 'empty' };
 
@@ -179,16 +178,7 @@ async function main() {
     deviceLostNoticeEl.hidden = false;
 
     setTiming({ kind: 'lost' });
-    renderBenchmarkOnlyNotice(benchmarkOnlyPanelEl, benchmarkOnlyMetaEl, benchmarkOnlyTextEl, info, null, 0);
-    countsSectionEl.hidden = true;
-    histogramSectionEl.hidden = false;
-    amplitudesSectionEl.hidden = false;
-    renderIdlePanels(
-      histogramEl, histogramMetaEl, amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl,
-      'Device lost',
-      'WebGPU device was lost. Click "Restart engine" above to create a fresh engine.',
-      'No amplitudes — click "Restart engine" to continue.',
-    );
+    resultsView.renderIdle('Device lost', 'WebGPU device was lost. Click "Restart engine" above to create a fresh engine.');
   };
 
   /** @param {EngineInfo} info */
@@ -324,12 +314,13 @@ async function main() {
     }
     const started = performance.now();
     try {
-      /** @type {{ shots?: number, seed?: number, readback: boolean }} */
-      const opts = { readback: n <= info.maxTopQubits };
+      /** @type {{ shots?: number, seed?: number, readback: boolean, amplitudes: boolean }} */
+      const opts = { readback: n <= info.maxTopQubits, amplitudes: true };
       if (samplingAllowed && vals.shotsProvided) opts.shots = vals.shots;
       if (samplingAllowed && vals.seedProvided) opts.seed = vals.seed;
 
       const result = await session.run(circuit, opts);
+      lastRunSource = source;
       store.setState({
         lastResult: result,
         capture: {
@@ -342,16 +333,7 @@ async function main() {
         },
       });
       setTiming({ kind: 'run', info, circuit, result });
-      renderBenchmarkOnlyNotice(benchmarkOnlyPanelEl, benchmarkOnlyMetaEl, benchmarkOnlyTextEl, info, result, requestedShots);
-
-      const hasTop = result.top.length > 0;
-      histogramSectionEl.hidden = !hasTop;
-      amplitudesSectionEl.hidden = !hasTop;
-      if (hasTop) {
-        renderHistogram(histogramEl, histogramMetaEl, result);
-        renderAmplitudeTable(amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl, result);
-      }
-      renderCounts(countsSectionEl, countsMetaEl, countsBodyEl, result, samplingAllowed ? requestedShots : 0, vals.seed);
+      resultsView.renderResult(info, result, samplingAllowed ? requestedShots : 0, vals.seed);
       rail.setStatus(`Done in ${((performance.now() - started) / 1000).toFixed(2)} s.`);
     } catch (err) {
       if (isDeviceLostError(err) || session.getInfo().lost) return;
@@ -431,6 +413,9 @@ async function main() {
         },
       });
       setTiming({ kind: 'benchmark', info, family: matchedFamily, result, warmup });
+      if (lastRunSource !== null && lastRunSource !== source) {
+        resultsView.setPrevious(true, 'Results from the previous run; the circuit has changed since.');
+      }
       rail.setStatus(`Done in ${((performance.now() - started) / 1000).toFixed(2)} s.`);
     } catch (err) {
       if (isDeviceLostError(err) || session.getInfo().lost) return;
@@ -548,15 +533,8 @@ async function main() {
       rail.setStatus('Engine restarted.');
       const parsed = session.parse(editor.getValue());
       rail.setCircuitQubits(parsed.circuit?.numQubits ?? estimateDeclaredQubits(editor.getValue()));
-      countsSectionEl.hidden = true;
-      histogramSectionEl.hidden = false;
-      amplitudesSectionEl.hidden = false;
-      renderIdlePanels(
-        histogramEl, histogramMetaEl, amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl,
-        'Ready',
-        'Engine restarted. Choose a circuit and press Run (Ctrl+Enter).',
-        'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
-      );
+      lastRunSource = null;
+      resultsView.renderIdle('Ready', 'Engine restarted. Choose a circuit and press Run (Ctrl+Enter).');
     } catch (err) {
       deviceLostTextEl.textContent = `Failed to restart engine: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
@@ -575,12 +553,7 @@ async function main() {
   rail.setSource('qasm');
   editor.setVisible(true);
   loadExample(EXAMPLES[0].id);
-  renderIdlePanels(
-    histogramEl, histogramMetaEl, amplitudesTableWrapEl, amplitudesTbodyEl, amplitudesEmptyEl,
-    'Empty',
-    'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
-    'Not run yet. Choose a circuit and press Run (Ctrl+Enter).',
-  );
+  resultsView.renderIdle('Empty', 'Not run yet. Choose a circuit and press Run (Ctrl+Enter).');
 }
 
 main().catch((err) => {
