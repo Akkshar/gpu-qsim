@@ -596,6 +596,73 @@ select:disabled {
 
 input[type="number"][aria-invalid="true"] {
   border-color: var(--error-border);
+  background: var(--error-bg);
+}
+
+.radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.radio-row input[type="radio"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.source-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 20px;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.field-row label {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.field-row input[type="number"] {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.field-sub {
+  grid-column: 2;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: -2px;
+}
+
+.field-error-msg {
+  grid-column: 2;
+  font-size: 11.5px;
+  color: var(--error-text);
+  margin-top: -2px;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.error-panel.error-bar {
+  margin: 0;
+  border-width: 0 0 1px 0;
+  border-radius: 0;
+  padding: 8px 16px;
 }
 
 .editor-shell.is-error {
