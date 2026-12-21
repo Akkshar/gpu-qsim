@@ -12,16 +12,16 @@ import {
   formatByteSize,
   renderAmplitudeTable,
   renderBenchmarkOnlyNotice,
-  renderBenchmarkResult,
   renderCounts,
   renderHistogram,
   renderIdlePanels,
-  renderTelemetry,
 } from './render.js';
+import { renderTimingView, setTimingDimmed } from './timing-view.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkProgress} BenchmarkProgress */
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
+/** @typedef {import('./timing-view.js').TimingState} TimingState */
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -31,17 +31,26 @@ function byId(id) {
 }
 
 /** Resolve after the browser paints the next frame so progress updates stay outside timed reps.
+ *  Two animation frames ensure layout and paint commit before the engine times the next repetition.
  *  @returns {Promise<void>} */
 function waitNextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
 /** @param {BenchmarkProgress} p @returns {string} */
 function formatProgress(p) {
   const secs = (p.elapsedMs / 1000).toFixed(1);
   return p.phase === 'warmup'
-    ? `Warm-up ${p.rep}/${p.reps} · ${secs} s`
+    ? `warm-up ${p.rep}/${p.reps} · ${secs} s`
     : `rep ${p.rep}/${p.reps} · ${secs} s`;
+}
+
+/** @param {BenchmarkProgress | null} p @returns {string} */
+function formatCancelledAt(p) {
+  if (!p) return 'Cancelled before first repetition';
+  return p.phase === 'warmup'
+    ? `Cancelled at warm-up ${p.rep}/${p.reps}`
+    : `Cancelled at rep ${p.rep}/${p.reps}`;
 }
 
 /** @param {BenchFamily} family @param {number} qubits @param {EngineInfo} info @returns {string} */
@@ -84,7 +93,7 @@ async function main() {
   const confirmLargeBtn = /** @type {HTMLButtonElement} */ (byId('confirm-large-btn'));
   const cancelLargeBtn = /** @type {HTMLButtonElement} */ (byId('cancel-large-btn'));
   const telemetryEl = byId('telemetry');
-  const cudaComparisonEl = byId('cuda-comparison');
+  const timingMetaEl = byId('timing-meta');
   const benchmarkOnlyPanelEl = byId('benchmark-only-panel');
   const benchmarkOnlyMetaEl = byId('benchmark-only-meta');
   const benchmarkOnlyTextEl = byId('benchmark-only-text');
@@ -110,6 +119,14 @@ async function main() {
   let lastBenchmarkQubits = null;
   /** @type {{ qubits: number, targetCap: number, action: 'run' | 'benchmark' } | null} */
   let pendingLargeConfirm = null;
+  /** @type {TimingState} */
+  let lastTiming = { kind: 'empty' };
+
+  /** @param {TimingState} next */
+  const setTiming = (next) => {
+    lastTiming = next;
+    renderTimingView(telemetryEl, timingMetaEl, next);
+  };
 
   store.subscribe((state, prev) => {
     if (state.capture && state.capture !== prev.capture) {
@@ -161,8 +178,7 @@ async function main() {
     deviceLostTextEl.textContent = `${summary}. Click "Restart engine" to create a fresh GPU device.`;
     deviceLostNoticeEl.hidden = false;
 
-    renderTelemetry(telemetryEl, info, null, null);
-    renderBenchmarkResult(cudaComparisonEl, info, null, null);
+    setTiming({ kind: 'lost' });
     renderBenchmarkOnlyNotice(benchmarkOnlyPanelEl, benchmarkOnlyMetaEl, benchmarkOnlyTextEl, info, null, 0);
     countsSectionEl.hidden = true;
     histogramSectionEl.hidden = false;
@@ -194,7 +210,7 @@ async function main() {
     }
 
     rail.bindInfo(info, true);
-    renderTelemetry(telemetryEl, info, null, null);
+    setTiming({ kind: 'empty' });
   };
 
   const session = createSession({
@@ -303,6 +319,9 @@ async function main() {
       : 0;
 
     editor.clearError();
+    if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
+      setTimingDimmed(telemetryEl, true);
+    }
     const started = performance.now();
     try {
       /** @type {{ shots?: number, seed?: number, readback: boolean }} */
@@ -322,8 +341,7 @@ async function main() {
           fusion: result.fusion,
         },
       });
-      renderTelemetry(telemetryEl, info, circuit, result);
-      renderBenchmarkResult(cudaComparisonEl, info, null, null);
+      setTiming({ kind: 'run', info, circuit, result });
       renderBenchmarkOnlyNotice(benchmarkOnlyPanelEl, benchmarkOnlyMetaEl, benchmarkOnlyTextEl, info, result, requestedShots);
 
       const hasTop = result.top.length > 0;
@@ -340,8 +358,14 @@ async function main() {
       const message = err instanceof Error ? err.message : String(err);
       if (isAbortError(err)) {
         rail.setStatus('Run cancelled.');
+        if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
+          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, note: 'Run cancelled' });
+        } else {
+          setTiming({ kind: 'empty', note: 'Run cancelled' });
+        }
         return;
       }
+      setTimingDimmed(telemetryEl, false);
       if (err instanceof RangeError) {
         if (/^shots\b/i.test(message)) rail.setFieldError('shots', message);
         else if (/^seed\b/i.test(message)) rail.setFieldError('seed', message);
@@ -377,7 +401,10 @@ async function main() {
     editor.clearError();
     /** @type {BenchmarkProgress | null} */
     let lastProgress = null;
-    rail.setStatus(`Benchmarking ${famLabel} ${n}q · starting…`);
+    if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
+      setTimingDimmed(telemetryEl, true);
+    }
+    rail.setStatus(`Running ${famLabel} ${n}q · starting…`);
 
     const started = performance.now();
     try {
@@ -386,7 +413,7 @@ async function main() {
         warmup,
         onProgress: async (p) => {
           lastProgress = p;
-          rail.setStatus(`Benchmarking ${famLabel} ${n}q · ${formatProgress(p)}`);
+          rail.setStatus(`Running ${famLabel} ${n}q · ${formatProgress(p)}`);
           await waitNextFrame();
         },
       });
@@ -403,20 +430,22 @@ async function main() {
           fusion: result.fusion,
         },
       });
-      renderBenchmarkResult(cudaComparisonEl, info, matchedFamily, result, { warmup });
+      setTiming({ kind: 'benchmark', info, family: matchedFamily, result, warmup });
       rail.setStatus(`Done in ${((performance.now() - started) / 1000).toFixed(2)} s.`);
     } catch (err) {
       if (isDeviceLostError(err) || session.getInfo().lost) return;
       const message = err instanceof Error ? err.message : String(err);
       if (isAbortError(err)) {
-        const where = lastProgress
-          ? (lastProgress.phase === 'warmup'
-            ? `during warm-up ${lastProgress.rep}/${lastProgress.reps}`
-            : `at rep ${lastProgress.rep}/${lastProgress.reps}`)
-          : 'before first repetition';
-        rail.setStatus(`Cancelled ${where}.`);
+        const cancelMsg = formatCancelledAt(lastProgress);
+        rail.setStatus(cancelMsg);
+        if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
+          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, note: cancelMsg });
+        } else {
+          setTiming({ kind: 'empty', note: cancelMsg });
+        }
         return;
       }
+      setTimingDimmed(telemetryEl, false);
       if (err instanceof RangeError) {
         if (/^reps\b/i.test(message)) rail.setFieldError('reps', message);
         else if (/^warmup\b/i.test(message)) rail.setFieldError('warmup', message);
