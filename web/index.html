@@ -151,12 +151,12 @@
 
           <div id="error-panel" class="error-panel error-bar" role="alert" hidden></div>
 
-          <section class="panel" aria-labelledby="telemetry-heading">
+          <section id="timing-section" class="panel" aria-labelledby="telemetry-heading">
             <div class="panel-head">
-              <h2 id="telemetry-heading" class="section-label">Timing &amp; Engine Info</h2>
+              <h2 id="telemetry-heading" class="section-label">Timing</h2>
+              <span id="timing-meta" class="section-meta"></span>
             </div>
-            <div id="telemetry" class="telemetry-grid"></div>
-            <div id="cuda-comparison" class="cuda-compare" hidden></div>
+            <div id="telemetry" class="timing-view"></div>
           </section>
 
           <section id="benchmark-only-panel" class="panel benchmark-notice" role="status" hidden>
