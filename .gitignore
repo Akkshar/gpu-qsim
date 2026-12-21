@@ -12,3 +12,6 @@ bench/results/
 bench/circuits/
 tests/failures/
 node_modules/
+
+# Scratch files the coding agents write (review notes, issue and PR bodies)
+.agent-notes/
