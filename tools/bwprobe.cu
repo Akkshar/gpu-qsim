@@ -7,12 +7,12 @@
 // Buffer size defaults to a 28-qubit complex64 state (2^28 * 8 B = 2 GiB). Pass a qubit count to
 // change it:  bwprobe 24
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+
+#include "qsim/gpu_runtime.hpp"
 
 #define CHECK(call)                                                                    \
   do {                                                                                 \
@@ -74,12 +74,22 @@ int main(int argc, char** argv) {
   int mem_clock_khz = 0, bus_width = 0;
   CHECK(cudaDeviceGetAttribute(&mem_clock_khz, cudaDevAttrMemoryClockRate, 0));
   CHECK(cudaDeviceGetAttribute(&bus_width, cudaDevAttrGlobalMemoryBusWidth, 0));
-  // Memory clock is reported as the base clock; GDDR6 transfers 2x per reported clock here.
-  const double spec_gbs = 2.0 * mem_clock_khz * 1e3 * (bus_width / 8) / 1e9;
+  // Memory clock is reported as the base clock; GDDR6 transfers 2x per reported clock here. On MI300X
+  // (HBM3, 8192-bit bus, 1300 MHz) it takes 4x to get AMD's published 5.3 TB/s.
+#ifdef __HIP_PLATFORM_AMD__
+  const double transfers_per_clock = 4.0;
+#else
+  const double transfers_per_clock = 2.0;
+#endif
+  const double spec_gbs = transfers_per_clock * mem_clock_khz * 1e3 * (bus_width / 8) / 1e9;
   size_t free_b = 0, total_b = 0;
   CHECK(cudaMemGetInfo(&free_b, &total_b));
 
+#ifdef __HIP_PLATFORM_AMD__
+  std::printf("GPU            %s (%s, %d CUs)\n", p.name, p.gcnArchName, p.multiProcessorCount);
+#else
   std::printf("GPU            %s (sm_%d%d, %d SMs)\n", p.name, p.major, p.minor, p.multiProcessorCount);
+#endif
   std::printf("Memory         %.2f GiB total, %.2f GiB free, %d-bit bus\n", total_b / 1073741824.0,
               free_b / 1073741824.0, bus_width);
   std::printf("Spec peak      %.0f GB/s (from driver-reported clock)\n", spec_gbs);

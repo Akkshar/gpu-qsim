@@ -5,7 +5,6 @@
 // 0 at each target/control position (ascending) and OR-ing in the control mask. No thread ever
 // skips work, and consecutive threads touch consecutive indices wherever the low bits allow.
 
-#include <cuda_runtime.h>
 #include <thrust/binary_search.h>
 #include <thrust/device_vector.h>
 #include <thrust/execution_policy.h>
@@ -16,13 +15,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cuda/std/functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "qsim/bits.hpp"
 #include "qsim/cuda_statevector.hpp"
+#include "qsim/gpu_runtime.hpp"  // CUDA, or HIP under the same names; after Thrust
 #include "qsim/random.hpp"
 
 namespace qsim {
@@ -398,7 +397,7 @@ void CudaStateVector<T>::upload(std::span<const amp_t> amps) {
 template <class T>
 double CudaStateVector<T>::norm_squared() const {
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
-  return thrust::transform_reduce(thrust::device, a, a + size(), NormSq<T>{}, 0.0, cuda::std::plus<double>{});
+  return thrust::transform_reduce(thrust::device, a, a + size(), NormSq<T>{}, 0.0, gpu::plus<double>{});
 }
 
 template <class T>
@@ -421,7 +420,7 @@ std::vector<std::uint64_t> CudaStateVector<T>::sample(int shots, std::uint64_t s
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
   thrust::device_vector<double> cdf(size());
   thrust::transform_inclusive_scan(thrust::device, a, a + size(), cdf.begin(), NormSq<T>{},
-                                   cuda::std::plus<double>{});
+                                   gpu::plus<double>{});
   const double total = cdf.back();
   if (!(total > 0.0)) throw std::runtime_error("CudaStateVector::sample: state has zero norm");
 
@@ -447,7 +446,7 @@ int CudaStateVector<T>::measure(int qubit, std::mt19937_64& rng) {
   const double total = norm_squared();
   const double p1 = thrust::transform_reduce(thrust::device, thrust::counting_iterator<std::uint64_t>(0),
                                              thrust::counting_iterator<std::uint64_t>(size()),
-                                             NormSqIfBit<T>{a, bit}, 0.0, cuda::std::plus<double>{});
+                                             NormSqIfBit<T>{a, bit}, 0.0, gpu::plus<double>{});
   const double p0 = total - p1;
   const double p0n = total > 0.0 ? p0 / total : 0.0;
 

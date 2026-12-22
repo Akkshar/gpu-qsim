@@ -186,7 +186,7 @@ int usage() {
                "usage: qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]\n"
                "                [--kernel auto|shuffle|direct] [--shots N] [--seed S] [--reps N]\n"
                "                [--dump out.bin] [--profile-ops]\n"
-               "  --gpu        run on the CUDA backend (default: CPU reference)\n"
+               "  --gpu        run on the GPU backend (default: CPU reference)\n"
                "  --fuse K     merge gates into dense blocks of at most K qubits (1..6)\n"
                "  --fuse-mode  best (default) | commute | inorder\n"
                "  --kernel     GPU kernel for 2-5 target ops: warp-shuffle or direct (default auto)\n"
@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
       if (f32) run<qsim::CudaStateVector<float>>(c, o, input_ops);
       else run<qsim::CudaStateVector<double>>(c, o, input_ops);
 #else
-      throw std::runtime_error("this build has no CUDA backend (configure with QSIM_ENABLE_CUDA=ON)");
+      throw std::runtime_error("this build has no GPU backend (configure with QSIM_ENABLE_CUDA=ON or QSIM_ENABLE_HIP=ON)");
 #endif
     } else {
       if (f32) run<qsim::CpuStateVector<float>>(c, o, input_ops);

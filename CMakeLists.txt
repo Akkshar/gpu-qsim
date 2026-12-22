@@ -6,6 +6,10 @@ cmake_minimum_required(VERSION 3.28)
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES 86)
 endif()
+# Same for the HIP build: MI300X = CDNA3 = gfx942.
+if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
+  set(CMAKE_HIP_ARCHITECTURES gfx942)
+endif()
 
 project(gpu_qsim LANGUAGES CXX)
 
@@ -15,16 +19,23 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # library) on Linux, which fails with "relocation ... in read-only section" otherwise.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# AMD GPUs: the same .cu files compiled as HIP (see include/qsim/gpu_runtime.hpp). Off by default, and
+# instead of CUDA rather than next to it: both backends define the same CudaStateVector class.
+option(QSIM_ENABLE_HIP "Build the GPU backend for AMD GPUs through HIP" OFF)
+
 # CUDA is optional so the CPU reference, parser, fusion and their tests build anywhere (CI runners
 # have no GPU). Default: on if a CUDA compiler is found.
 include(CheckLanguage)
 check_language(CUDA)
-if(CMAKE_CUDA_COMPILER)
+if(CMAKE_CUDA_COMPILER AND NOT QSIM_ENABLE_HIP)
   set(_qsim_cuda_default ON)
 else()
   set(_qsim_cuda_default OFF)
 endif()
 option(QSIM_ENABLE_CUDA "Build the CUDA backend" ${_qsim_cuda_default})
+if(QSIM_ENABLE_CUDA AND QSIM_ENABLE_HIP)
+  message(FATAL_ERROR "QSIM_ENABLE_CUDA and QSIM_ENABLE_HIP can't both be ON: use one build directory per backend")
+endif()
 
 if(QSIM_ENABLE_CUDA)
   enable_language(CUDA)
@@ -70,10 +81,31 @@ if(QSIM_ENABLE_CUDA)
 
   # M0: memory-bandwidth probe — measures the practical DRAM ceiling the simulator is scored against.
   add_executable(bwprobe tools/bwprobe.cu)
+  target_include_directories(bwprobe PRIVATE include)
 endif()
 
+# ---- HIP backend: the same sources for AMD GPUs ----
+if(QSIM_ENABLE_HIP)
+  enable_language(HIP)
+  set(CMAKE_HIP_STANDARD 20)
+  set(CMAKE_HIP_STANDARD_REQUIRED ON)
+  find_package(rocthrust REQUIRED CONFIG)
+  set_source_files_properties(src/cuda/statevector.cu tools/bwprobe.cu PROPERTIES LANGUAGE HIP)
+  # Same target name and QSIM_HAS_CUDA (= "the GPU class is available") as the CUDA backend, so the
+  # CLI, tests and bindings don't need to know which one they got.
+  add_library(qsim_cuda STATIC src/cuda/statevector.cu)
+  target_link_libraries(qsim_cuda PUBLIC qsim_core PRIVATE roc::rocthrust)
+  target_compile_definitions(qsim_cuda PUBLIC QSIM_HAS_CUDA=1)
+  target_compile_options(qsim_cuda PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-Wall>)
+
+  add_executable(bwprobe tools/bwprobe.cu)
+  target_include_directories(bwprobe PRIVATE include)
+  target_link_libraries(bwprobe PRIVATE roc::rocthrust)
+endif()
+set(QSIM_GPU_LIB $<$<OR:$<BOOL:${QSIM_ENABLE_CUDA}>,$<BOOL:${QSIM_ENABLE_HIP}>>:qsim_cuda>)
+
 add_executable(qsim_cli tools/qsim_cli.cpp)
-target_link_libraries(qsim_cli PRIVATE qsim_core $<$<BOOL:${QSIM_ENABLE_CUDA}>:qsim_cuda>)
+target_link_libraries(qsim_cli PRIVATE qsim_core ${QSIM_GPU_LIB})
 
 # ---- Python bindings (M5): nanobind, found via `python -m nanobind --cmake_dir` ----
 option(QSIM_BUILD_PYTHON "Build the qsim Python module (needs nanobind installed in Python_EXECUTABLE)" OFF)
@@ -83,7 +115,7 @@ if(QSIM_BUILD_PYTHON)
                   OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT)
   find_package(nanobind CONFIG REQUIRED)
   nanobind_add_module(_qsim python/src/bindings.cpp)
-  target_link_libraries(_qsim PRIVATE qsim_core $<$<BOOL:${QSIM_ENABLE_CUDA}>:qsim_cuda>)
+  target_link_libraries(_qsim PRIVATE qsim_core ${QSIM_GPU_LIB})
   # Drop the built module straight into the package directory (python/qsim/).
   set_target_properties(_qsim PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/python/qsim"
@@ -106,11 +138,10 @@ if(QSIM_BUILD_TESTS)
     tests/test_qasm.cpp
     tests/test_statevector.cpp
     tests/test_fusion.cpp)
-  if(QSIM_ENABLE_CUDA)
-    target_sources(qsim_tests PRIVATE tests/test_cuda.cpp)  # [cuda] tests need an NVIDIA GPU
+  if(QSIM_ENABLE_CUDA OR QSIM_ENABLE_HIP)
+    target_sources(qsim_tests PRIVATE tests/test_cuda.cpp)  # [cuda] tests need a GPU
   endif()
-  target_link_libraries(qsim_tests PRIVATE qsim_core $<$<BOOL:${QSIM_ENABLE_CUDA}>:qsim_cuda>
-                        Catch2::Catch2WithMain)
+  target_link_libraries(qsim_tests PRIVATE qsim_core ${QSIM_GPU_LIB} Catch2::Catch2WithMain)
 
   enable_testing()
   list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)

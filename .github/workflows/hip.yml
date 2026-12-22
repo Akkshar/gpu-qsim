@@ -1,0 +1,51 @@
+# The HIP build for AMD GPUs (MI300X = gfx942). GitHub's runners have no AMD GPU, so this compiles the
+# backend with AMD's compiler and runs the GPU tests in rocjitsu, AMD's functional emulator. That checks
+# results, not speed. See docs/dev-notes/HIP.md.
+name: HIP
+
+on:
+  push:
+    paths: &paths
+      - "CMakeLists.txt"
+      - "include/**"
+      - "src/**"
+      - "tests/*.cpp"
+      - "tools/**"
+      - ".github/workflows/hip.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+env:
+  # AMD's packages instead of its ROCm image: 0.4 GB to download instead of 9.5.
+  ROCM: "10.2"
+  ROCM_PACKAGE: "10.2.0-2"
+
+jobs:
+  hip-gfx942:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install ROCm (compiler, HIP, rocThrust, emulator)
+        run: |
+          sudo mkdir -p -m 0755 /etc/apt/keyrings
+          curl -fsSL https://stable.repo.amd.com/rocm/gpg/packages.gpg | gpg --dearmor | sudo tee /etc/apt/keyrings/amdrocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] https://stable.repo.amd.com/rocm/core/packages/ubuntu2404 stable main" | sudo tee /etc/apt/sources.list.d/amdrocm.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            amdrocm-runtime-dev$ROCM=$ROCM_PACKAGE amdrocm-ccl-dev$ROCM=$ROCM_PACKAGE amdrocm-emulation$ROCM=$ROCM_PACKAGE
+          ls -la /opt/rocm
+          dpkg -L amdrocm-emulation$ROCM | grep -v "/python\|/include\|\.h$" | head -80
+
+      - name: Configure
+        run: |
+          export ROCM_PATH=/opt/rocm/core-$ROCM
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSIM_ENABLE_HIP=ON \
+            -DCMAKE_PREFIX_PATH=$ROCM_PATH -DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++
+
+      - name: Build
+        run: cmake --build build -j 4
