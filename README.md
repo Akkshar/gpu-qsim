@@ -5,6 +5,10 @@
 A state-vector quantum circuit simulator in C++20 and CUDA, built from scratch, optimised with
 Nsight Compute, and benchmarked against Qiskit Aer and NVIDIA cuStateVec.
 
+**[Try it in your browser](https://akkshar.github.io/gpu-qsim/)**: a separate WebGPU version with nothing
+to install. Write or pick a circuit, run it on your own GPU (up to 24 qubits by default), and compare the
+timings with the CUDA results below. Without WebGPU it falls back to a slower CPU engine.
+
 On an RTX 3070 Ti Laptop GPU (8 GB, 358 GB/s measured), single precision, 28 qubits:
 
 | circuit | **gpu-qsim** | NVIDIA cuStateVec (per gate) | Qiskit Aer GPU (cuStateVec backend + Aer fusion) |
@@ -129,6 +133,7 @@ tools/          qsim_cli (run, sample, profile), bwprobe (memory-bandwidth ceili
 python/         nanobind bindings (src/) and the qsim package
 tests/          Catch2 suites, qiskit_check.py (random circuits vs Qiskit), test_python.py
 bench/          circuit generators, sweeps, fusion A/B, M4 benchmark vs Aer/cuStateVec, plots
+web/            the WebGPU version: plain ES modules, no build step (see web/README.md)
 docs/           charts and full benchmark tables
 BENCH.md        measurement log; docs/dev-notes/ the original plan and working notes
 ```
