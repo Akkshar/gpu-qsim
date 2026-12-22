@@ -466,7 +466,8 @@ export function createCompareView(els, deps) {
       addTh('CUDA', 'num');
       addTh('Ratio', 'num');
       const plotTh = addTh('');
-      plotTh.appendChild(makeSpan('Log ratio (above 1: WebGPU took longer)'));
+      plotTh.appendChild(makeSpan('Log ratio '));
+      plotTh.appendChild(makeSpan('(above 1: WebGPU took longer)', 'th-sub'));
       plotTh.appendChild(renderLogRatioHeaderSvg(domain));
       thead.appendChild(headerRow);
       table.appendChild(thead);

@@ -46,9 +46,11 @@ At 1366×768 and wider (the WebGPU numbers in this sketch are placeholders; the 
 
 ### Visual rules
 
-- **Type:** system sans for labels; `ui-monospace, "SF Mono", Menlo, Consolas, monospace` for numbers and QASM; `font-variant-numeric: tabular-nums`; a 13–14 px base size.
-- **Grouping:** spacing and 1 px rules. No cards.
-- **Colour:** neutral greys, one accent (focus, selection, the primary action), and semantic colours only for errors and warnings. Light and dark themes follow `prefers-color-scheme`, and both meet WCAG AA contrast. Colours are CSS custom properties in `web/style.css`.
+Bench instrument look (direction B, picked in #86).
+
+- **Type:** self-hosted `Barlow Condensed` (500, 700) for uppercase silkscreen labels (about three words or fewer), top-bar title, keys and table heads; `DSEG7 Classic` (700) reserved for the main numeric readout window; `ui-monospace, "SF Mono", Menlo, Consolas, monospace` for numbers, QASM and body text; `font-variant-numeric: tabular-nums`; a 13 px base size.
+- **Grouping:** 1 px bracket lines (`<fieldset>`/`<legend>` on the front-panel rail) and 1 px rules. No cards.
+- **Colour:** dark-first graphite chassis (`#2A2C2E`), key face (`#3A3D40`), border (`#868B90`), silkscreen text (`#ECEAE4`), muted text (`#B4B6B2`), amber measure accent (`#F0A500` fill with `#1B2418` ink; `#F0A500` text/line on dark), and reflective LCD grey-green (`#C5CEB8`) with `#1B2418` segment ink. The light theme swaps the chassis to lab grey (`#D8D8D4`), key face to `#E6E6E2`, border to `#6A6E72`, text to `#1B1D1F`, muted text to `#4A4D50`, and accent text/lines to `#7A4F00` (keeping the `#F0A500` fill on keys with a control border, and the `#C5CEB8`/`#1B2418` LCD). Error text is `#FF9A8F` (dark) / `#9E1C12` (light). Themes follow `prefers-color-scheme`; both meet WCAG AA contrast (4.5:1 text, 3:1 borders, controls and focus rings). Colours are CSS custom properties in `web/style.css`, with no hard-coded colours outside tokens.
 - **Shape:** corner radius at most 4 px; no shadows except focus rings and popovers; no decorative icons.
 - **Avoid list:** everything the brief lists (gradients, glass, glows, stock quantum imagery, hero sections, feature cards, pill buttons, emoji, count-up numbers, fade-ins, parallax, shimmer skeletons, fake social proof, hype words). Every UI PR is checked against it.
 - **Copy** says what was measured, on what hardware, and how many times.
