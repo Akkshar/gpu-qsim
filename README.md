@@ -148,3 +148,5 @@ BENCH.md        measurement log; docs/dev-notes/ the original plan and working n
 - No noise models, no mid-circuit measurement or classical control, no custom QASM `gate` definitions.
 - Built and benchmarked on one machine (Windows, CUDA 13.1, sm_86); the CPU parts and tests also
   build on Linux (CI).
+- The AMD (HIP) build has only run in AMD's emulator and through HIP on an NVIDIA GPU, never on a real AMD
+  GPU, and its speed there is unknown.

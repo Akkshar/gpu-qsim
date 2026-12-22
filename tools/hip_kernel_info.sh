@@ -33,4 +33,4 @@ awk '
   /^    \.vgpr_count:/                 { vgprs = $2 }
   /^    \.vgpr_spill_count:/           { spills += $2 }
   /^    \.wavefront_size:/ { printf "%8d %8d %6d %6d %7d %5d  %s\n", args, scratch, vgprs, sgprs, spills, $2, name }
-' "$tmp/info" | "$llvm/llvm-cxxfilt" | sed 's/(anonymous namespace):://g; s/(.*//; s/ void / /' | grep 'qsim::' | sort -k7
+' "$tmp/info" | "$llvm/llvm-cxxfilt" | sed 's/(anonymous namespace):://g; s/(.*//; s/ void / /' | awk '$7 ~ /^qsim::/' | sort -k7

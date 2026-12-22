@@ -5,6 +5,7 @@ name: HIP
 
 on:
   push:
+    branches: [main]
     paths: &paths
       - "CMakeLists.txt"
       - "include/**"
@@ -75,12 +76,12 @@ jobs:
             local log=emu/$1.log start=$SECONDS code=0
             shift
             timeout 900 "$@" > "$log" 2>&1 || code=$?
-            echo "exit $code, $((SECONDS - start)) s: ${!#}: $(grep -E "assertion|circuits|worst" "$log" | tail -1)"
+            echo "exit $code, $((SECONDS - start)) s: $(grep -E "assertion|passed" "$log" | tail -1) ${!#}"
             [ $code = 0 ] || tail -40 "$log"
             return $code
           }
           export -f run
-          check="python3 tests/qiskit_check.py check --backend gpu --exe ./emulated_cli.sh --circuits 25 --max-qubits 10"
+          check="python3 tests/qiskit_check.py check --backend gpu --exe $PWD/emulated_cli.sh --circuits 25 --max-qubits 10"
           {
             ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet | sed 's/,/\\,/g; s/.*/.\/emulated.sh .\/build\/qsim_tests "&"/'
             echo "$check --precision f64 --seed 1"
