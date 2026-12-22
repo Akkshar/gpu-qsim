@@ -52,19 +52,40 @@ jobs:
       - name: Check that the kernels are gfx942 code, and list what each one uses
         run: tools/hip_kernel_info.sh build/qsim_cli gfx942
 
-      # mirage is the launcher that AMD's package ships for the rocjitsu emulator.
-      - name: Run the GPU tests in the emulator
+      # rocjitsu, AMD's functional emulator, runs the real gfx942 code without a GPU ("mirage" is the
+      # launcher in AMD's package). Correct results here say nothing about speed.
+      - name: Show the emulated GPU
+        run: |
+          cat > emulated.sh <<'EOF'
+          #!/bin/bash
+          # Usage: emulated.sh <program> [arguments]: run it on an emulated MI300X
+          exec "$ROCM_PATH/bin/mirage" --config "$ROCM_PATH/share/rocjitsu/configs/gfx942_cdna3_kmd.json" -- "$@"
+          EOF
+          printf '#!/bin/bash\nexec ./emulated.sh ./build/qsim_cli "$@"\n' > emulated_cli.sh
+          chmod +x emulated.sh emulated_cli.sh
+          ./emulated.sh ./build/bwprobe 16 > bwprobe.txt
+          head -4 bwprobe.txt  # the timings below this are the emulator's, so they mean nothing
+          grep -q gfx942 bwprobe.txt
+          pip install -q -r tests/requirements.txt
+
+      - name: Run the GPU tests and the Qiskit cross-check in the emulator
         run: |
           mkdir -p emu
-          ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet > emu/cases.txt
-          cat emu/cases.txt
-          run_case() {
-            local id=$1 name=$2 start=$SECONDS code=0
-            timeout 900 "$ROCM_PATH/bin/mirage" --config "$ROCM_PATH/share/rocjitsu/configs/gfx942_cdna3_kmd.json" \
-              -- ./build/qsim_tests "${name//,/\\,}" > "emu/$id.log" 2>&1 || code=$?
-            echo "exit $code, $((SECONDS - start)) s: $name"
-            [ $code = 0 ] || tail -40 "emu/$id.log"
+          run() {  # run <log name> <command...>: one line of output, and the log if it fails
+            local log=emu/$1.log start=$SECONDS code=0
+            shift
+            timeout 900 "$@" > "$log" 2>&1 || code=$?
+            echo "exit $code, $((SECONDS - start)) s: ${!#}: $(grep -E "assertion|circuits|worst" "$log" | tail -1)"
+            [ $code = 0 ] || tail -40 "$log"
             return $code
           }
-          export -f run_case
-          nl -w1 -s$'\t' emu/cases.txt | tr '\t\n' '\0\0' | xargs -0 -n 2 -P 4 bash -c 'run_case "$1" "$2"' _
+          export -f run
+          check="python3 tests/qiskit_check.py check --backend gpu --exe ./emulated_cli.sh --circuits 25 --max-qubits 10"
+          {
+            ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet | sed 's/,/\\,/g; s/.*/.\/emulated.sh .\/build\/qsim_tests "&"/'
+            echo "$check --precision f64 --seed 1"
+            echo "$check --precision f64 --seed 2 --fuse 5"
+            echo "$check --precision f32 --seed 3 --kernel shuffle"
+            echo "$check --precision f32 --seed 4 --kernel direct"
+          } > emu/commands.txt
+          nl -w1 -s' ' emu/commands.txt | sed 's/^/run /' | tr '\n' '\0' | xargs -0 -n 1 -P 4 bash -c
