@@ -80,6 +80,47 @@ test('the SVG namespace is allowed only as an exact match', () => {
   assert.equal(isAllowedUrl('https://www.w3.org/2000/svg'), false);
 });
 
+/** The `src` URL list of every @font-face rule in a stylesheet's text. */
+function fontFaceSources(/** @type {string} */ css) {
+  return [...css.matchAll(/@font-face\s*\{([^}]*)\}/gi)].flatMap(([, body]) =>
+    [...body.matchAll(/(?:^|[;\s])src\s*:([^;]*)/gi)].map((m) => m[1].trim()));
+}
+
+/** Each entry of a font `src` list must be `url(<relative>.woff2)`, optionally followed by `format(...)`. */
+function badFontSources(/** @type {string} */ src) {
+  const entries = src.split(/,(?![^(]*\))/).map((s) => s.trim());
+  return entries.filter((entry) => {
+    const m = entry.match(/^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]*))\s*\)(?:\s+format\([^)]*\))?$/i);
+    const url = m && (m[1] ?? m[2] ?? m[3]);
+    if (!url) return true; // local(), or something unparsable
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(url)) return true; // data:, https:, protocol-relative, root-absolute
+    return !/\.woff2(?:[?#].*)?$/i.test(url);
+  });
+}
+
+test('the font-src check rejects data:, other-origin and local() fonts', () => {
+  assert.deepEqual(badFontSources("url('assets/fonts/a.woff2') format('woff2')"), []);
+  assert.deepEqual(badFontSources('url(a.woff2), url("../b.woff2")'), []);
+  assert.equal(badFontSources('url(data:font/woff2;base64,AAAA)').length, 1);
+  assert.equal(badFontSources('url(https://example.com/a.woff2)').length, 1);
+  assert.equal(badFontSources('url(//example.com/a.woff2)').length, 1);
+  assert.equal(badFontSources("local('Arial')").length, 1);
+  assert.equal(badFontSources('url(a.woff)').length, 1);
+});
+
+test('every @font-face src is a relative .woff2 URL', () => {
+  /** @type {string[]} */
+  const hits = [];
+  for (const { name, text } of files) {
+    // The CSS lives in style.css; <style> blocks in markup would be blocked by the CSP anyway.
+    if (!name.endsWith('.css')) continue;
+    for (const src of fontFaceSources(text)) {
+      for (const bad of badFontSources(src)) hits.push(`${name}: ${bad}`);
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
 test('URLs to other origins are limited to the allowlist', () => {
   /** @type {string[]} */
   const hits = [];
