@@ -1,0 +1,92 @@
+# The HIP build for AMD GPUs (MI300X = gfx942). GitHub's runners have no AMD GPU, so this compiles the
+# backend with AMD's compiler and runs the GPU tests in rocjitsu, AMD's functional emulator. That checks
+# results, not speed. See docs/dev-notes/HIP.md.
+name: HIP
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "CMakeLists.txt"
+      - "include/**"
+      - "src/**"
+      - "tests/*.cpp"
+      - "tools/**"
+      - ".github/workflows/hip.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+env:
+  # AMD's packages instead of its ROCm image: 0.4 GB to download instead of 9.5.
+  ROCM: "10.2"
+  ROCM_PACKAGE: "10.2.0-2"
+
+jobs:
+  hip-gfx942:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install ROCm (compiler, HIP, rocThrust, emulator)
+        run: |
+          sudo mkdir -p -m 0755 /etc/apt/keyrings
+          curl -fsSL https://stable.repo.amd.com/rocm/gpg/packages.gpg | gpg --dearmor | sudo tee /etc/apt/keyrings/amdrocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] https://stable.repo.amd.com/rocm/core/packages/ubuntu2404 stable main" | sudo tee /etc/apt/sources.list.d/amdrocm.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            amdrocm-runtime-dev$ROCM=$ROCM_PACKAGE amdrocm-ccl-dev$ROCM=$ROCM_PACKAGE amdrocm-emulation$ROCM=$ROCM_PACKAGE
+          echo "ROCM_PATH=/opt/rocm/core-$ROCM" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/rocm/core-$ROCM/lib" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSIM_ENABLE_HIP=ON \
+            -DCMAKE_PREFIX_PATH=$ROCM_PATH -DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Check that the kernels are gfx942 code, and list what each one uses
+        run: tools/hip_kernel_info.sh build/qsim_cli gfx942
+
+      # rocjitsu, AMD's functional emulator, runs the real gfx942 code without a GPU ("mirage" is the
+      # launcher in AMD's package). Correct results here say nothing about speed.
+      - name: Show the emulated GPU
+        run: |
+          cat > emulated.sh <<'EOF'
+          #!/bin/bash
+          # Usage: emulated.sh <program> [arguments]: run it on an emulated MI300X
+          exec "$ROCM_PATH/bin/mirage" --config "$ROCM_PATH/share/rocjitsu/configs/gfx942_cdna3_kmd.json" -- "$@"
+          EOF
+          printf '#!/bin/bash\nexec ./emulated.sh ./build/qsim_cli "$@"\n' > emulated_cli.sh
+          chmod +x emulated.sh emulated_cli.sh
+          ./emulated.sh ./build/bwprobe 16 > bwprobe.txt
+          head -4 bwprobe.txt  # the timings below this are the emulator's, so they mean nothing
+          grep -q gfx942 bwprobe.txt
+          pip install -q -r tests/requirements.txt
+
+      - name: Run the GPU tests and the Qiskit cross-check in the emulator
+        run: |
+          mkdir -p emu
+          run() {  # run <log name> <command...>: one line of output, and the log if it fails
+            local log=emu/$1.log start=$SECONDS code=0
+            shift
+            timeout 900 "$@" > "$log" 2>&1 || code=$?
+            echo "exit $code, $((SECONDS - start)) s: $(grep -E "assertion|passed" "$log" | tail -1) ${!#}"
+            [ $code = 0 ] || tail -40 "$log"
+            return $code
+          }
+          export -f run
+          check="python3 tests/qiskit_check.py check --backend gpu --exe $PWD/emulated_cli.sh --circuits 25 --max-qubits 10"
+          {
+            ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet | sed 's/,/\\,/g; s/.*/.\/emulated.sh .\/build\/qsim_tests "&"/'
+            echo "$check --precision f64 --seed 1"
+            echo "$check --precision f64 --seed 2 --fuse 5"
+            echo "$check --precision f32 --seed 3 --kernel shuffle"
+            echo "$check --precision f32 --seed 4 --kernel direct"
+          } > emu/commands.txt
+          nl -w1 -s' ' emu/commands.txt | sed 's/^/run /' | tr '\n' '\0' | xargs -0 -n 1 -P 4 bash -c

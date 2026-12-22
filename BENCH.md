@@ -27,6 +27,26 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run above (358 GB/s).
 
+## 2026-12-22 — HIP port: the CUDA build is not slower
+
+**Setup:** RTX 3070 Ti Laptop on AC, nothing else on the GPU, driver 621.47. One 60-op random circuit
+(`qiskit_check.py emit --depth 60 --seed 7`). Before and after the port in alternating order (4 rounds of
+3 reps each), median of the 4 rounds, range in brackets.
+
+| Run | before | after | change |
+|---|---|---|---|
+| 28 q f32, no fusion | 536.7 ms [533–538] | 536.8 ms [534–538] | +0.0% |
+| 28 q f32, `--fuse 4` | 272.1 ms [267–290] | 273.2 ms [267–326] | +0.4% |
+| 28 q f32, `--fuse 5` | 345.1 ms [319–363] | 349.0 ms [230–363] | +1.1% |
+| 26 q f64, `--fuse 5` | 1219.8 ms [1139–1252] | 1212.4 ms [1146–1285] | −0.6% |
+
+- The differences are noise: each is far smaller than the spread between rounds of the same build. The GPU
+  warmed from 73 to 87 °C during the run.
+- The stronger evidence is the machine code. All 53 GPU functions in `statevector.cu` and both in
+  `bwprobe.cu` compile to the same sm_86 instructions before and after; only compiler-generated symbol
+  names differ.
+- The AMD side has no timings yet: see [docs/dev-notes/HIP.md](docs/dev-notes/HIP.md).
+
 ## M3.4: commutation-aware fusion — qsim now ahead of Aer on 3 of 4 circuits
 
 **Why:** M4 showed Aer (cuStateVec backend + its own fusion) 2.5× faster on the layered circuit.

@@ -56,6 +56,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ./build/qsim_tests "~[cuda]"
 ```
 
+For AMD GPUs, the same kernels build through HIP (`-DQSIM_ENABLE_HIP=ON`, default target MI300X):
+see [docs/dev-notes/HIP.md](docs/dev-notes/HIP.md) for the steps and what has been tested.
+
 ### Command line
 
 ```powershell
@@ -145,3 +148,5 @@ BENCH.md        measurement log; docs/dev-notes/ the original plan and working n
 - No noise models, no mid-circuit measurement or classical control, no custom QASM `gate` definitions.
 - Built and benchmarked on one machine (Windows, CUDA 13.1, sm_86); the CPU parts and tests also
   build on Linux (CI).
+- The AMD (HIP) build has only run in AMD's emulator and through HIP on an NVIDIA GPU, never on a real AMD
+  GPU, and its speed there is unknown.

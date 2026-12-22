@@ -5,7 +5,7 @@
 #include <cassert>
 #include <cstdint>
 
-#if defined(__CUDACC__)
+#if defined(__CUDACC__) || defined(__HIP__)
 #define QSIM_HD __host__ __device__
 #else
 #define QSIM_HD
