@@ -1,0 +1,479 @@
+<!--
+  gpu-qsim Web UI v4 — Direction C: Plotter on engineering paper (static mockup, issue #86)
+  Data provenance (reused verbatim from web/assets/mockup/v3.html):
+  - WebGPU measurements: captured on adapter "intel gen-12lp" in Headless Chromium 160.0.8195.19
+    (Windows 10/11 x64, 2026-12-16T19:05:37Z) via engine.benchmark() and engine.run() from web/src/engine/api.js.
+    - Frame 1 (QFT 20): benchmark({ reps: 5, warmup: 1 }) -> wallMs [44.0, 41.8, 43.4, 44.1, 41.0] ms
+      (median 43.4 ms, IQR 2.2 ms [41.8–44.0], min–max 41.0–44.1 ms, n = 5, after 1 warm-up run);
+      gpuMs [42.30, 40.10, 41.04, 42.76, 39.74] ms (median 41.04 ms, n = 5).
+      run({ shots: 0, readback: true }) -> 2^20 = 1,048,576 uniform states, prob 9.53674e-7, re +0.000977, im +0.000000.
+    - Frame 2 (#compare default suite, 16q–24q, fusion off): benchmark({ reps: 3, warmup: 1 }) per circuit.
+      26q is shown as opt-in (512 MiB) and 28q as unavailable above this adapter's 27q opt-in cap (info.optInMaxQubits = 27).
+  - CUDA reference numbers: from referenceTimes() / CUDA_REFERENCE / M4_META in web/src/engine/m4-reference.js
+    (RTX 3070 Ti Laptop, f32, median of 3 rounds, each the min of 2 warm runs, measured 2026-11-21 13:47).
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpu-qsim — UI v4 Direction C: Plotter on engineering paper</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./c.css">
+</head>
+<body>
+  <header class="mockup-bar">
+    <div class="mockup-bar-left">
+      <a class="back-link" href="./index.html">&lt;- v4 index</a>
+      <span class="mockup-title">Direction C — Plotter on engineering paper (light primary)</span>
+    </div>
+    <span class="mockup-theme-note">Dark theme mapping: swaps paper to graphite #16181A, plot grid to #27302A, black pen to #E6E4DE, blue pen to #7AA7F0, red pen to #F07B74, and green pen to #76C47B.</span>
+  </header>
+
+  <main class="mockup-stack">
+
+    <!-- ===================================================================
+         FRAME 1: Simulator, done (QFT 20 benchmarked + results)
+         =================================================================== -->
+    <section id="frame-1" class="frame-section" aria-labelledby="frame-1-heading">
+      <h2 id="frame-1-heading" class="frame-heading">1. Simulator — done (QFT 20 benchmarked + results)</h2>
+
+      <div class="plot-sheet">
+        <!-- Engineering title block -->
+        <header class="title-block">
+          <div class="tb-main">
+            <span class="tb-title">gpu-qsim</span>
+            <span class="tb-sub">Pen-plotter telemetry sheet · QFT 20</span>
+          </div>
+          <nav class="tb-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="tb-tab" role="tab" aria-selected="true">Simulator</button>
+            <button type="button" class="tb-tab" role="tab" aria-selected="false">Compare</button>
+          </nav>
+          <div class="tb-meta mono">
+            <span>UNIT: ms</span>
+            <span>PREC: f32</span>
+            <a href="#frame-2">How it works -&gt;</a>
+          </div>
+        </header>
+
+        <div class="workspace">
+          <aside class="rail" aria-label="Circuit controls">
+            <div class="rail-group">
+              <p class="rail-label">Source</p>
+              <label class="radio-row">
+                <input type="radio" name="c1-source" checked>
+                <span>Benchmark</span>
+              </label>
+              <select id="c1-family" class="pl-select" aria-label="Benchmark family">
+                <option selected>QFT</option>
+                <option>Layered random</option>
+                <option>QAOA ring</option>
+                <option>GHZ</option>
+              </select>
+              <label class="radio-row">
+                <input type="radio" name="c1-source">
+                <span>QASM</span>
+              </label>
+            </div>
+
+            <div class="rail-group">
+              <p class="rail-label">Parameters</p>
+              <div class="field-row">
+                <label for="c1-qubits">Qubits</label>
+                <input id="c1-qubits" class="pl-input" type="number" min="2" max="27" value="20">
+              </div>
+              <p class="field-sub mono">8 MiB of state</p>
+              <div class="field-row">
+                <label for="c1-shots">Shots</label>
+                <input id="c1-shots" class="pl-input" type="number" min="0" max="10000000" value="0">
+              </div>
+              <div class="field-row">
+                <label for="c1-seed">Seed</label>
+                <input id="c1-seed" class="pl-input" type="number" min="0" max="4294967295" value="7">
+              </div>
+              <div class="field-row">
+                <label for="c1-reps">Reps</label>
+                <input id="c1-reps" class="pl-input" type="number" min="1" max="50" value="5">
+              </div>
+              <div class="field-row">
+                <label for="c1-warmup">Warm-up</label>
+                <input id="c1-warmup" class="pl-input" type="number" min="0" max="5" value="1">
+              </div>
+              <div class="field-row">
+                <label for="c1-fusion">Fusion</label>
+                <select id="c1-fusion" class="pl-select">
+                  <option selected>Off</option>
+                  <option>1</option>
+                  <option>2</option>
+                  <option>3</option>
+                  <option>4</option>
+                  <option>5</option>
+                  <option>6</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="rail-group">
+              <div class="actions">
+                <button type="button" class="pl-btn pl-btn-primary">Run</button>
+                <button type="button" class="pl-btn">Benchmark</button>
+                <button type="button" class="pl-btn" disabled>Cancel</button>
+              </div>
+              <p class="status-line mono" role="status" aria-live="polite">Done in 0.27 s · QFT 20</p>
+            </div>
+
+            <div class="rail-group">
+              <p class="rail-label">Pen Legend</p>
+              <ul class="pen-legend">
+                <li><span class="pen-key pen-blue" aria-hidden="true"></span> WebGPU</li>
+                <li><span class="pen-key pen-red" aria-hidden="true"></span> CUDA qsim (unfused)</li>
+                <li><span class="pen-key pen-green" aria-hidden="true"></span> CUDA qsim-fused (K=5)</li>
+                <li><span class="pen-key pen-black" aria-hidden="true"></span> CPU / axis / IQR</li>
+              </ul>
+            </div>
+          </aside>
+
+          <!-- Main column: CHARTS FIRST -->
+          <div class="main-col">
+            <div class="capture-strip mono">
+              WebGPU · intel gen-12lp · Chrome 160 · host clock (performance.now, may be coarsened) + GPU timestamps · 5 reps · 1 warm-up · fusion off
+            </div>
+
+            <!-- Plot 1: Large timing dot strip on engineering grid -->
+            <section class="plot-block" aria-labelledby="c1-dot-title">
+              <div class="plot-head">
+                <h3 id="c1-dot-title" class="plot-title">PLOT 01 — QFT 20 REPETITION TIMING (wallMs vs gpuMs)</h3>
+                <span class="mono plot-stat">median 43.4 ms · IQR 2.2 ms (41.8–44.0) · min–max 41.0–44.1 ms · n = 5</span>
+              </div>
+              <div class="plot-frame">
+                <svg xmlns="http://www.w3.org/2000/svg" class="plotter-svg" viewBox="0 0 800 150" role="img" aria-label="Plot of QFT 20 host wallMs repetitions from 40.0 to 45.0 ms at 41.0, 41.8, 43.4, 44.0, and 44.1 ms, IQR band 41.8 to 44.0 ms, median 43.4 ms, and GPU timestamp median 41.04 ms">
+                  <defs>
+                    <pattern id="grid-1" width="20" height="20" patternUnits="userSpaceOnUse">
+                      <path class="grid-path" d="M 20 0 L 0 0 0 20" fill="none" />
+                    </pattern>
+                    <pattern id="hatch-blue-iqr" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line class="hatch-blue-line" x1="0" y1="0" x2="0" y2="8" />
+                    </pattern>
+                  </defs>
+                  <!-- Labels cleanly above the grid on paper -->
+                  <line class="med-line-black" x1="194.4" y1="24" x2="194.4" y2="34" />
+                  <text class="plot-annot-black" x="194.4" y="18" text-anchor="middle">GPU TS 41.04 ms (n=5)</text>
+
+                  <line class="med-line-blue" x1="526.7" y1="24" x2="526.7" y2="34" />
+                  <text class="plot-annot-blue" x="526.7" y="18" text-anchor="middle">MED 43.4 ms (wallMs)</text>
+
+                  <!-- Plot grid area only -->
+                  <rect class="grid-bg" x="48" y="34" width="704" height="76" />
+                  <rect x="48" y="34" width="704" height="76" fill="url(#grid-1)" />
+                  <rect class="plot-border" x="48" y="34" width="704" height="76" fill="none" />
+
+                  <!-- IQR hatched band -->
+                  <rect x="301.4" y="44" width="309.8" height="56" fill="url(#hatch-blue-iqr)" class="iqr-outline" />
+
+                  <!-- Median & GPU lines inside plot -->
+                  <line class="med-line-blue" x1="526.7" y1="34" x2="526.7" y2="110" />
+                  <line class="med-line-black" x1="194.4" y1="34" x2="194.4" y2="110" stroke-dasharray="4 3" />
+
+                  <!-- WebGPU dots (blue pen) -->
+                  <circle class="dot-blue" cx="188.8" cy="78" r="5" />
+                  <circle class="dot-blue" cx="301.4" cy="78" r="5" />
+                  <circle class="dot-blue" cx="526.7" cy="78" r="5" />
+                  <circle class="dot-blue" cx="611.2" cy="78" r="5" />
+                  <circle class="dot-blue" cx="625.3" cy="64" r="5" />
+
+                  <!-- X-axis ticks & plotter labels -->
+                  <text class="plot-tick-lbl" x="48.0" y="130" text-anchor="middle">40.0</text>
+                  <text class="plot-tick-lbl" x="188.8" y="130" text-anchor="middle">41.0</text>
+                  <text class="plot-tick-lbl" x="329.6" y="130" text-anchor="middle">42.0</text>
+                  <text class="plot-tick-lbl" x="470.4" y="130" text-anchor="middle">43.0</text>
+                  <text class="plot-tick-lbl" x="611.2" y="130" text-anchor="middle">44.0</text>
+                  <text class="plot-tick-lbl" x="752.0" y="130" text-anchor="middle">45.0 ms</text>
+                  <text class="plot-axis-title" x="400" y="146" text-anchor="middle">HOST CLOCK TIME (ms, AXIS 40.0–45.0 TO SHOW SPREAD)</text>
+                </svg>
+              </div>
+            </section>
+
+            <!-- Plot 2: Hatched horizontal bar comparison vs CUDA -->
+            <section class="plot-block" aria-labelledby="c1-bar-title">
+              <div class="plot-head">
+                <h3 id="c1-bar-title" class="plot-title">PLOT 02 — QFT 20 MEDIAN VS CUDA REFERENCE (0–50 ms)</h3>
+                <span class="mono plot-stat">ratio vs qsim: 7.13 (above 1: WebGPU took longer; mixes hardware, browser, API overhead)</span>
+              </div>
+              <div class="plot-frame">
+                <svg xmlns="http://www.w3.org/2000/svg" class="plotter-svg" viewBox="0 0 800 132" role="img" aria-label="Hatched horizontal bars comparing QFT 20 median times: WebGPU 43.4 ms in blue, CUDA qsim 6.09 ms in red, CUDA qsim-fused K=5 5.35 ms in green">
+                  <defs>
+                    <pattern id="grid-2" width="20" height="20" patternUnits="userSpaceOnUse">
+                      <path class="grid-path" d="M 20 0 L 0 0 0 20" fill="none" />
+                    </pattern>
+                    <pattern id="hatch-blue-2" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line class="hatch-blue-strong" x1="0" y1="0" x2="0" y2="7" />
+                    </pattern>
+                    <pattern id="hatch-red-2" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line class="hatch-red-strong" x1="0" y1="0" x2="0" y2="7" />
+                    </pattern>
+                    <pattern id="hatch-green-2" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line class="hatch-green-strong" x1="0" y1="0" x2="0" y2="7" />
+                    </pattern>
+                  </defs>
+
+                  <rect class="grid-bg" x="180" y="12" width="500" height="86" />
+                  <rect x="180" y="12" width="500" height="86" fill="url(#grid-2)" />
+                  <rect class="plot-border" x="180" y="12" width="500" height="86" fill="none" />
+
+                  <text class="bar-name-blue" x="170" y="34" text-anchor="end">WebGPU (off)</text>
+                  <rect x="180" y="20" width="434.0" height="19" fill="url(#hatch-blue-2)" class="bar-stroke-blue" />
+                  <text class="bar-val-blue" x="622" y="34">43.4 ms</text>
+
+                  <text class="bar-name-red" x="170" y="61" text-anchor="end">CUDA qsim</text>
+                  <rect x="180" y="47" width="60.9" height="19" fill="url(#hatch-red-2)" class="bar-stroke-red" />
+                  <text class="bar-val-red" x="249" y="61">6.09 ms</text>
+
+                  <text class="bar-name-green" x="170" y="88" text-anchor="end">qsim-fused (K=5)</text>
+                  <rect x="180" y="74" width="53.5" height="19" fill="url(#hatch-green-2)" class="bar-stroke-green" />
+                  <text class="bar-val-green" x="242" y="88">5.35 ms (ref only, unfused run above)</text>
+
+                  <text class="plot-tick-lbl" x="180" y="116" text-anchor="middle">0</text>
+                  <text class="plot-tick-lbl" x="280" y="116" text-anchor="middle">10</text>
+                  <text class="plot-tick-lbl" x="380" y="116" text-anchor="middle">20</text>
+                  <text class="plot-tick-lbl" x="480" y="116" text-anchor="middle">30</text>
+                  <text class="plot-tick-lbl" x="580" y="116" text-anchor="middle">40</text>
+                  <text class="plot-tick-lbl" x="680" y="116" text-anchor="middle">50 ms</text>
+                  <text class="plot-axis-title" x="430" y="130" text-anchor="middle">MEDIAN TIME (ms) · REF: RTX 3070 Ti LAPTOP, f32, 3 ROUNDS, 2026-11-21</text>
+                </svg>
+              </div>
+            </section>
+
+            <!-- Results split -->
+            <div class="results-split">
+              <section class="plot-block" aria-labelledby="c1-hist-title">
+                <div class="plot-head">
+                  <h3 id="c1-hist-title" class="plot-title">PLOT 03 — TOP STATES (8 OF TOP 32)</h3>
+                  <span class="mono plot-stat">uniform 9.54e-7</span>
+                </div>
+                <div class="plot-frame">
+                  <svg xmlns="http://www.w3.org/2000/svg" class="plotter-svg hist-svg" viewBox="0 0 420 184" role="img" aria-label="Hatched blue probability bars for first 8 uniform basis states of QFT 20, each 9.54e-7">
+                    <defs>
+                      <pattern id="grid-3" width="16" height="16" patternUnits="userSpaceOnUse">
+                        <path class="grid-path" d="M 16 0 L 0 0 0 16" fill="none" />
+                      </pattern>
+                      <pattern id="hatch-blue-3" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                        <line class="hatch-blue-strong" x1="0" y1="0" x2="0" y2="7" />
+                      </pattern>
+                    </defs>
+                    <rect class="grid-bg" x="172" y="8" width="188" height="168" />
+                    <rect x="172" y="8" width="188" height="168" fill="url(#grid-3)" />
+                    <rect class="plot-border" x="172" y="8" width="188" height="168" fill="none" />
+
+                    <text class="hist-svg-lbl" x="166" y="25" text-anchor="end">0000 0000 0000 0000 0000</text><rect x="172" y="14" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="25">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="45" text-anchor="end">0000 0000 0000 0000 0001</text><rect x="172" y="34" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="45">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="65" text-anchor="end">0000 0000 0000 0000 0010</text><rect x="172" y="54" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="65">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="85" text-anchor="end">0000 0000 0000 0000 0011</text><rect x="172" y="74" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="85">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="105" text-anchor="end">0000 0000 0000 0000 0100</text><rect x="172" y="94" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="105">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="125" text-anchor="end">0000 0000 0000 0000 0101</text><rect x="172" y="114" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="125">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="145" text-anchor="end">0000 0000 0000 0000 0110</text><rect x="172" y="134" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="145">9.54e-7</text>
+                    <text class="hist-svg-lbl" x="166" y="165" text-anchor="end">0000 0000 0000 0000 0111</text><rect x="172" y="154" width="188" height="13" fill="url(#hatch-blue-3)" class="bar-stroke-blue" /><text class="hist-svg-val" x="366" y="165">9.54e-7</text>
+                  </svg>
+                </div>
+              </section>
+
+              <section class="plot-block" aria-labelledby="c1-tbl-title">
+                <div class="plot-head">
+                  <h3 id="c1-tbl-title" class="plot-title">AMPLITUDE TABLE (VIRTUALISED)</h3>
+                  <button type="button" class="pl-btn pl-btn-sm" aria-pressed="false">Sort by probability</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="pl-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" class="num">Index</th>
+                        <th scope="col">Bitstring (q19…q0)</th>
+                        <th scope="col" class="num">Prob.</th>
+                        <th scope="col" class="num">Re</th>
+                        <th scope="col" class="num">Im</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td class="num">0</td><td class="mono">0000 0000 0000 0000 0000</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">1</td><td class="mono">0000 0000 0000 0000 0001</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">2</td><td class="mono">0000 0000 0000 0000 0010</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">3</td><td class="mono">0000 0000 0000 0000 0011</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">4</td><td class="mono">0000 0000 0000 0000 0100</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">5</td><td class="mono">0000 0000 0000 0000 0101</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="table-note mono">Rows 0–5 of 1,048,576 · index order · n = 20 ≤ readback limit · 200 DOM max</p>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FRAME 2: Compare (#compare) — default suite done
+         =================================================================== -->
+    <section id="frame-2" class="frame-section" aria-labelledby="frame-2-heading">
+      <h2 id="frame-2-heading" class="frame-heading">2. Compare (#compare) — default suite done</h2>
+
+      <div class="plot-sheet">
+        <header class="title-block">
+          <div class="tb-main">
+            <span class="tb-title">gpu-qsim</span>
+            <span class="tb-sub">M4 benchmark suite · Log ratio plot</span>
+          </div>
+          <nav class="tb-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="tb-tab" role="tab" aria-selected="false">Simulator</button>
+            <button type="button" class="tb-tab" role="tab" aria-selected="true">Compare</button>
+          </nav>
+          <div class="tb-meta mono">
+            <span>SCALE: LOG10</span>
+            <span>AXIS: 0.1–100</span>
+            <a href="#frame-1">How it works -&gt;</a>
+          </div>
+        </header>
+
+        <div class="compare-body">
+          <div class="capture-strip mono">
+            WebGPU · intel gen-12lp · Chrome 160 · 3 reps · 1 warm-up · fusion off · Ref: RTX 3070 Ti Laptop, f32, median of 3 rounds (min of 2 warm runs), 2026-11-21
+          </div>
+
+          <div class="compare-toolbar">
+            <div class="actions">
+              <button type="button" class="pl-btn pl-btn-primary">Run suite</button>
+              <button type="button" class="pl-btn" disabled>Cancel</button>
+            </div>
+            <p class="status-line mono" role="status" aria-live="polite">Done · 12 of 12 default circuits (16q–24q) · 26q opt-in (512 MiB) · 28q above 27q cap</p>
+          </div>
+
+          <!-- Signature: Large multi-family log-ratio plotter sheet FIRST -->
+          <section class="plot-block" aria-labelledby="c2-plot-title">
+            <div class="plot-head">
+              <h3 id="c2-plot-title" class="plot-title">PLOT 04 — WEBGPU (OFF) / CUDA qsim (UNFUSED) LOG RATIO</h3>
+              <span class="mono plot-stat">above 1: WebGPU took longer · mixes hardware, browser, and API overhead</span>
+            </div>
+            <div class="plot-frame">
+              <svg xmlns="http://www.w3.org/2000/svg" class="plotter-svg" viewBox="0 0 800 326" role="img" aria-label="Log-ratio hatched bar plot from 0.1 to 100 across 12 circuits: QFT 16q 2.90, 20q 6.96, 24q 10.65; Layered 16q 1.76, 20q 3.00, 24q 8.36; QAOA 16q 2.15, 20q 3.20, 24q 8.25; GHZ 16q 20.83, 20q 4.60, 24q 8.05">
+                <defs>
+                  <pattern id="grid-4" width="20" height="20" patternUnits="userSpaceOnUse">
+                    <path class="grid-path" d="M 20 0 L 0 0 0 20" fill="none" />
+                  </pattern>
+                  <pattern id="hatch-blue-4" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <line class="hatch-blue-strong" x1="0" y1="0" x2="0" y2="7" />
+                  </pattern>
+                </defs>
+
+                <rect class="grid-bg" x="150" y="16" width="600" height="272" />
+                <rect x="150" y="16" width="600" height="272" fill="url(#grid-4)" />
+                <rect class="plot-border" x="150" y="16" width="600" height="272" fill="none" />
+
+                <!-- Log ticks -->
+                <line class="axis-minor" x1="150.0" y1="16" x2="150.0" y2="288" />
+                <line class="axis-major" x1="350.0" y1="16" x2="350.0" y2="288" />
+                <line class="axis-minor" x1="550.0" y1="16" x2="550.0" y2="288" />
+                <line class="axis-minor" x1="750.0" y1="16" x2="750.0" y2="288" />
+
+                <!-- Family separator lines -->
+                <line class="axis-sep" x1="150" y1="84" x2="750" y2="84" />
+                <line class="axis-sep" x1="150" y1="152" x2="750" y2="152" />
+                <line class="axis-sep" x1="150" y1="220" x2="750" y2="220" />
+
+                <!-- QFT -->
+                <text class="plot-row-lbl" x="140" y="36" text-anchor="end">QFT 16q</text>
+                <rect x="350" y="24" width="92.5" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="450" y="36">2.89</text>
+                <text class="plot-row-lbl" x="140" y="57" text-anchor="end">QFT 20q</text>
+                <rect x="350" y="45" width="168.5" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="526" y="57">6.96</text>
+                <text class="plot-row-lbl" x="140" y="78" text-anchor="end">QFT 24q</text>
+                <rect x="350" y="66" width="205.4" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="563" y="78">10.65</text>
+
+                <!-- Layered -->
+                <text class="plot-row-lbl" x="140" y="104" text-anchor="end">Layered 16q</text>
+                <rect x="350" y="92" width="48.9" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="406" y="104">1.76</text>
+                <text class="plot-row-lbl" x="140" y="125" text-anchor="end">Layered 20q</text>
+                <rect x="350" y="113" width="95.5" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="453" y="125">3.00</text>
+                <text class="plot-row-lbl" x="140" y="146" text-anchor="end">Layered 24q</text>
+                <rect x="350" y="134" width="184.5" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="542" y="146">8.36</text>
+
+                <!-- QAOA -->
+                <text class="plot-row-lbl" x="140" y="172" text-anchor="end">QAOA 16q</text>
+                <rect x="350" y="160" width="66.4" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="424" y="172">2.15</text>
+                <text class="plot-row-lbl" x="140" y="193" text-anchor="end">QAOA 20q</text>
+                <rect x="350" y="181" width="101.0" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="458" y="193">3.20</text>
+                <text class="plot-row-lbl" x="140" y="214" text-anchor="end">QAOA 24q</text>
+                <rect x="350" y="202" width="183.3" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="541" y="214">8.25</text>
+
+                <!-- GHZ -->
+                <text class="plot-row-lbl" x="140" y="240" text-anchor="end">GHZ 16q</text>
+                <rect x="350" y="228" width="263.8" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="621" y="240">20.83</text>
+                <text class="plot-row-lbl" x="140" y="261" text-anchor="end">GHZ 20q</text>
+                <rect x="350" y="249" width="132.6" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="490" y="261">4.57</text>
+                <text class="plot-row-lbl" x="140" y="282" text-anchor="end">GHZ 24q</text>
+                <rect x="350" y="270" width="181.2" height="14" fill="url(#hatch-blue-4)" class="bar-stroke-blue" /><text class="plot-row-val" x="539" y="282">8.05</text>
+
+                <!-- Axis labels -->
+                <text class="plot-tick-lbl" x="150" y="305" text-anchor="middle">0.1</text>
+                <text class="plot-tick-lbl-strong" x="350" y="305" text-anchor="middle">1 (parity)</text>
+                <text class="plot-tick-lbl" x="550" y="305" text-anchor="middle">10</text>
+                <text class="plot-tick-lbl" x="750" y="305" text-anchor="middle">100</text>
+                <text class="plot-axis-title" x="450" y="321" text-anchor="middle">RATIO = WEBGPU MEDIAN / CUDA qsim MEDIAN (LOG AXIS)</text>
+              </svg>
+            </div>
+          </section>
+
+          <!-- Compact pen-coded ledger table -->
+          <div class="table-scroll">
+            <table class="pl-table">
+              <thead>
+                <tr>
+                  <th scope="col">Family</th>
+                  <th scope="col">Size</th>
+                  <th scope="col" class="num">Ops</th>
+                  <th scope="col" class="num pen-txt-blue">WebGPU (off)</th>
+                  <th scope="col" class="num pen-txt-red">CUDA qsim</th>
+                  <th scope="col" class="num pen-txt-green">qsim-fused (K=5)</th>
+                  <th scope="col" class="num">Ratio (W/qsim)</th>
+                  <th scope="col">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>QFT</td><td class="mono">16q</td><td class="num">144</td><td class="num">3.80 ms</td><td class="num">1.31 ms</td><td class="num">1.24 ms</td><td class="num">2.89</td><td class="mono">n=3</td></tr>
+                <tr><td>QFT</td><td class="mono">20q</td><td class="num">220</td><td class="num">42.4 ms</td><td class="num">6.09 ms</td><td class="num">5.35 ms</td><td class="num">6.96</td><td class="mono">n=3</td></tr>
+                <tr><td>QFT</td><td class="mono">24q</td><td class="num">312</td><td class="num">1413.8 ms</td><td class="num">132.8 ms</td><td class="num">60.96 ms</td><td class="num">10.65</td><td class="mono">n=3</td></tr>
+                <tr><td>QFT</td><td class="mono">26q / 28q</td><td class="num">364 / 420</td><td class="num">—</td><td class="num">609.5 / 2792.9 ms</td><td class="num">303.1 / 1415.3 ms</td><td class="num">—</td><td class="mono">opt-in / &gt;27q cap</td></tr>
+                <tr><td>Layered</td><td class="mono">16q / 20q / 24q</td><td class="num">470 / 590 / 710</td><td class="num">6.60 / 75.4 / 3844.5 ms</td><td class="num">3.76 / 25.1 / 459.8 ms</td><td class="num">2.18 / 10.66 / 51.44 ms</td><td class="num">1.76 / 3.00 / 8.36</td><td class="mono">n=3</td></tr>
+                <tr><td>QAOA ring</td><td class="mono">16q / 20q / 24q</td><td class="num">144 / 180 / 216</td><td class="num">2.60 / 22.9 / 1079.7 ms</td><td class="num">1.21 / 7.16 / 130.9 ms</td><td class="num">0.77 / 5.24 / 23.41 ms</td><td class="num">2.15 / 3.20 / 8.25</td><td class="mono">n=3</td></tr>
+                <tr><td>GHZ</td><td class="mono">16q / 20q / 24q</td><td class="num">16 / 20 / 24</td><td class="num">2.50 / 2.90 / 82.8 ms</td><td class="num">0.12 / 0.63 / 10.28 ms</td><td class="num">0.34 / 1.56 / 6.71 ms</td><td class="num">20.83 / 4.57 / 8.05</td><td class="mono">n=3</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <details class="pl-details">
+            <summary>Secondary CUDA backends (cuStateVec, Aer GPU + cuSV, Aer GPU, Aer CPU — times only, no ratio)</summary>
+            <div class="table-scroll">
+              <table class="pl-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Circuit</th>
+                    <th scope="col" class="num">cuStateVec</th>
+                    <th scope="col" class="num">Aer GPU + cuSV</th>
+                    <th scope="col" class="num">Aer GPU</th>
+                    <th scope="col" class="num">Aer CPU (20t)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>QFT 20q</td><td class="num">6.62 ms</td><td class="num">11.12 ms</td><td class="num">34.08 ms</td><td class="num">109.13 ms</td></tr>
+                  <tr><td>Layered 20q</td><td class="num">25.83 ms</td><td class="num">13.53 ms</td><td class="num">118.34 ms</td><td class="num">209.66 ms</td></tr>
+                  <tr><td>QAOA 20q</td><td class="num">7.44 ms</td><td class="num">6.90 ms</td><td class="num">34.72 ms</td><td class="num">67.46 ms</td></tr>
+                  <tr><td>GHZ 20q</td><td class="num">0.59 ms</td><td class="num">5.66 ms</td><td class="num">17.24 ms</td><td class="num">38.50 ms</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</body>
+</html>

@@ -1,0 +1,520 @@
+<!--
+  gpu-qsim Web UI v4 — Direction B: Bench instrument (static mockup, issue #86)
+  Data provenance (reused verbatim from web/assets/mockup/v3.html):
+  - WebGPU measurements: captured on adapter "intel gen-12lp" in Headless Chromium 160.0.8195.19
+    (Windows 10/11 x64, 2026-12-16T19:05:37Z) via engine.benchmark() and engine.run() from web/src/engine/api.js.
+    - Frame 1 (QFT 20): benchmark({ reps: 5, warmup: 1 }) -> wallMs [44.0, 41.8, 43.4, 44.1, 41.0] ms
+      (median 43.4 ms, IQR 2.2 ms [41.8–44.0], min–max 41.0–44.1 ms, n = 5, after 1 warm-up run);
+      gpuMs [42.30, 40.10, 41.04, 42.76, 39.74] ms (median 41.04 ms, n = 5).
+      run({ shots: 0, readback: true }) -> 2^20 = 1,048,576 uniform states, prob 9.53674e-7, re +0.000977, im +0.000000.
+    - Frame 2 (#compare default suite, 16q–24q, fusion off): benchmark({ reps: 3, warmup: 1 }) per circuit.
+      26q is shown as opt-in (512 MiB) and 28q as unavailable above this adapter's 27q opt-in cap (info.optInMaxQubits = 27).
+  - CUDA reference numbers: from referenceTimes() / CUDA_REFERENCE / M4_META in web/src/engine/m4-reference.js
+    (RTX 3070 Ti Laptop, f32, median of 3 rounds, each the min of 2 warm runs, measured 2026-11-21 13:47).
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpu-qsim — UI v4 Direction B: Bench instrument</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./b.css">
+</head>
+<body>
+  <header class="mockup-bar">
+    <div class="mockup-bar-left">
+      <a class="back-link" href="./index.html">&lt;- v4 index</a>
+      <span class="mockup-title">Direction B — Bench instrument (dark primary)</span>
+    </div>
+    <span class="mockup-theme-note">Light theme mapping: swaps chassis to lab grey #D8D8D4, silkscreen text to #1B1D1F, key faces to #E6E6E2 with #8F9296 borders, and keeps the reflective #C5CEB8 LCD and #F0A500 amber accent unchanged.</span>
+  </header>
+
+  <main class="mockup-stack">
+
+    <!-- ===================================================================
+         FRAME 1: Simulator, done (QFT 20 benchmarked + results)
+         =================================================================== -->
+    <section id="frame-1" class="frame-section" aria-labelledby="frame-1-heading">
+      <h2 id="frame-1-heading" class="frame-heading">1. Simulator — done (QFT 20 benchmarked + results)</h2>
+
+      <div class="chassis">
+        <div class="bezel-bar">
+          <div class="bezel-left">
+            <span class="nameplate">GPU-QSIM</span>
+            <span class="model-desc">WEBGPU STATE-VECTOR ANALYZER</span>
+          </div>
+          <div class="bezel-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="bezel-key" role="tab" aria-selected="true">Simulator</button>
+            <button type="button" class="bezel-key" role="tab" aria-selected="false">Compare</button>
+          </div>
+          <a class="bezel-link" href="#frame-2">HOW IT WORKS -&gt;</a>
+        </div>
+
+        <div class="panel-layout">
+          <!-- Front-panel control rail -->
+          <aside class="front-panel" aria-label="Instrument controls">
+            <fieldset class="bracket-group">
+              <legend>Source</legend>
+              <label class="key-radio">
+                <input type="radio" name="b1-source" checked>
+                <span>BENCHMARK</span>
+              </label>
+              <select id="b1-family" class="panel-select" aria-label="Benchmark family">
+                <option selected>QFT</option>
+                <option>Layered random</option>
+                <option>QAOA ring</option>
+                <option>GHZ</option>
+              </select>
+              <label class="key-radio">
+                <input type="radio" name="b1-source">
+                <span>QASM</span>
+              </label>
+            </fieldset>
+
+            <fieldset class="bracket-group">
+              <legend>Parameters</legend>
+              <div class="reg-row">
+                <label for="b1-qubits">QUBITS</label>
+                <input id="b1-qubits" class="reg-input" type="number" min="2" max="27" value="20">
+              </div>
+              <p class="reg-sub mono">STATE: 8 MiB (f32)</p>
+              <div class="reg-row">
+                <label for="b1-shots">SHOTS</label>
+                <input id="b1-shots" class="reg-input" type="number" min="0" max="10000000" value="0">
+              </div>
+              <div class="reg-row">
+                <label for="b1-seed">SEED</label>
+                <input id="b1-seed" class="reg-input" type="number" min="0" max="4294967295" value="7">
+              </div>
+              <div class="reg-row">
+                <label for="b1-reps">REPS</label>
+                <input id="b1-reps" class="reg-input" type="number" min="1" max="50" value="5">
+              </div>
+              <div class="reg-row">
+                <label for="b1-warmup">WARM-UP</label>
+                <input id="b1-warmup" class="reg-input" type="number" min="0" max="5" value="1">
+              </div>
+              <div class="reg-row">
+                <label for="b1-fusion">FUSION</label>
+                <select id="b1-fusion" class="panel-select">
+                  <option selected>OFF</option>
+                  <option>1</option>
+                  <option>2</option>
+                  <option>3</option>
+                  <option>4</option>
+                  <option>5</option>
+                  <option>6</option>
+                </select>
+              </div>
+            </fieldset>
+
+            <fieldset class="bracket-group">
+              <legend>Run</legend>
+              <div class="key-pad">
+                <button type="button" class="inst-key inst-key-run">Run</button>
+                <button type="button" class="inst-key">Benchmark</button>
+                <button type="button" class="inst-key" disabled>Cancel</button>
+              </div>
+              <p class="panel-status mono" role="status" aria-live="polite">DONE 0.27 s · QFT 20</p>
+            </fieldset>
+          </aside>
+
+          <!-- Main display column -->
+          <div class="display-col">
+            <!-- Signature: Reflective LCD readout window with annunciators -->
+            <section class="lcd-bezel" aria-label="Primary timing readout">
+              <div class="lcd-screen">
+                <div class="annunciator-row">
+                  <span class="ann ann-active">MEDIAN</span>
+                  <span class="ann">n=5</span>
+                  <span class="ann">WARM 1</span>
+                  <span class="ann">GPU TS</span>
+                  <span class="ann">FUSION OFF</span>
+                  <span class="ann ann-right">QFT 20 · 220 OPS</span>
+                </div>
+
+                <div class="lcd-main-row">
+                  <div class="lcd-primary-num">
+                    <span class="seg-digits" aria-label="43.4 milliseconds">43.4</span>
+                    <span class="lcd-unit mono">ms</span>
+                  </div>
+                  <div class="lcd-secondary-grid mono">
+                    <div class="lcd-sec-item">
+                      <span class="lcd-sec-lbl">GPU TS (MED)</span>
+                      <span class="lcd-sec-val">41.04 ms</span>
+                    </div>
+                    <div class="lcd-sec-item">
+                      <span class="lcd-sec-lbl">CUDA qsim</span>
+                      <span class="lcd-sec-val">6.09 ms</span>
+                    </div>
+                    <div class="lcd-sec-item">
+                      <span class="lcd-sec-lbl">RATIO (W/C)</span>
+                      <span class="lcd-sec-val">7.13×</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="lcd-bottom-row mono">
+                  <span>IQR 2.2 ms (41.8–44.0)</span>
+                  <span>MIN–MAX 41.0–44.1 ms</span>
+                  <span>HOST CLOCK (performance.now, MAY BE COARSENED)</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- Capture provenance strip -->
+            <div class="capture-strip mono">
+              <span class="amber-dot" aria-hidden="true"></span>
+              <span>WebGPU · intel gen-12lp · Chrome 160 · GPU TS n=5 · 5 reps · 1 warm-up · fusion off · Ref: RTX 3070 Ti Laptop, f32, median of 3 rounds, 2026-11-21 (above 1: WebGPU took longer; mixes hardware, browser, API overhead)</span>
+            </div>
+
+            <!-- Bracketed timing distribution -->
+            <fieldset class="chassis-section">
+              <legend>Timing Distribution · wallMs (n=5)</legend>
+              <svg xmlns="http://www.w3.org/2000/svg" class="strip-svg" viewBox="0 0 800 84" role="img" aria-label="Dot strip of wallMs from 40.0 to 45.0 ms: values at 41.0, 41.8, 43.4, 44.0, and 44.1 ms; IQR 41.8 to 44.0 ms; median 43.4 ms">
+                <rect class="svg-iqr" x="301.4" y="18" width="309.8" height="30" />
+                <line class="svg-axis" x1="48" y1="52" x2="752" y2="52" />
+                <line class="svg-tick" x1="48.0" y1="52" x2="48.0" y2="58" />
+                <line class="svg-tick" x1="188.8" y1="52" x2="188.8" y2="58" />
+                <line class="svg-tick" x1="329.6" y1="52" x2="329.6" y2="58" />
+                <line class="svg-tick" x1="470.4" y1="52" x2="470.4" y2="58" />
+                <line class="svg-tick" x1="611.2" y1="52" x2="611.2" y2="58" />
+                <line class="svg-tick" x1="752.0" y1="52" x2="752.0" y2="58" />
+                <line class="svg-med" x1="526.7" y1="14" x2="526.7" y2="52" />
+                <text class="svg-lbl-amber" x="526.7" y="12" text-anchor="middle">MED 43.4</text>
+                <circle class="svg-dot" cx="188.8" cy="34" r="4.5" />
+                <circle class="svg-dot" cx="301.4" cy="34" r="4.5" />
+                <circle class="svg-dot" cx="526.7" cy="34" r="4.5" />
+                <circle class="svg-dot" cx="611.2" cy="34" r="4.5" />
+                <circle class="svg-dot" cx="625.3" cy="24" r="4.5" />
+                <text class="svg-lbl" x="48.0" y="74" text-anchor="middle">40.0</text>
+                <text class="svg-lbl" x="188.8" y="74" text-anchor="middle">41.0</text>
+                <text class="svg-lbl" x="329.6" y="74" text-anchor="middle">42.0</text>
+                <text class="svg-lbl" x="470.4" y="74" text-anchor="middle">43.0</text>
+                <text class="svg-lbl" x="611.2" y="74" text-anchor="middle">44.0</text>
+                <text class="svg-lbl" x="752.0" y="74" text-anchor="middle">45.0 ms</text>
+              </svg>
+              <p class="section-foot mono">AXIS 40.0–45.0 ms (truncated from 0 to show spread) · GPU TS: 39.74, 40.10, 41.04, 42.30, 42.76 ms (med 41.04 ms)</p>
+            </fieldset>
+
+            <!-- Results -->
+            <div class="results-grid">
+              <fieldset class="chassis-section">
+                <legend>Top States · 8 of Top 32 (1,048,576 total)</legend>
+                <div class="bargraph-list">
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0000</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0001</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0010</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0011</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0100</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0101</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0110</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                  <div class="bargraph-row">
+                    <span class="mono bg-lbl">0000 0000 0000 0000 0111</span>
+                    <div class="bg-track"><div class="bg-fill"></div></div>
+                    <span class="mono bg-val">9.54e-7</span>
+                  </div>
+                </div>
+                <p class="section-foot mono">UNIFORM 9.54e-7 (0.000095% PER BASIS STATE)</p>
+              </fieldset>
+
+              <fieldset class="chassis-section">
+                <legend>Amplitude Register (Virtualised)</legend>
+                <div class="reg-toolbar">
+                  <span class="mono section-foot">n = 20 ≤ maxReadbackQubits · ROWS 0–5 OF 1,048,576</span>
+                  <button type="button" class="inst-key inst-key-sm" aria-pressed="false">Sort by prob</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="inst-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" class="num">IDX</th>
+                        <th scope="col">BITSTRING (q19…q0)</th>
+                        <th scope="col" class="num">PROB</th>
+                        <th scope="col" class="num">RE</th>
+                        <th scope="col" class="num">IM</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td class="num">0</td><td class="mono">0000 0000 0000 0000 0000</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">1</td><td class="mono">0000 0000 0000 0000 0001</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">2</td><td class="mono">0000 0000 0000 0000 0010</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">3</td><td class="mono">0000 0000 0000 0000 0011</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">4</td><td class="mono">0000 0000 0000 0000 0100</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                      <tr><td class="num">5</td><td class="mono">0000 0000 0000 0000 0101</td><td class="num">9.537e-7</td><td class="num">+0.000977</td><td class="num">+0.000000</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="section-foot mono">INDEX ORDER · 200 DOM ROWS MAX</p>
+              </fieldset>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FRAME 2: Compare (#compare) — default suite done
+         =================================================================== -->
+    <section id="frame-2" class="frame-section" aria-labelledby="frame-2-heading">
+      <h2 id="frame-2-heading" class="frame-heading">2. Compare (#compare) — default suite done</h2>
+
+      <div class="chassis">
+        <div class="bezel-bar">
+          <div class="bezel-left">
+            <span class="nameplate">GPU-QSIM</span>
+            <span class="model-desc">M4 SUITE BENCHMARK MODE</span>
+          </div>
+          <div class="bezel-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="bezel-key" role="tab" aria-selected="false">Simulator</button>
+            <button type="button" class="bezel-key" role="tab" aria-selected="true">Compare</button>
+          </div>
+          <a class="bezel-link" href="#frame-1">HOW IT WORKS -&gt;</a>
+        </div>
+
+        <div class="compare-body">
+          <section class="lcd-bezel lcd-bezel-compact" aria-label="Suite summary readout">
+            <div class="lcd-screen lcd-screen-compact">
+              <div class="annunciator-row">
+                <span class="ann ann-active">SUITE DONE</span>
+                <span class="ann">16q–24q</span>
+                <span class="ann">3 REPS</span>
+                <span class="ann">WARM 1</span>
+                <span class="ann">FUSION OFF</span>
+                <span class="ann ann-right">REF: RTX 3070 Ti LAPTOP</span>
+              </div>
+              <div class="lcd-main-row">
+                <div class="lcd-primary-num">
+                  <span class="seg-digits seg-digits-sm" aria-label="12 circuits completed">12</span>
+                  <span class="lcd-unit lcd-unit-lg">OF 12 CIRCUITS</span>
+                </div>
+                <div class="lcd-secondary-grid mono">
+                  <div class="lcd-sec-item">
+                    <span class="lcd-sec-lbl">RATIO RANGE</span>
+                    <span class="lcd-sec-val">1.76–20.83×</span>
+                  </div>
+                  <div class="lcd-sec-item">
+                    <span class="lcd-sec-lbl">26q / 28q</span>
+                    <span class="lcd-sec-val">OPT-IN / &gt;27q</span>
+                  </div>
+                </div>
+              </div>
+              <div class="lcd-bottom-row mono">
+                <span>WebGPU · intel gen-12lp · Chrome 160</span>
+                <span>CUDA qsim · f32 · median of 3 rounds (min of 2 warm runs) · 2026-11-21</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="compare-toolbar">
+            <div class="compare-actions">
+              <button type="button" class="inst-key inst-key-run">Run suite</button>
+              <button type="button" class="inst-key" disabled>Cancel</button>
+            </div>
+            <p class="panel-status mono" role="status" aria-live="polite">Ratio = WebGPU median / CUDA qsim median (above 1: WebGPU took longer; mixes hardware, browser, and API overhead).</p>
+          </div>
+
+          <div class="compare-grid">
+            <fieldset class="chassis-section">
+              <legend>CH1 · QFT</legend>
+              <table class="inst-table">
+                <thead>
+                  <tr>
+                    <th scope="col">SIZE</th>
+                    <th scope="col" class="num">OPS</th>
+                    <th scope="col" class="num">WEBGPU</th>
+                    <th scope="col" class="num">CUDA</th>
+                    <th scope="col" class="num">RATIO</th>
+                    <th scope="col">LOG (0.1–100)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="mono">16q</td><td class="num">144</td><td class="num">3.80 ms</td><td class="num">1.31 ms</td><td class="num amber-txt">2.89</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 16 ratio 2.89"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="117.3" y2="9" /><circle class="svg-dot" cx="117.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">220</td><td class="num">42.4 ms</td><td class="num">6.09 ms</td><td class="num amber-txt">6.96</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 20 ratio 6.96"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="143.8" y2="9" /><circle class="svg-dot" cx="143.8" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">312</td><td class="num">1413.8 ms</td><td class="num">132.8 ms</td><td class="num amber-txt">10.65</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 24 ratio 10.65"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="156.6" y2="9" /><circle class="svg-dot" cx="156.6" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr><td class="mono">26q</td><td class="num">364</td><td class="num muted-txt">OPT-IN</td><td class="num">609.5 ms</td><td class="num">—</td><td class="muted-txt mono">512 MiB</td></tr>
+                  <tr><td class="mono">28q</td><td class="num">420</td><td class="num muted-txt">&gt;27q CAP</td><td class="num">2792.9 ms</td><td class="num">—</td><td class="muted-txt mono">2 GiB</td></tr>
+                </tbody>
+              </table>
+              <details class="inst-details">
+                <summary>SECONDARY BACKENDS (qsim-fused, cuStateVec, Aer)</summary>
+                <table class="inst-table">
+                  <thead><tr><th scope="col">SIZE</th><th scope="col" class="num">FUSED K=5</th><th scope="col" class="num">cuSV</th><th scope="col" class="num">Aer+cuSV</th><th scope="col" class="num">Aer GPU</th><th scope="col" class="num">Aer CPU</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mono">16q</td><td class="num">1.24 ms</td><td class="num">1.70 ms</td><td class="num">6.03 ms</td><td class="num">5.15 ms</td><td class="num">6.26 ms</td></tr>
+                    <tr><td class="mono">20q</td><td class="num">5.35 ms</td><td class="num">6.62 ms</td><td class="num">11.12 ms</td><td class="num">34.08 ms</td><td class="num">109.13 ms</td></tr>
+                    <tr><td class="mono">24q</td><td class="num">60.96 ms</td><td class="num">131.80 ms</td><td class="num">80.84 ms</td><td class="num">402.76 ms</td><td class="num">1546.00 ms</td></tr>
+                  </tbody>
+                </table>
+              </details>
+            </fieldset>
+
+            <fieldset class="chassis-section">
+              <legend>CH2 · Layered Random</legend>
+              <table class="inst-table">
+                <thead>
+                  <tr>
+                    <th scope="col">SIZE</th>
+                    <th scope="col" class="num">OPS</th>
+                    <th scope="col" class="num">WEBGPU</th>
+                    <th scope="col" class="num">CUDA</th>
+                    <th scope="col" class="num">RATIO</th>
+                    <th scope="col">LOG (0.1–100)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="mono">16q</td><td class="num">470</td><td class="num">6.60 ms</td><td class="num">3.76 ms</td><td class="num amber-txt">1.76</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 16 ratio 1.76"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="102.3" y2="9" /><circle class="svg-dot" cx="102.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">590</td><td class="num">75.4 ms</td><td class="num">25.1 ms</td><td class="num amber-txt">3.00</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 20 ratio 3.00"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="118.4" y2="9" /><circle class="svg-dot" cx="118.4" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">710</td><td class="num">3844.5 ms</td><td class="num">459.8 ms</td><td class="num amber-txt">8.36</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 24 ratio 8.36"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="149.3" y2="9" /><circle class="svg-dot" cx="149.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                </tbody>
+              </table>
+              <details class="inst-details">
+                <summary>SECONDARY BACKENDS (qsim-fused, cuStateVec, Aer)</summary>
+                <table class="inst-table">
+                  <thead><tr><th scope="col">SIZE</th><th scope="col" class="num">FUSED K=5</th><th scope="col" class="num">cuSV</th><th scope="col" class="num">Aer+cuSV</th><th scope="col" class="num">Aer GPU</th><th scope="col" class="num">Aer CPU</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mono">16q</td><td class="num">2.18 ms</td><td class="num">5.78 ms</td><td class="num">8.38 ms</td><td class="num">14.70 ms</td><td class="num">100.72 ms</td></tr>
+                    <tr><td class="mono">20q</td><td class="num">10.66 ms</td><td class="num">25.83 ms</td><td class="num">13.53 ms</td><td class="num">118.34 ms</td><td class="num">209.66 ms</td></tr>
+                    <tr><td class="mono">24q</td><td class="num">51.44 ms</td><td class="num">453.35 ms</td><td class="num">106.41 ms</td><td class="num">1720.18 ms</td><td class="num">2788.11 ms</td></tr>
+                  </tbody>
+                </table>
+              </details>
+            </fieldset>
+
+            <fieldset class="chassis-section">
+              <legend>CH3 · QAOA Ring</legend>
+              <table class="inst-table">
+                <thead>
+                  <tr>
+                    <th scope="col">SIZE</th>
+                    <th scope="col" class="num">OPS</th>
+                    <th scope="col" class="num">WEBGPU</th>
+                    <th scope="col" class="num">CUDA</th>
+                    <th scope="col" class="num">RATIO</th>
+                    <th scope="col">LOG (0.1–100)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="mono">16q</td><td class="num">144</td><td class="num">2.60 ms</td><td class="num">1.21 ms</td><td class="num amber-txt">2.15</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 16 ratio 2.15"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="108.3" y2="9" /><circle class="svg-dot" cx="108.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">180</td><td class="num">22.9 ms</td><td class="num">7.16 ms</td><td class="num amber-txt">3.20</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 20 ratio 3.20"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="120.4" y2="9" /><circle class="svg-dot" cx="120.4" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">216</td><td class="num">1079.7 ms</td><td class="num">130.9 ms</td><td class="num amber-txt">8.25</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 24 ratio 8.25"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="148.9" y2="9" /><circle class="svg-dot" cx="148.9" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                </tbody>
+              </table>
+              <details class="inst-details">
+                <summary>SECONDARY BACKENDS (qsim-fused, cuStateVec, Aer)</summary>
+                <table class="inst-table">
+                  <thead><tr><th scope="col">SIZE</th><th scope="col" class="num">FUSED K=5</th><th scope="col" class="num">cuSV</th><th scope="col" class="num">Aer+cuSV</th><th scope="col" class="num">Aer GPU</th><th scope="col" class="num">Aer CPU</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mono">16q</td><td class="num">0.77 ms</td><td class="num">1.12 ms</td><td class="num">4.55 ms</td><td class="num">4.64 ms</td><td class="num">3.95 ms</td></tr>
+                    <tr><td class="mono">20q</td><td class="num">5.24 ms</td><td class="num">7.44 ms</td><td class="num">6.90 ms</td><td class="num">34.72 ms</td><td class="num">67.46 ms</td></tr>
+                    <tr><td class="mono">24q</td><td class="num">23.41 ms</td><td class="num">131.88 ms</td><td class="num">30.17 ms</td><td class="num">372.34 ms</td><td class="num">813.51 ms</td></tr>
+                  </tbody>
+                </table>
+              </details>
+            </fieldset>
+
+            <fieldset class="chassis-section">
+              <legend>CH4 · GHZ</legend>
+              <table class="inst-table">
+                <thead>
+                  <tr>
+                    <th scope="col">SIZE</th>
+                    <th scope="col" class="num">OPS</th>
+                    <th scope="col" class="num">WEBGPU</th>
+                    <th scope="col" class="num">CUDA</th>
+                    <th scope="col" class="num">RATIO</th>
+                    <th scope="col">LOG (0.1–100)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="mono">16q</td><td class="num">16</td><td class="num">2.50 ms</td><td class="num">0.12 ms</td><td class="num amber-txt">20.83</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 16 ratio 20.83"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="176.8" y2="9" /><circle class="svg-dot" cx="176.8" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">20</td><td class="num">2.90 ms</td><td class="num">0.63 ms</td><td class="num amber-txt">4.57</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 20 ratio 4.57"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="131.1" y2="9" /><circle class="svg-dot" cx="131.1" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">24</td><td class="num">82.8 ms</td><td class="num">10.28 ms</td><td class="num amber-txt">8.05</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 24 ratio 8.05"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="148.1" y2="9" /><circle class="svg-dot" cx="148.1" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                </tbody>
+              </table>
+              <details class="inst-details">
+                <summary>SECONDARY BACKENDS (qsim-fused, cuStateVec, Aer)</summary>
+                <table class="inst-table">
+                  <thead><tr><th scope="col">SIZE</th><th scope="col" class="num">FUSED K=5</th><th scope="col" class="num">cuSV</th><th scope="col" class="num">Aer+cuSV</th><th scope="col" class="num">Aer GPU</th><th scope="col" class="num">Aer CPU</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mono">16q</td><td class="num">0.34 ms</td><td class="num">0.17 ms</td><td class="num">3.88 ms</td><td class="num">2.52 ms</td><td class="num">5.00 ms</td></tr>
+                    <tr><td class="mono">20q</td><td class="num">1.56 ms</td><td class="num">0.59 ms</td><td class="num">5.66 ms</td><td class="num">17.24 ms</td><td class="num">38.50 ms</td></tr>
+                    <tr><td class="mono">24q</td><td class="num">6.71 ms</td><td class="num">10.18 ms</td><td class="num">23.22 ms</td><td class="num">178.64 ms</td><td class="num">251.84 ms</td></tr>
+                  </tbody>
+                </table>
+              </details>
+            </fieldset>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</body>
+</html>
