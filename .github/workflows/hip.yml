@@ -39,6 +39,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             amdrocm-runtime-dev$ROCM=$ROCM_PACKAGE amdrocm-ccl-dev$ROCM=$ROCM_PACKAGE amdrocm-emulation$ROCM=$ROCM_PACKAGE
           echo "ROCM_PATH=/opt/rocm/core-$ROCM" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/rocm/core-$ROCM/lib" >> "$GITHUB_ENV"
 
       - name: Configure
         run: |
@@ -55,8 +56,6 @@ jobs:
       - name: Run the GPU tests in the emulator
         run: |
           mkdir -p emu
-          nproc
-          free -g
           ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet > emu/cases.txt
           cat emu/cases.txt
           run_case() {

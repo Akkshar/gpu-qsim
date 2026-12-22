@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# What AMD's compiler made of each GPU kernel: argument bytes, scratch memory, registers, wave size.
+# What AMD's compiler made of each of our GPU kernels: argument bytes, scratch memory, registers, wave
+# size. (rocPRIM's own kernels, used for the scan and the reductions, are left out.)
 # Works without a GPU.
 #   Usage: tools/hip_kernel_info.sh <object file or executable built with QSIM_ENABLE_HIP> [arch]
 # Fails if the file has no code for that architecture (default gfx942 = MI300X).
 #
 # Scratch above 0 means the kernel keeps something in slow per-thread memory, for example a copy of a
-# matrix that was passed as a kernel argument.
+# matrix that was passed as a kernel argument. Spills are scalar registers that didn't fit (the limit is
+# about 100) and moved to vector registers.
 set -euo pipefail
 
 file=$1
@@ -31,4 +33,4 @@ awk '
   /^    \.vgpr_count:/                 { vgprs = $2 }
   /^    \.vgpr_spill_count:/           { spills += $2 }
   /^    \.wavefront_size:/ { printf "%8d %8d %6d %6d %7d %5d  %s\n", args, scratch, vgprs, sgprs, spills, $2, name }
-' "$tmp/info" | "$llvm/llvm-cxxfilt" | sed 's/(anonymous namespace):://g; s/(.*//' | sort -k8
+' "$tmp/info" | "$llvm/llvm-cxxfilt" | sed 's/(anonymous namespace):://g; s/(.*//; s/ void / /' | grep 'qsim::' | sort -k7

@@ -56,6 +56,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ./build/qsim_tests "~[cuda]"
 ```
 
+For AMD GPUs, the same kernels build through HIP (`-DQSIM_ENABLE_HIP=ON`, default target MI300X):
+see [docs/dev-notes/HIP.md](docs/dev-notes/HIP.md) for the steps and what has been tested.
+
 ### Command line
 
 ```powershell

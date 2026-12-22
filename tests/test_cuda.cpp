@@ -1,4 +1,5 @@
-// CUDA backend vs the CPU reference (itself checked against Qiskit). Needs an NVIDIA GPU.
+// GPU backend vs the CPU reference (itself checked against Qiskit). Needs an NVIDIA GPU, or for the HIP
+// build an AMD GPU or AMD's emulator (docs/dev-notes/HIP.md).
 //   Run: qsim_tests "[cuda]"        Skip on machines without a GPU: qsim_tests "~[cuda]"
 
 #include <algorithm>
