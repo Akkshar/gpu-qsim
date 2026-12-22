@@ -132,11 +132,12 @@ The limits come from `engine.info`. The UI never writes 20, 24 or 28.
 
 ## Compare view
 
-`#compare` runs the M4 suite on this GPU and sets it beside the CUDA numbers. The full scope is #28 (grid, defaults, runner) and #30 (fused columns); the plan adds:
+`#compare` runs the M4 suite on this GPU and sets it beside the CUDA numbers in **one table** across all families (with an LCD summary readout above it showing the measured ratio range and finished-run annunciator, or live progress while the suite runs). The full scope is #28 (grid, defaults, runner) and #30 (fused columns); the plan adds:
 
+- **Single table:** columns are Family, Size (with the run checkbox), Fusion, Ops, WebGPU, CUDA, Ratio and Log ratio. Each family uses a `<tbody>` whose `<th scope="rowgroup">` spans all its rows, and each size's `<th scope="row">` spans its unfused/fused rows and any open dot-strip detail row. The log axis header is printed once, so every row lines up on it. Rows that did not run (opt-in sizes, or sizes above the device's cap) remain in the table with the reason. On narrow screens the table scrolls sideways inside its own box with Family and Size pinned; the page itself never scrolls sideways.
 - **Ratio** = WebGPU median ÷ CUDA median, as a number, plotted on a log axis centred on 1 (0.1 to 100, widened if a value falls outside). The axis says "above 1: WebGPU took longer". No green or red, no "faster"/"slower" words or badges. The "CUDA N× faster" text in `render.js` goes.
 - **Like for like:** unfused WebGPU against `qsim`; fused WebGPU (fuse equal to `M4_META.fuse`, strategy `best`) against `qsim-fused`. Each row shows the fusion setting on both sides. `pairReference` makes the pairing, so the UI never decides it.
-- **Secondary backends:** cuStateVec and the Aer variants sit in a collapsed `<details>` under each family, closed by default, with times only and no ratio.
+- **Secondary backends:** cuStateVec and the Aer variants sit in one collapsed `<details>` under the table, closed by default, with times only and no ratio.
 - **Reference line,** at the top: "Reference: RTX 3070 Ti Laptop GPU, f32, median of 3 rounds (each the min of 2 warm runs), measured 2026-11-21." All of it comes from `CUDA_REFERENCE.meta`. Under it: "The ratio mixes hardware, browser and API overhead."
 - **Progress:** "7 of 16 · QFT 24 · rep 2/3". Cancel stops before the next repetition.
 - **CPU backend:** a notice that the comparison needs WebGPU, and no CPU numbers against CUDA.
