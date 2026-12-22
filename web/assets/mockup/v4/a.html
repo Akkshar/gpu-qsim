@@ -1,0 +1,533 @@
+<!--
+  gpu-qsim Web UI v4 — Direction A: Datasheet (static mockup, issue #86)
+  Data provenance (reused verbatim from web/assets/mockup/v3.html):
+  - WebGPU measurements: captured on adapter "intel gen-12lp" in Headless Chromium 160.0.8195.19
+    (Windows 10/11 x64, 2026-12-16T19:05:37Z) via engine.benchmark() and engine.run() from web/src/engine/api.js.
+    - Frame 1 (QFT 20): benchmark({ reps: 5, warmup: 1 }) -> wallMs [44.0, 41.8, 43.4, 44.1, 41.0] ms
+      (median 43.4 ms, IQR 2.2 ms [41.8–44.0], min–max 41.0–44.1 ms, n = 5, after 1 warm-up run);
+      gpuMs [42.30, 40.10, 41.04, 42.76, 39.74] ms (median 41.04 ms, n = 5).
+      run({ shots: 0, readback: true }) -> 2^20 = 1,048,576 uniform states, prob 9.53674e-7, re +0.000977, im +0.000000.
+    - Frame 2 (#compare default suite, 16q–24q, fusion off): benchmark({ reps: 3, warmup: 1 }) per circuit.
+      26q is shown as opt-in (512 MiB) and 28q as unavailable above this adapter's 27q opt-in cap (info.optInMaxQubits = 27).
+  - CUDA reference numbers: from referenceTimes() / CUDA_REFERENCE / M4_META in web/src/engine/m4-reference.js
+    (RTX 3070 Ti Laptop, f32, median of 3 rounds, each the min of 2 warm runs, measured 2026-11-21 13:47).
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpu-qsim — UI v4 Direction A: Datasheet</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./a.css">
+</head>
+<body>
+  <header class="mockup-bar">
+    <div class="mockup-bar-left">
+      <a class="back-link" href="./index.html">&lt;- v4 index</a>
+      <span class="mockup-title">Direction A — Datasheet (light primary)</span>
+    </div>
+    <span class="mockup-theme-note">Dark theme mapping: swaps paper to #141414, ink to #F1F1EF, table-head tint to #1F1F1D, notes to #C4C4BC, and keeps the #B42318 header band with white text.</span>
+  </header>
+
+  <main class="mockup-stack">
+
+    <!-- ===================================================================
+         FRAME 1: Simulator, done (QFT 20 benchmarked + results)
+         =================================================================== -->
+    <section id="frame-1" class="frame-section" aria-labelledby="frame-1-heading">
+      <h2 id="frame-1-heading" class="frame-heading">1. Simulator — done (QFT 20 benchmarked + results)</h2>
+
+      <div class="sheet">
+        <div class="masthead">
+          <div class="masthead-left">
+            <span class="masthead-brand">gpu-qsim</span>
+            <span class="masthead-sub">WebGPU state-vector simulator</span>
+          </div>
+          <div class="masthead-right mono">
+            REV 4.0 · 2026-12-16 · f32
+          </div>
+        </div>
+
+        <nav class="sheet-bar" aria-label="Sheet views">
+          <div class="sheet-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="sheet-tab" role="tab" aria-selected="true">Simulator</button>
+            <button type="button" class="sheet-tab" role="tab" aria-selected="false">Compare</button>
+          </div>
+          <a class="sheet-doc-link" href="#frame-2">How it works -&gt;</a>
+        </nav>
+
+        <div class="workspace">
+          <aside class="rail" aria-label="Circuit controls">
+            <div class="rail-block">
+              <p class="rail-heading">1. Source</p>
+              <label class="radio-row">
+                <input type="radio" name="a1-source" checked>
+                <span>Benchmark</span>
+              </label>
+              <div class="indent">
+                <select id="a1-family" class="ds-select" aria-label="Benchmark family">
+                  <option selected>QFT</option>
+                  <option>Layered random</option>
+                  <option>QAOA ring</option>
+                  <option>GHZ</option>
+                </select>
+              </div>
+              <label class="radio-row">
+                <input type="radio" name="a1-source">
+                <span>QASM</span>
+              </label>
+            </div>
+
+            <div class="rail-block">
+              <p class="rail-heading">2. Test Parameters</p>
+              <div class="param-row">
+                <label for="a1-qubits">Qubits</label>
+                <input id="a1-qubits" class="ds-input" type="number" min="2" max="27" value="20">
+                <span class="param-unit mono">8 MiB</span>
+              </div>
+              <div class="param-row">
+                <label for="a1-shots">Shots</label>
+                <input id="a1-shots" class="ds-input" type="number" min="0" max="10000000" value="0">
+                <span class="param-unit mono">cnt</span>
+              </div>
+              <div class="param-row">
+                <label for="a1-seed">Seed</label>
+                <input id="a1-seed" class="ds-input" type="number" min="0" max="4294967295" value="7">
+                <span class="param-unit mono">u32</span>
+              </div>
+              <div class="param-row">
+                <label for="a1-reps">Reps</label>
+                <input id="a1-reps" class="ds-input" type="number" min="1" max="50" value="5">
+                <span class="param-unit mono">n</span>
+              </div>
+              <div class="param-row">
+                <label for="a1-warmup">Warm-up</label>
+                <input id="a1-warmup" class="ds-input" type="number" min="0" max="5" value="1">
+                <span class="param-unit mono">n</span>
+              </div>
+              <div class="param-row">
+                <label for="a1-fusion">Fusion</label>
+                <select id="a1-fusion" class="ds-select">
+                  <option selected>Off</option>
+                  <option>1</option>
+                  <option>2</option>
+                  <option>3</option>
+                  <option>4</option>
+                  <option>5</option>
+                  <option>6</option>
+                </select>
+                <span class="param-unit mono">K</span>
+              </div>
+            </div>
+
+            <div class="rail-block">
+              <p class="rail-heading">3. Execute</p>
+              <div class="btn-stack">
+                <button type="button" class="ds-btn ds-btn-primary">Run</button>
+                <button type="button" class="ds-btn">Benchmark</button>
+                <button type="button" class="ds-btn" disabled>Cancel</button>
+              </div>
+              <p class="status-line mono" role="status" aria-live="polite">Done in 0.27 s · QFT 20</p>
+            </div>
+          </aside>
+
+          <div class="content">
+            <div class="capture-strip">
+              <span class="capture-label">Capture Conditions</span>
+              <span class="mono">WebGPU · intel gen-12lp · Chrome 160 · host clock (performance.now, may be coarsened) + GPU timestamps · 5 reps · 1 warm-up · fusion off</span>
+            </div>
+
+            <!-- Signature: Table 1. Timing characteristics -->
+            <section class="ds-section" aria-labelledby="a1-t1">
+              <div class="table-caption-top">
+                <h3 id="a1-t1">Table 1. Timing characteristics — QFT 20 (220 ops)</h3>
+                <span class="caption-meta mono">n = 5 · after 1 warm-up run</span>
+              </div>
+              <div class="table-scroll">
+                <table class="ds-table spec-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Parameter</th>
+                      <th scope="col">Test conditions</th>
+                      <th scope="col" class="num">Min</th>
+                      <th scope="col" class="num typ-col">Typ (median)</th>
+                      <th scope="col" class="num">Max</th>
+                      <th scope="col">Unit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">Host wall time (<code>wallMs</code>)</th>
+                      <td>Encode + submit to GPU done, host clock<sup>1, 2</sup></td>
+                      <td class="num">41.0</td>
+                      <td class="num typ-col"><strong>43.4</strong></td>
+                      <td class="num">44.1</td>
+                      <td class="mono">ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">GPU kernel time (<code>gpuMs</code>)</th>
+                      <td>Timestamp query around gate pass only<sup>3</sup></td>
+                      <td class="num">39.74</td>
+                      <td class="num typ-col"><strong>41.04</strong></td>
+                      <td class="num">42.76</td>
+                      <td class="mono">ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Spread (IQR, Q1–Q3)</th>
+                      <td>Linear interpolation, <code>n = 5</code><sup>2</sup></td>
+                      <td class="num">41.8</td>
+                      <td class="num typ-col">2.2</td>
+                      <td class="num">44.0</td>
+                      <td class="mono">ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">CUDA <code>qsim</code> reference</th>
+                      <td>Unfused, f32, RTX 3070 Ti Laptop GPU<sup>4</sup></td>
+                      <td class="num">—</td>
+                      <td class="num typ-col">6.09</td>
+                      <td class="num">—</td>
+                      <td class="mono">ms</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">WebGPU / CUDA ratio</th>
+                      <td>Median <code>wallMs</code> ÷ median <code>qsim</code><sup>5</sup></td>
+                      <td class="num">—</td>
+                      <td class="num typ-col"><strong>7.13</strong></td>
+                      <td class="num">—</td>
+                      <td class="mono">ratio</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <ol class="footnotes">
+                <li>Adapter: <code>intel gen-12lp</code>, Headless Chromium 160, Windows 10/11 x64, measured 2026-12-16. Fusion off; 0 shots.</li>
+                <li>Host clock uses <code>performance.now()</code>, which browsers may coarsen. 5 timed repetitions after 1 warm-up run.</li>
+                <li>Hardware timestamp queries returned 5 finite values (<code>n = 5</code>); excludes host encoding and submit scheduling.</li>
+                <li>Reference: <code>qsim</code> (unfused), RTX 3070 Ti Laptop GPU, f32, median of 3 rounds (each the min of 2 warm runs), 2026-11-21.</li>
+                <li>Above 1 means WebGPU took longer. The ratio mixes hardware, browser, and API overhead.</li>
+              </ol>
+            </section>
+
+            <!-- Numbered Figure 1 -->
+            <figure class="ds-figure">
+              <div class="figure-frame">
+                <svg xmlns="http://www.w3.org/2000/svg" class="ds-svg" viewBox="0 0 800 96" role="img" aria-label="Repetition timing distribution for QFT 20: wallMs at 41.0, 41.8, 43.4, 44.0, and 44.1 ms, IQR 41.8 to 44.0 ms, median 43.4 ms">
+                  <rect class="svg-iqr" x="301.4" y="20" width="309.8" height="34" />
+                  <line class="svg-axis" x1="48" y1="60" x2="752" y2="60" />
+                  <line class="svg-tick" x1="48.0" y1="60" x2="48.0" y2="66" />
+                  <line class="svg-tick" x1="188.8" y1="60" x2="188.8" y2="66" />
+                  <line class="svg-tick" x1="329.6" y1="60" x2="329.6" y2="66" />
+                  <line class="svg-tick" x1="470.4" y1="60" x2="470.4" y2="66" />
+                  <line class="svg-tick" x1="611.2" y1="60" x2="611.2" y2="66" />
+                  <line class="svg-tick" x1="752.0" y1="60" x2="752.0" y2="66" />
+                  <line class="svg-med" x1="526.7" y1="16" x2="526.7" y2="60" />
+                  <text class="svg-lbl-strong" x="526.7" y="13" text-anchor="middle">TYP 43.4 ms</text>
+                  <circle class="svg-dot" cx="188.8" cy="40" r="4.5" />
+                  <circle class="svg-dot" cx="301.4" cy="40" r="4.5" />
+                  <circle class="svg-dot" cx="526.7" cy="40" r="4.5" />
+                  <circle class="svg-dot" cx="611.2" cy="40" r="4.5" />
+                  <circle class="svg-dot" cx="625.3" cy="29" r="4.5" />
+                  <text class="svg-lbl" x="48.0" y="84" text-anchor="middle">40.0</text>
+                  <text class="svg-lbl" x="188.8" y="84" text-anchor="middle">41.0</text>
+                  <text class="svg-lbl" x="329.6" y="84" text-anchor="middle">42.0</text>
+                  <text class="svg-lbl" x="470.4" y="84" text-anchor="middle">43.0</text>
+                  <text class="svg-lbl" x="611.2" y="84" text-anchor="middle">44.0</text>
+                  <text class="svg-lbl" x="752.0" y="84" text-anchor="middle">45.0 ms</text>
+                </svg>
+              </div>
+              <figcaption><strong>Figure 1.</strong> Individual host-clock repetitions (<code>wallMs</code>) for QFT 20 across 5 timed runs. Shaded band marks IQR (41.8–44.0 ms); vertical red line marks median (43.4 ms). Axis truncated to 40.0–45.0 ms to show spread.</figcaption>
+            </figure>
+
+            <!-- Results split -->
+            <div class="results-split">
+              <figure class="ds-figure results-fig">
+                <div class="figure-frame">
+                  <div class="hist-list">
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0000</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0001</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0010</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0011</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0100</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0101</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0110</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                    <div class="hist-row">
+                      <span class="mono hist-lbl">0000 0000 0000 0000 0111</span>
+                      <div class="hist-track"><div class="hist-bar"></div></div>
+                      <span class="mono hist-val">9.54e-7</span>
+                    </div>
+                  </div>
+                </div>
+                <figcaption><strong>Figure 2.</strong> Top basis-state probabilities (first 8 of top 32 shown; uniform 9.54e-7 across 1,048,576 states).</figcaption>
+              </figure>
+
+              <div class="results-tbl-wrap">
+                <div class="table-caption-top">
+                  <h3>Table 2. Amplitude vector (virtualised)</h3>
+                  <button type="button" class="ds-btn ds-btn-compact" aria-pressed="false">Sort by probability</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="ds-table">
+                    <thead>
+                      <tr>
+                        <th scope="col" class="num">Index</th>
+                        <th scope="col">Bitstring (q19…q0)</th>
+                        <th scope="col" class="num">Prob.</th>
+                        <th scope="col" class="num">Re</th>
+                        <th scope="col" class="num">Im</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td class="num">0</td>
+                        <td class="mono">0000 0000 0000 0000 0000</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                      <tr>
+                        <td class="num">1</td>
+                        <td class="mono">0000 0000 0000 0000 0001</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                      <tr>
+                        <td class="num">2</td>
+                        <td class="mono">0000 0000 0000 0000 0010</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                      <tr>
+                        <td class="num">3</td>
+                        <td class="mono">0000 0000 0000 0000 0011</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                      <tr>
+                        <td class="num">4</td>
+                        <td class="mono">0000 0000 0000 0000 0100</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                      <tr>
+                        <td class="num">5</td>
+                        <td class="mono">0000 0000 0000 0000 0101</td>
+                        <td class="num">9.537e-7</td>
+                        <td class="num">+0.000977</td>
+                        <td class="num">+0.000000</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="table-note mono">Rows 0–5 of 1,048,576 · index order · n = 20 ≤ readback limit · 200 DOM max</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         FRAME 2: Compare (#compare) — default suite done
+         =================================================================== -->
+    <section id="frame-2" class="frame-section" aria-labelledby="frame-2-heading">
+      <h2 id="frame-2-heading" class="frame-heading">2. Compare (#compare) — default suite done</h2>
+
+      <div class="sheet">
+        <div class="masthead">
+          <div class="masthead-left">
+            <span class="masthead-brand">gpu-qsim</span>
+            <span class="masthead-sub">M4 benchmark suite · WebGPU vs CUDA qsim</span>
+          </div>
+          <div class="masthead-right mono">
+            REV 4.0 · 2026-12-16 · f32
+          </div>
+        </div>
+
+        <nav class="sheet-bar" aria-label="Sheet views">
+          <div class="sheet-tabs" role="tablist" aria-label="Views">
+            <button type="button" class="sheet-tab" role="tab" aria-selected="false">Simulator</button>
+            <button type="button" class="sheet-tab" role="tab" aria-selected="true">Compare</button>
+          </div>
+          <a class="sheet-doc-link" href="#frame-1">How it works -&gt;</a>
+        </nav>
+
+        <div class="compare-body">
+          <div class="capture-strip">
+            <span class="capture-label">Capture Conditions</span>
+            <span class="mono">WebGPU · intel gen-12lp · Chrome 160 · host clock (performance.now, may be coarsened) + GPU timestamps · 3 reps · 1 warm-up · fusion off</span>
+          </div>
+
+          <div class="compare-toolbar">
+            <div class="compare-actions">
+              <button type="button" class="ds-btn ds-btn-primary">Run suite</button>
+              <button type="button" class="ds-btn" disabled>Cancel</button>
+            </div>
+            <p class="status-line mono" role="status" aria-live="polite">Done · 12 of 12 default circuits (16q–24q) · 26q opt-in (512 MiB) · 28q above 27q cap</p>
+          </div>
+
+          <section class="ds-section" aria-labelledby="a2-t3">
+            <div class="table-caption-top">
+              <h3 id="a2-t3">Table 3. Unfused WebGPU vs CUDA qsim — M4 default suite</h3>
+              <span class="caption-meta mono">Above 1: WebGPU took longer</span>
+            </div>
+
+            <div class="table-scroll">
+              <table class="ds-table compare-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Family</th>
+                    <th scope="col">Size</th>
+                    <th scope="col" class="num">Ops</th>
+                    <th scope="col" class="num">WebGPU (off)</th>
+                    <th scope="col" class="num">CUDA qsim (unfused)</th>
+                    <th scope="col" class="num typ-col">Ratio</th>
+                    <th scope="col">
+                      <span>Log ratio (0.1–100 · ref 1)</span>
+                      <svg xmlns="http://www.w3.org/2000/svg" class="ratio-axis-svg" viewBox="0 0 240 16" aria-hidden="true">
+                        <line class="svg-axis" x1="16" y1="14" x2="224" y2="14" />
+                        <text class="svg-axis-lbl" x="16" y="10" text-anchor="middle">0.1</text>
+                        <text class="svg-axis-lbl-strong" x="85.3" y="10" text-anchor="middle">1</text>
+                        <text class="svg-axis-lbl" x="154.7" y="10" text-anchor="middle">10</text>
+                        <text class="svg-axis-lbl" x="224" y="10" text-anchor="middle">100</text>
+                      </svg>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="group-start">
+                    <th scope="rowgroup" rowspan="5" class="family-cell">QFT</th>
+                    <td class="mono">16q</td><td class="num">144</td><td class="num">3.80 ms</td><td class="num">1.31 ms</td><td class="num typ-col">2.89</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 16 ratio 2.89"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="117.3" y2="9" /><circle class="svg-dot" cx="117.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">220</td><td class="num">42.4 ms</td><td class="num">6.09 ms</td><td class="num typ-col">6.96</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 20 ratio 6.96"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="143.8" y2="9" /><circle class="svg-dot" cx="143.8" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">312</td><td class="num">1413.8 ms</td><td class="num">132.8 ms</td><td class="num typ-col">10.65</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QFT 24 ratio 10.65"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="156.6" y2="9" /><circle class="svg-dot" cx="156.6" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr class="note-row">
+                    <td class="mono">26q</td><td class="num">364</td><td class="num note-cell">opt-in (512 MiB)</td><td class="num">609.5 ms</td><td class="num typ-col">—</td><td class="note-cell">Opt-in · not run</td>
+                  </tr>
+                  <tr class="note-row">
+                    <td class="mono">28q</td><td class="num">420</td><td class="num note-cell">above 27q cap</td><td class="num">2792.9 ms</td><td class="num typ-col">—</td><td class="note-cell">2 GiB &gt; 27q adapter cap</td>
+                  </tr>
+
+                  <tr class="group-start">
+                    <th scope="rowgroup" rowspan="3" class="family-cell">Layered random</th>
+                    <td class="mono">16q</td><td class="num">470</td><td class="num">6.60 ms</td><td class="num">3.76 ms</td><td class="num typ-col">1.76</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 16 ratio 1.76"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="102.3" y2="9" /><circle class="svg-dot" cx="102.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">590</td><td class="num">75.4 ms</td><td class="num">25.1 ms</td><td class="num typ-col">3.00</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 20 ratio 3.00"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="118.4" y2="9" /><circle class="svg-dot" cx="118.4" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">710</td><td class="num">3844.5 ms</td><td class="num">459.8 ms</td><td class="num typ-col">8.36</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="Layered random 24 ratio 8.36"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="149.3" y2="9" /><circle class="svg-dot" cx="149.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+
+                  <tr class="group-start">
+                    <th scope="rowgroup" rowspan="3" class="family-cell">QAOA ring</th>
+                    <td class="mono">16q</td><td class="num">144</td><td class="num">2.60 ms</td><td class="num">1.21 ms</td><td class="num typ-col">2.15</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 16 ratio 2.15"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="108.3" y2="9" /><circle class="svg-dot" cx="108.3" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">180</td><td class="num">22.9 ms</td><td class="num">7.16 ms</td><td class="num typ-col">3.20</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 20 ratio 3.20"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="120.4" y2="9" /><circle class="svg-dot" cx="120.4" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">216</td><td class="num">1079.7 ms</td><td class="num">130.9 ms</td><td class="num typ-col">8.25</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="QAOA ring 24 ratio 8.25"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="148.9" y2="9" /><circle class="svg-dot" cx="148.9" cy="9" r="3.5" /></svg></td>
+                  </tr>
+
+                  <tr class="group-start">
+                    <th scope="rowgroup" rowspan="3" class="family-cell">GHZ</th>
+                    <td class="mono">16q</td><td class="num">16</td><td class="num">2.50 ms</td><td class="num">0.12 ms</td><td class="num typ-col">20.83</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 16 ratio 20.83"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="176.8" y2="9" /><circle class="svg-dot" cx="176.8" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">20q</td><td class="num">20</td><td class="num">2.90 ms</td><td class="num">0.63 ms</td><td class="num typ-col">4.57</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 20 ratio 4.57"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="131.1" y2="9" /><circle class="svg-dot" cx="131.1" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                  <tr>
+                    <td class="mono">24q</td><td class="num">24</td><td class="num">82.8 ms</td><td class="num">10.28 ms</td><td class="num typ-col">8.05</td>
+                    <td><svg xmlns="http://www.w3.org/2000/svg" class="ratio-svg" viewBox="0 0 240 18" role="img" aria-label="GHZ 24 ratio 8.05"><line class="svg-grid" x1="16" y1="2" x2="16" y2="16" /><line class="svg-ref" x1="85.3" y1="2" x2="85.3" y2="16" /><line class="svg-grid" x1="154.7" y1="2" x2="154.7" y2="16" /><line class="svg-grid" x1="224" y1="2" x2="224" y2="16" /><line class="svg-stem" x1="85.3" y1="9" x2="148.1" y2="9" /><circle class="svg-dot" cx="148.1" cy="9" r="3.5" /></svg></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <ol class="footnotes">
+              <li>Reference: RTX 3070 Ti Laptop GPU, f32, median of 3 rounds (each the min of 2 warm runs), measured 2026-11-21.</li>
+              <li>Unfused WebGPU paired like for like with unfused <code>qsim</code>. The ratio mixes hardware, browser, and API overhead.</li>
+            </ol>
+          </section>
+
+          <details class="secondary-details">
+            <summary>Table 3b. Secondary CUDA backends (qsim-fused, cuStateVec, Aer — times only, no ratio)</summary>
+            <div class="table-scroll">
+              <table class="ds-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Family / Size</th>
+                    <th scope="col" class="num">qsim-fused (K=5)</th>
+                    <th scope="col" class="num">cuStateVec</th>
+                    <th scope="col" class="num">Aer GPU + cuSV</th>
+                    <th scope="col" class="num">Aer GPU</th>
+                    <th scope="col" class="num">Aer CPU (20t)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">QFT 16q</th><td class="num">1.24 ms</td><td class="num">1.70 ms</td><td class="num">6.03 ms</td><td class="num">5.15 ms</td><td class="num">6.26 ms</td></tr>
+                  <tr><th scope="row">QFT 20q</th><td class="num">5.35 ms</td><td class="num">6.62 ms</td><td class="num">11.12 ms</td><td class="num">34.08 ms</td><td class="num">109.13 ms</td></tr>
+                  <tr><th scope="row">QFT 24q</th><td class="num">60.96 ms</td><td class="num">131.80 ms</td><td class="num">80.84 ms</td><td class="num">402.76 ms</td><td class="num">1546.00 ms</td></tr>
+                  <tr><th scope="row">Layered 20q</th><td class="num">10.66 ms</td><td class="num">25.83 ms</td><td class="num">13.53 ms</td><td class="num">118.34 ms</td><td class="num">209.66 ms</td></tr>
+                  <tr><th scope="row">QAOA 20q</th><td class="num">5.24 ms</td><td class="num">7.44 ms</td><td class="num">6.90 ms</td><td class="num">34.72 ms</td><td class="num">67.46 ms</td></tr>
+                  <tr><th scope="row">GHZ 20q</th><td class="num">1.56 ms</td><td class="num">0.59 ms</td><td class="num">5.66 ms</td><td class="num">17.24 ms</td><td class="num">38.50 ms</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</body>
+</html>

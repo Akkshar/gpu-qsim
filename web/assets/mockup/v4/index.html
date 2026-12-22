@@ -1,0 +1,83 @@
+<!--
+  gpu-qsim Web UI v4 — static design direction index (issue #86)
+  Three bolder visual directions using the same measured data from web/assets/mockup/v3.html.
+  No JavaScript, no CDN, strict CSP with self-hosted OFL fonts.
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpu-qsim — UI v4 visual directions</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./index.css">
+</head>
+<body>
+  <header class="page-head">
+    <h1>gpu-qsim · UI v4 visual directions</h1>
+    <p class="subtitle">Three static mockups for issue #86, built from the same measured WebGPU and CUDA reference data as <code>v3.html</code>. No JavaScript, no external assets, strict CSP with <code>font-src 'self'</code>.</p>
+  </header>
+
+  <main class="grid">
+    <article class="dir-row">
+      <div class="dir-meta">
+        <h2><a href="./a.html">A. Datasheet</a></h2>
+        <span class="tag">Light primary</span>
+      </div>
+      <p class="dir-desc">Reads like a semiconductor datasheet: red masthead band over crisp white paper, Archivo Narrow headings and table heads, and a numbered <em>Table 1. Timing characteristics</em> spec sheet with test-condition footnotes. Charts appear as numbered figures with captions underneath.</p>
+      <div class="swatches" aria-label="Direction A palette">
+        <span class="swatch sw-a-paper"><code>#FFFFFF</code> paper</span>
+        <span class="swatch sw-a-ink"><code>#141414</code> ink</span>
+        <span class="swatch sw-a-rule"><code>#8A8A8A</code> rule</span>
+        <span class="swatch sw-a-band"><code>#B42318</code> band</span>
+        <span class="swatch sw-a-tint"><code>#F1F1EF</code> tint</span>
+        <span class="swatch sw-a-muted"><code>#52524E</code> note ink</span>
+      </div>
+      <p class="dir-fonts mono">Fonts: Archivo Narrow 600 &amp; 700 (23.3 KB woff2, OFL) + system sans + system mono</p>
+      <p class="dir-open"><a class="open-link" href="./a.html">Open Direction A -&gt;</a></p>
+    </article>
+
+    <article class="dir-row">
+      <div class="dir-meta">
+        <h2><a href="./b.html">B. Bench instrument</a></h2>
+        <span class="tag">Dark primary</span>
+      </div>
+      <p class="dir-desc">Reads like the front panel of a bench multimeter: graphite chassis, bracketed uppercase Barlow Condensed silkscreen controls, amber RUN key, and a flat reflective grey-green LCD readout window with seven-segment DSEG7 numerals and active annunciators.</p>
+      <div class="swatches" aria-label="Direction B palette">
+        <span class="swatch sw-b-chassis"><code>#2A2C2E</code> chassis</span>
+        <span class="swatch sw-b-silk"><code>#ECEAE4</code> silk</span>
+        <span class="swatch sw-b-key"><code>#3A3D40</code> key</span>
+        <span class="swatch sw-b-border"><code>#55595D</code> border</span>
+        <span class="swatch sw-b-amber"><code>#F0A500</code> amber</span>
+        <span class="swatch sw-b-lcd"><code>#C5CEB8</code> LCD</span>
+        <span class="swatch sw-b-seg"><code>#1B2418</code> seg ink</span>
+      </div>
+      <p class="dir-fonts mono">Fonts: Barlow Condensed 500 &amp; 700 (42.8 KB) + DSEG7 Classic 700 (5.0 KB) = 47.8 KB woff2 (OFL) + system mono</p>
+      <p class="dir-open"><a class="open-link" href="./b.html">Open Direction B -&gt;</a></p>
+    </article>
+
+    <article class="dir-row">
+      <div class="dir-meta">
+        <h2><a href="./c.html">C. Plotter on engineering paper</a></h2>
+        <span class="tag">Light primary</span>
+      </div>
+      <p class="dir-desc">Reads like pen-plotter output on pale green engineering graph paper: charts lead the main column on a plot-only <code>#DCE8DC</code> grid, bars use 45° diagonal hatching, and each backend keeps one pen colour everywhere (WebGPU blue, CUDA qsim red, qsim-fused green, CPU black).</p>
+      <div class="swatches" aria-label="Direction C palette">
+        <span class="swatch sw-c-paper"><code>#FAFBF8</code> paper</span>
+        <span class="swatch sw-c-grid"><code>#DCE8DC</code> grid</span>
+        <span class="swatch sw-c-black"><code>#1B1B1B</code> CPU</span>
+        <span class="swatch sw-c-blue"><code>#1F4FA0</code> WebGPU</span>
+        <span class="swatch sw-c-red"><code>#C62828</code> qsim</span>
+        <span class="swatch sw-c-green"><code>#2E7D32</code> qsim-fused</span>
+      </div>
+      <p class="dir-fonts mono">Fonts: Jura 400 &amp; 600 (27.7 KB woff2, OFL) + system sans + system mono</p>
+      <p class="dir-open"><a class="open-link" href="./c.html">Open Direction C -&gt;</a></p>
+    </article>
+  </main>
+
+  <footer class="page-foot mono">
+    Reference data provenance: WebGPU captured on intel gen-12lp (Chromium 160, 2026-12-16) · CUDA reference from M4_META (RTX 3070 Ti Laptop GPU, f32, 2026-11-21).
+  </footer>
+</body>
+</html>

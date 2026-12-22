@@ -1,0 +1,657 @@
+/* gpu-qsim UI v4 — Direction C: Plotter on engineering paper (light primary)
+ * Palette (6 colours exact from issue #86):
+ *   #FAFBF8  paper (page & plot background)
+ *   #DCE8DC  engineering-paper grid (plot areas ONLY)
+ *   #1B1B1B  pen black (controls, body text, CPU/axis series)
+ *   #1F4FA0  pen blue (WebGPU series, Run key, active focus)
+ *   #C62828  pen red (CUDA qsim series)
+ *   #2E7D32  pen green (CUDA qsim-fused series)
+ */
+
+@font-face {
+  font-family: "Jura";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../../fonts/jura/jura-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Jura";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../../fonts/jura/jura-latin-600-normal.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light;
+  --paper: #fafbf8;
+  --grid: #dce8dc;
+  --pen-black: #1b1b1b;
+  --pen-blue: #1f4fa0;
+  --pen-red: #c62828;
+  --pen-green: #2e7d32;
+
+  --plot-font: "Jura", system-ui, sans-serif;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--pen-black);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+a {
+  color: var(--pen-blue);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pen-blue);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Mockup document chrome */
+.mockup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--pen-black);
+  font-size: 13px;
+}
+
+.mockup-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.back-link {
+  font-family: var(--mono);
+  color: var(--pen-black);
+  border: 1px solid var(--pen-black);
+  border-radius: 2px;
+  padding: 2px 8px;
+}
+
+.mockup-title {
+  font-family: var(--plot-font);
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+}
+
+.mockup-theme-note {
+  color: var(--pen-black);
+  font-size: 13px;
+}
+
+.mockup-stack {
+  padding: 16px;
+  display: grid;
+  gap: 24px;
+}
+
+.frame-section {
+  min-width: 0;
+}
+
+.frame-heading {
+  margin: 0 0 8px;
+  font-family: var(--plot-font);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--pen-black);
+}
+
+/* Engineering drawing sheet */
+.plot-sheet {
+  background: var(--paper);
+  border: 1.5px solid var(--pen-black);
+  min-width: 0;
+}
+
+.title-block {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: stretch;
+  border-bottom: 1.5px solid var(--pen-black);
+}
+
+.tb-main {
+  padding: 10px 16px;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  border-right: 1px solid var(--pen-black);
+}
+
+.tb-title {
+  font-family: var(--plot-font);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.tb-sub {
+  font-family: var(--plot-font);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+}
+
+.tb-tabs {
+  display: flex;
+  align-items: stretch;
+  margin-right: auto;
+}
+
+.tb-tab {
+  appearance: none;
+  background: var(--paper);
+  color: var(--pen-black);
+  border: 0;
+  border-right: 1px solid var(--pen-black);
+  padding: 0 16px;
+  font-family: var(--plot-font);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.tb-tab[aria-selected="true"] {
+  background: var(--pen-blue);
+  color: var(--paper);
+}
+
+.tb-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+  font-size: 13px;
+  border-left: 1px solid var(--pen-black);
+}
+
+/* Workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+}
+
+.rail {
+  padding: 14px;
+  border-right: 1px solid var(--pen-black);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--paper);
+}
+
+.rail-group {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--grid);
+}
+
+.rail-group:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.rail-label {
+  margin: 0 0 8px;
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pen-black);
+}
+
+.radio-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.field-sub {
+  margin: -2px 0 7px 70px;
+  font-size: 13px;
+  color: var(--pen-blue);
+}
+
+.pl-input,
+.pl-select {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  background: var(--paper);
+  color: var(--pen-black);
+  border: 1px solid var(--pen-black);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rail-group .pl-select {
+  margin-bottom: 7px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.pl-btn {
+  appearance: none;
+  padding: 5px 10px;
+  background: var(--paper);
+  color: var(--pen-black);
+  border: 1px solid var(--pen-black);
+  border-radius: 2px;
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pl-btn-primary {
+  background: var(--pen-blue);
+  color: var(--paper);
+  border-color: var(--pen-blue);
+}
+
+.pl-btn-sm {
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.pl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.status-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--pen-black);
+}
+
+.pen-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.pen-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pen-key {
+  width: 16px;
+  height: 4px;
+  display: inline-block;
+}
+
+.pen-blue { background: var(--pen-blue); }
+.pen-red { background: var(--pen-red); }
+.pen-green { background: var(--pen-green); }
+.pen-black { background: var(--pen-black); }
+
+/* Main column */
+.main-col,
+.compare-body {
+  padding: 14px 16px 16px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.capture-strip {
+  padding: 6px 10px;
+  border: 1px solid var(--pen-black);
+  font-size: 13px;
+  background: var(--paper);
+}
+
+.plot-block {
+  min-width: 0;
+}
+
+.plot-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 12px;
+  margin-bottom: 5px;
+}
+
+.plot-title {
+  margin: 0;
+  font-family: var(--plot-font);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--pen-black);
+}
+
+.plot-stat {
+  font-size: 13px;
+  color: var(--pen-black);
+}
+
+.plot-frame {
+  border: 1px solid var(--pen-black);
+  padding: 6px;
+  background: var(--paper);
+}
+
+.plotter-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Plot-only engineering grid and pen strokes */
+.grid-bg {
+  fill: var(--paper);
+}
+
+.grid-path {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+
+.plot-border {
+  stroke: var(--pen-black);
+  stroke-width: 1.25;
+}
+
+.hatch-blue-line {
+  stroke: var(--pen-blue);
+  stroke-width: 1;
+}
+
+.hatch-blue-strong {
+  stroke: var(--pen-blue);
+  stroke-width: 1.75;
+}
+
+.hatch-red-strong {
+  stroke: var(--pen-red);
+  stroke-width: 1.75;
+}
+
+.hatch-green-strong {
+  stroke: var(--pen-green);
+  stroke-width: 1.75;
+}
+
+.iqr-outline {
+  stroke: var(--pen-blue);
+  stroke-width: 1;
+}
+
+.med-line-blue {
+  stroke: var(--pen-blue);
+  stroke-width: 2;
+}
+
+.med-line-black {
+  stroke: var(--pen-black);
+  stroke-width: 1.5;
+}
+
+.dot-blue {
+  fill: var(--pen-blue);
+  stroke: var(--paper);
+  stroke-width: 1;
+}
+
+.bar-stroke-blue { stroke: var(--pen-blue); stroke-width: 1.25; }
+.bar-stroke-red { stroke: var(--pen-red); stroke-width: 1.25; }
+.bar-stroke-green { stroke: var(--pen-green); stroke-width: 1.25; }
+
+.plot-annot-blue {
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--pen-blue);
+}
+
+.plot-annot-black {
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--pen-black);
+}
+
+.plot-tick-lbl {
+  font-family: var(--mono);
+  font-size: 13px;
+  fill: var(--pen-black);
+}
+
+.plot-tick-lbl-strong {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--pen-black);
+}
+
+.plot-axis-title {
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  fill: var(--pen-black);
+}
+
+.bar-name-blue { font-family: var(--plot-font); font-size: 13px; font-weight: 600; fill: var(--pen-blue); }
+.bar-name-red { font-family: var(--plot-font); font-size: 13px; font-weight: 600; fill: var(--pen-red); }
+.bar-name-green { font-family: var(--plot-font); font-size: 13px; font-weight: 600; fill: var(--pen-green); }
+
+.bar-val-blue { font-family: var(--mono); font-size: 13px; font-weight: 700; fill: var(--pen-blue); }
+.bar-val-red { font-family: var(--mono); font-size: 13px; font-weight: 700; fill: var(--pen-red); }
+.bar-val-green { font-family: var(--mono); font-size: 13px; font-weight: 700; fill: var(--pen-green); }
+
+.hist-svg {
+  max-height: 220px;
+}
+
+.hist-svg-lbl {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  fill: var(--pen-black);
+}
+
+.hist-svg-val {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  fill: var(--pen-blue);
+}
+
+.axis-major {
+  stroke: var(--pen-black);
+  stroke-width: 1.75;
+}
+
+.axis-minor {
+  stroke: var(--pen-black);
+  stroke-width: 0.75;
+}
+
+.axis-sep {
+  stroke: var(--pen-black);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.plot-row-lbl {
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--pen-black);
+}
+
+.plot-row-val {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--pen-blue);
+}
+
+/* Results split */
+.results-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--pen-black);
+}
+
+.pl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.pl-table th,
+.pl-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--grid);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.pl-table thead th {
+  font-family: var(--plot-font);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 1.5px solid var(--pen-black);
+  background: var(--paper);
+  white-space: nowrap;
+}
+
+.pl-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.pl-table th.num,
+.pl-table td.num {
+  text-align: right;
+}
+
+.pen-txt-blue { color: var(--pen-blue); }
+.pen-txt-red { color: var(--pen-red); }
+.pen-txt-green { color: var(--pen-green); }
+
+.table-note {
+  margin: 5px 0 0;
+  font-size: 13px;
+  color: var(--pen-black);
+}
+
+.compare-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.pl-details {
+  border: 1px solid var(--pen-black);
+  padding: 6px 10px;
+}
+
+.pl-details summary {
+  font-family: var(--plot-font);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pl-details .table-scroll {
+  margin-top: 8px;
+}
+
+@media (max-width: 1120px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .rail {
+    border-right: 0;
+    border-bottom: 1px solid var(--pen-black);
+  }
+
+  .results-split {
+    grid-template-columns: 1fr;
+  }
+}
