@@ -38,14 +38,34 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             amdrocm-runtime-dev$ROCM=$ROCM_PACKAGE amdrocm-ccl-dev$ROCM=$ROCM_PACKAGE amdrocm-emulation$ROCM=$ROCM_PACKAGE
-          ls -la /opt/rocm
-          dpkg -L amdrocm-emulation$ROCM | grep -v "/python\|/include\|\.h$" | head -80
+          echo "ROCM_PATH=/opt/rocm/core-$ROCM" >> "$GITHUB_ENV"
 
       - name: Configure
         run: |
-          export ROCM_PATH=/opt/rocm/core-$ROCM
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSIM_ENABLE_HIP=ON \
             -DCMAKE_PREFIX_PATH=$ROCM_PATH -DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++
 
       - name: Build
         run: cmake --build build -j 4
+
+      - name: Check that the kernels are gfx942 code, and list what each one uses
+        run: tools/hip_kernel_info.sh build/qsim_cli gfx942
+
+      # mirage is the launcher that AMD's package ships for the rocjitsu emulator.
+      - name: Run the GPU tests in the emulator
+        run: |
+          mkdir -p emu
+          nproc
+          free -g
+          ./build/qsim_tests "[cuda]" --list-tests --verbosity quiet > emu/cases.txt
+          cat emu/cases.txt
+          run_case() {
+            local id=$1 name=$2 start=$SECONDS code=0
+            timeout 900 "$ROCM_PATH/bin/mirage" --config "$ROCM_PATH/share/rocjitsu/configs/gfx942_cdna3_kmd.json" \
+              -- ./build/qsim_tests "${name//,/\\,}" > "emu/$id.log" 2>&1 || code=$?
+            echo "exit $code, $((SECONDS - start)) s: $name"
+            [ $code = 0 ] || tail -40 "emu/$id.log"
+            return $code
+          }
+          export -f run_case
+          nl -w1 -s$'\t' emu/cases.txt | tr '\t\n' '\0\0' | xargs -0 -n 2 -P 4 bash -c 'run_case "$1" "$2"' _

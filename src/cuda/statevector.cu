@@ -277,7 +277,7 @@ CudaStateVector<T>::CudaStateVector(int num_qubits) : n_(num_qubits) {
   }
   e = cudaMalloc(&d_op_, kOpScratch);
   if (e != cudaSuccess) {
-    cudaFree(d_amps_);
+    (void)cudaFree(d_amps_);
     check(e, "cudaMalloc(op scratch)");
   }
   reset();
@@ -285,8 +285,8 @@ CudaStateVector<T>::CudaStateVector(int num_qubits) : n_(num_qubits) {
 
 template <class T>
 CudaStateVector<T>::~CudaStateVector() {
-  cudaFree(d_op_);
-  cudaFree(d_amps_);
+  (void)cudaFree(d_op_);
+  (void)cudaFree(d_amps_);
 }
 
 template <class T>
