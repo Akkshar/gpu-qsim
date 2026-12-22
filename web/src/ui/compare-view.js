@@ -196,6 +196,50 @@ function makeSpan(text, className) {
   return span;
 }
 
+/** @param {Iterable<CellOutcome>} outcomes @returns {{ min: number, max: number, count: number } | null} */
+function ratioRange(outcomes) {
+  let min = Infinity;
+  let max = -Infinity;
+  let count = 0;
+  for (const outcome of outcomes) {
+    if (outcome.kind === 'ok' && outcome.pair.backend !== null && Number.isFinite(outcome.pair.ratio)) {
+      const r = outcome.pair.ratio;
+      if (r < min) min = r;
+      if (r > max) max = r;
+      count++;
+    }
+  }
+  return count > 0 ? { min, max, count } : null;
+}
+
+/** @param {EngineInfo} info @returns {string} */
+function skippedSizesSummary(info) {
+  /** @type {Set<number>} */
+  const optIn = new Set();
+  /** @type {Set<number>} */
+  const unavailable = new Set();
+  for (const fam of BENCH_FAMILIES) {
+    for (const n of m4SizesForFamily(fam.id)) {
+      const status = classifySize(n, info).status;
+      if (status === 'opt-in') optIn.add(n);
+      else if (status === 'unavailable') unavailable.add(n);
+    }
+  }
+  const cap = canOptIn(info) ? info.optInMaxQubits : info.maxQubits;
+  const parts = [];
+  if (optIn.size > 0) parts.push(`${[...optIn].sort((a, b) => a - b).map((n) => `${n}q`).join(', ')} opt-in`);
+  if (unavailable.size > 0) parts.push(`${[...unavailable].sort((a, b) => a - b).map((n) => `${n}q`).join(', ')} >${cap}q`);
+  return parts.length > 0 ? parts.join(' · ') : 'none';
+}
+
+/** @param {string} label @param {string} value */
+function lcdSecItem(label, value) {
+  const wrap = document.createElement('div');
+  wrap.className = 'lcd-sec-item';
+  wrap.append(makeSpan(label, 'lcd-sec-lbl'), makeSpan(value, 'lcd-sec-val'));
+  return wrap;
+}
+
 /** Build the expandable dot-strip detail body for one completed cell.
  *  @param {EngineInfo} info
  *  @param {string} familyLabel
@@ -271,6 +315,7 @@ function buildDetailContent(info, familyLabel, result) {
 
 /** Creates and manages the `#compare` view inside `web/index.html`.
  *  @param {{
+ *    lcdScreen: HTMLElement,
  *    captureHeader: HTMLElement,
  *    cpuNotice: HTMLElement,
  *    cpuNoticeText: HTMLElement,
@@ -317,6 +362,12 @@ export function createCompareView(els, deps) {
   let suiteRunning = false;
   let externalBusy = false;
   let cancelRequested = false;
+  let secondaryOpen = false;
+  let lastRunTotal = 0;
+  let lastRunCompleted = 0;
+  let lastRunCancelled = false;
+  let liveTaskIndex = 0;
+  let liveTaskLabel = '';
   /** @type {string | null} */
   let lastRunDate = null;
   /** @type {{ cells: { family: BenchFamily, n: number }[], targetCap: number } | null} */
@@ -360,9 +411,96 @@ export function createCompareView(els, deps) {
     return cells;
   };
 
+  const renderLcd = () => {
+    if (!info) return;
+    const meta = CUDA_REFERENCE.meta;
+    const modes = compareFuseModes(meta);
+    const isCpu = info.backend !== 'webgpu';
+    const range = isCpu ? null : ratioRange(results.values());
+    const completedTotal = isCpu ? 0 : [...results.values()].filter((o) => o.kind === 'ok').length;
+    const plannedRuns = suiteRunning ? lastRunTotal : (getSelectedRunnableCells().length * modes.length);
+
+    let stateText = 'IDLE';
+    if (info.lost) stateText = 'DEVICE LOST';
+    else if (isCpu) stateText = 'CPU';
+    else if (suiteRunning) stateText = 'RUNNING';
+    else if (lastRunCancelled) stateText = 'CANCELLED';
+    else if (completedTotal > 0 && completedTotal >= plannedRuns) stateText = 'DONE';
+    else if (completedTotal > 0) stateText = 'PARTIAL';
+
+    const annRow = document.createElement('div');
+    annRow.className = 'annunciator-row';
+    const addAnn = (/** @type {string} */ t, /** @type {string} */ cls = '') => annRow.appendChild(makeSpan(t, cls ? `ann ${cls}` : 'ann'));
+    addAnn(stateText, 'ann-active');
+    if (suiteRunning) {
+      addAnn(`${lastRunCompleted} OF ${lastRunTotal} RUNS`);
+    } else if (completedTotal > 0) {
+      addAnn(`${completedTotal} OF ${Math.max(plannedRuns, completedTotal)} RUNS`);
+    } else {
+      addAnn(`${plannedRuns} RUNS PLANNED`);
+    }
+    addAnn(`${COMPARE_REPS} REPS`);
+    addAnn(`WARM ${COMPARE_WARMUP}`);
+    addAnn(`FUSION OFF + K=${meta.fuse}`);
+    addAnn(`REF: ${meta.gpu}`, 'ann-right');
+
+    const mainRow = document.createElement('div');
+    mainRow.className = 'lcd-main-row';
+    const primary = document.createElement('div');
+    primary.className = 'lcd-primary-num';
+    if (range) {
+      const minText = formatRatio(range.min);
+      const maxText = formatRatio(range.max);
+      if (minText === maxText) {
+        primary.append(makeSpan(minText, 'seg-digits seg-digits-sm'), makeSpan('×', 'lcd-unit mono'));
+      } else {
+        primary.append(
+          makeSpan(minText, 'seg-digits seg-digits-sm'),
+          makeSpan('–', 'lcd-unit mono'),
+          makeSpan(maxText, 'seg-digits seg-digits-sm'),
+          makeSpan('×', 'lcd-unit mono'),
+        );
+      }
+    } else if (suiteRunning && lastRunTotal > 0) {
+      primary.append(
+        makeSpan(String(liveTaskIndex), 'seg-digits seg-digits-sm'),
+        makeSpan(`OF ${lastRunTotal}`, 'lcd-unit lcd-unit-lg'),
+      );
+    } else {
+      const dashes = makeSpan('----', 'seg-digits seg-digits-sm');
+      dashes.setAttribute('aria-hidden', 'true');
+      primary.append(dashes, makeSpan('No ratio range measured yet', 'sr-only'));
+    }
+
+    const secGrid = document.createElement('div');
+    secGrid.className = 'lcd-secondary-grid mono';
+    if (suiteRunning) {
+      secGrid.append(
+        lcdSecItem('PROGRESS', `${liveTaskIndex} of ${lastRunTotal}`),
+        lcdSecItem('CURRENT', liveTaskLabel || 'starting…'),
+      );
+    } else {
+      secGrid.append(
+        lcdSecItem('RATIO RANGE', range ? `${range.count} paired · WebGPU ÷ CUDA` : 'not measured'),
+        lcdSecItem('NOT RUN', skippedSizesSummary(info)),
+      );
+    }
+    mainRow.append(primary, secGrid);
+
+    const bottom = document.createElement('div');
+    bottom.className = 'lcd-bottom-row mono';
+    bottom.append(
+      makeSpan(els.status.textContent || ''),
+      makeSpan(`CUDA ${meta.gpu} · ${meta.precision} · ${meta.date}`),
+    );
+
+    els.lcdScreen.replaceChildren(annRow, mainRow, bottom);
+  };
+
   /** @param {string} text */
   const setStatus = (text) => {
     els.status.textContent = text;
+    renderLcd();
   };
 
   const syncHeader = () => {
@@ -421,69 +559,63 @@ export function createCompareView(els, deps) {
     const modes = compareFuseModes();
     const frag = document.createDocumentFragment();
 
+    const scroll = document.createElement('div');
+    scroll.className = 'table-scroll compare-table-scroll';
+    const table = document.createElement('table');
+    table.className = 'data-table compare-table';
+
+    const colgroup = document.createElement('colgroup');
+    for (const cls of ['col-family', 'col-size', 'col-mode', 'col-ops', 'col-webgpu', 'col-cuda', 'col-ratio', 'col-plot']) {
+      const col = document.createElement('col');
+      col.className = cls;
+      colgroup.appendChild(col);
+    }
+    table.appendChild(colgroup);
+
+    const thead = document.createElement('thead');
+    const headerRow = document.createElement('tr');
+    const addTh = (/** @type {string} */ label, /** @type {string} */ className = '') => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      if (className) th.className = className;
+      th.textContent = label;
+      headerRow.appendChild(th);
+      return th;
+    };
+    addTh('Family', 'col-family sticky-col');
+    addTh('Size', 'col-size sticky-col-2');
+    addTh('Fusion');
+    addTh('Ops', 'num');
+    addTh('WebGPU', 'num');
+    addTh('CUDA', 'num');
+    addTh('Ratio', 'num');
+    const plotTh = addTh('');
+    plotTh.appendChild(makeSpan('Log ratio '));
+    plotTh.appendChild(makeSpan('(above 1: WebGPU took longer)', 'th-sub'));
+    plotTh.appendChild(renderLogRatioHeaderSvg(domain));
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+
+    /** @type {{ familyLabel: string, sizes: { n: number, times: Record<string, number> | null }[] }[]} */
+    const secondaryGroups = [];
+
     for (const fam of BENCH_FAMILIES) {
       const sizes = m4SizesForFamily(fam.id);
-      const section = document.createElement('section');
-      section.className = 'compare-family';
-      section.setAttribute('aria-labelledby', `cmp-${fam.id}-title`);
-
-      const head = document.createElement('div');
-      head.className = 'compare-family-head';
-      const h3 = document.createElement('h3');
-      h3.id = `cmp-${fam.id}-title`;
-      h3.textContent = fam.label;
-      head.append(h3, makeSpan(fam.description, 'timing-note'));
-      section.appendChild(head);
-
-      const scroll = document.createElement('div');
-      scroll.className = 'table-scroll';
-      const table = document.createElement('table');
-      table.className = 'data-table compare-table';
-
-      const colgroup = document.createElement('colgroup');
-      for (const cls of ['col-check', 'col-size', 'col-mode', 'col-ops', 'col-webgpu', 'col-cuda', 'col-ratio', 'col-plot']) {
-        const col = document.createElement('col');
-        col.className = cls;
-        colgroup.appendChild(col);
-      }
-      table.appendChild(colgroup);
-
-      const thead = document.createElement('thead');
-      const headerRow = document.createElement('tr');
-      const addTh = (/** @type {string} */ label, /** @type {string} */ className = '') => {
-        const th = document.createElement('th');
-        th.scope = 'col';
-        if (className) th.className = className;
-        th.textContent = label;
-        headerRow.appendChild(th);
-        return th;
-      };
-      addTh('Run', 'col-check-cell');
-      addTh('Size');
-      addTh('Fusion');
-      addTh('Ops', 'num');
-      addTh('WebGPU', 'num');
-      addTh('CUDA', 'num');
-      addTh('Ratio', 'num');
-      const plotTh = addTh('');
-      plotTh.appendChild(makeSpan('Log ratio '));
-      plotTh.appendChild(makeSpan('(above 1: WebGPU took longer)', 'th-sub'));
-      plotTh.appendChild(renderLogRatioHeaderSvg(domain));
-      thead.appendChild(headerRow);
-      table.appendChild(thead);
-
       /** @type {{ n: number, times: Record<string, number> | null }[]} */
       const secondaryRows = [];
+      const tbody = document.createElement('tbody');
+      tbody.className = 'compare-family-group';
+      const familySpan = sizes.reduce((total, n) => {
+        const openCount = modes.reduce((acc, fuse) => acc + (expanded.has(resultKey(fam.id, n, fuse)) ? 1 : 0), 0);
+        return total + modes.length + openCount;
+      }, 0);
 
-      for (const n of sizes) {
+      sizes.forEach((n, sizeIdx) => {
         const key = cellKey(fam.id, n);
         const times = referenceTimes(fam.id, n);
         secondaryRows.push({ n, times });
         const cls = classifySize(n, currentInfo);
         const memText = formatByteSize(cls.memoryBytes);
-
-        const tbody = document.createElement('tbody');
-        tbody.className = 'compare-pair';
         const openCount = modes.reduce((acc, fuse) => acc + (expanded.has(resultKey(fam.id, n, fuse)) ? 1 : 0), 0);
         const pairSpan = modes.length + openCount;
 
@@ -494,12 +626,30 @@ export function createCompareView(els, deps) {
           const refInfo = referenceForMode(times, fuse);
 
           const tr = document.createElement('tr');
+          if (sizeIdx === 0 && modeIdx === 0) tr.classList.add('group-start');
+          else if (modeIdx === 0) tr.classList.add('size-start');
+          if (sizeIdx === sizes.length - 1 && modeIdx === 0) tr.classList.add('is-last-size');
+          if (!isCpu && !outcome && (cls.status === 'opt-in' || cls.status === 'unavailable')) {
+            tr.classList.add('is-note-row');
+          }
+
+          if (sizeIdx === 0 && modeIdx === 0) {
+            const thFam = document.createElement('th');
+            thFam.scope = 'rowgroup';
+            thFam.rowSpan = familySpan;
+            thFam.className = 'family-cell sticky-col';
+            thFam.textContent = fam.label;
+            thFam.title = fam.description;
+            tr.appendChild(thFam);
+          }
 
           if (modeIdx === 0) {
-            // Run checkbox (spans both modes + any open detail rows for this size)
-            const tdCheck = document.createElement('td');
-            tdCheck.className = 'col-check-cell compare-pair-span';
-            tdCheck.rowSpan = pairSpan;
+            const thSize = document.createElement('th');
+            thSize.scope = 'row';
+            thSize.rowSpan = pairSpan;
+            thSize.className = 'size-cell sticky-col-2';
+            const inner = document.createElement('div');
+            inner.className = 'size-cell-inner';
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.checked = !isCpu && cls.status !== 'unavailable' && selected.has(key);
@@ -510,21 +660,12 @@ export function createCompareView(els, deps) {
               else selected.delete(key);
               if (!suiteRunning) renderSummaryStatus();
             });
-            tdCheck.appendChild(cb);
-            tr.appendChild(tdCheck);
-
-            // Size (spans both modes + any open detail rows for this size)
-            const tdSize = document.createElement('td');
-            tdSize.className = 'mono compare-pair-span';
-            tdSize.rowSpan = pairSpan;
-            tdSize.textContent = `${n}q`;
+            inner.append(cb, makeSpan(`${n}q`, 'mono'));
+            thSize.appendChild(inner);
             if (cls.status === 'opt-in' || cls.status === 'unavailable') {
-              const sub = document.createElement('span');
-              sub.className = 'compare-size-sub';
-              sub.textContent = memText;
-              tdSize.appendChild(sub);
+              thSize.appendChild(makeSpan(memText, 'compare-size-sub'));
             }
-            tr.appendChild(tdSize);
+            tr.appendChild(thSize);
           }
 
           // Fusion mode (WebGPU side)
@@ -537,10 +678,7 @@ export function createCompareView(els, deps) {
           tdOps.className = 'num';
           if (outcome?.kind === 'ok' && outcome.result.fusion) {
             tdOps.textContent = `${outcome.result.fusion.opsIn} → ${outcome.result.fusion.opsOut}`;
-            const sub = document.createElement('span');
-            sub.className = 'compare-cell-sub';
-            sub.textContent = `fused ${formatMs(outcome.result.fusion.ms)}`;
-            tdOps.appendChild(sub);
+            tdOps.appendChild(makeSpan(`fused ${formatMs(outcome.result.fusion.ms)}`, 'compare-cell-sub'));
           } else if (fuse === 0) {
             const opsVal = outcome?.kind === 'ok' ? outcome.ops : opsCache.get(key);
             tdOps.textContent = opsVal !== undefined ? String(opsVal) : '—';
@@ -557,25 +695,19 @@ export function createCompareView(els, deps) {
           tdCuda.className = 'num';
           if (outcome?.kind === 'ok' && outcome.pair.backend !== null) {
             tdCuda.textContent = formatMs(outcome.pair.cudaMs);
-            const sub = document.createElement('span');
-            sub.className = 'compare-cell-sub';
-            sub.textContent = outcome.pair.fuse === null
-              ? `${outcome.pair.backend} (off)`
-              : `${outcome.pair.backend} (K=${outcome.pair.fuse})`;
-            tdCuda.appendChild(sub);
+            tdCuda.appendChild(makeSpan(
+              outcome.pair.fuse === null
+                ? `${outcome.pair.backend} (off)`
+                : `${outcome.pair.backend} (K=${outcome.pair.fuse})`,
+              'compare-cell-sub',
+            ));
           } else {
             tdCuda.textContent = refInfo.ms !== null ? formatMs(refInfo.ms) : '—';
-            const sub = document.createElement('span');
-            sub.className = 'compare-cell-sub';
-            sub.textContent = refInfo.subLabel;
-            tdCuda.appendChild(sub);
+            tdCuda.appendChild(makeSpan(refInfo.subLabel, 'compare-cell-sub'));
           }
 
-          // Ratio
           const tdRatio = document.createElement('td');
           tdRatio.className = 'num';
-
-          // Plot
           const tdPlot = document.createElement('td');
 
           if (isCpu) {
@@ -592,8 +724,7 @@ export function createCompareView(els, deps) {
             toggleBtn.className = 'compare-cell-toggle mono';
             toggleBtn.setAttribute('aria-expanded', String(isOpen));
             toggleBtn.setAttribute('aria-controls', detailId);
-            const nSpan = makeSpan(` (n=${outcome.result.reps})`, 'timing-note');
-            toggleBtn.append(document.createTextNode(formatMs(outcome.result.medianMs)), nSpan);
+            toggleBtn.append(document.createTextNode(formatMs(outcome.result.medianMs)), makeSpan(` (n=${outcome.result.reps})`, 'timing-note'));
             toggleBtn.addEventListener('click', () => {
               if (expanded.has(rKey)) expanded.delete(rKey);
               else expanded.add(rKey);
@@ -644,7 +775,6 @@ export function createCompareView(els, deps) {
           tr.append(tdMode, tdOps, tdWeb, tdCuda, tdRatio, tdPlot);
           tbody.appendChild(tr);
 
-          // Expandable dot-strip detail row for completed WebGPU rows.
           if (!isCpu && outcome?.kind === 'ok' && expanded.has(rKey)) {
             const detailTr = document.createElement('tr');
             detailTr.className = 'compare-detail-row';
@@ -656,45 +786,66 @@ export function createCompareView(els, deps) {
             tbody.appendChild(detailTr);
           }
         });
+      });
 
-        table.appendChild(tbody);
-      }
-      scroll.appendChild(table);
-      section.appendChild(scroll);
+      secondaryGroups.push({ familyLabel: fam.label, sizes: secondaryRows });
+      table.appendChild(tbody);
+    }
 
-      // Collapsed secondary CUDA backends (<details>, closed by default, times only, no ratio).
-      const details = document.createElement('details');
-      details.className = 'secondary-details';
-      const summary = document.createElement('summary');
-      const secondaryCols = secondaryBackendsFor(null);
-      summary.textContent = `Secondary CUDA backends (${secondaryCols.map((c) => c.id).join(', ')} — times only, no ratio)`;
-      details.appendChild(summary);
+    scroll.appendChild(table);
+    frag.appendChild(scroll);
 
-      const secScroll = document.createElement('div');
-      secScroll.className = 'table-scroll';
-      const secTable = document.createElement('table');
-      secTable.className = 'data-table';
-      const secHead = document.createElement('thead');
-      const secHeadRow = document.createElement('tr');
-      const sizeTh = document.createElement('th');
-      sizeTh.scope = 'col';
-      sizeTh.textContent = 'Size';
-      secHeadRow.appendChild(sizeTh);
-      for (const col of secondaryCols) {
-        const th = document.createElement('th');
-        th.scope = 'col';
-        th.className = 'num';
-        th.textContent = col.label;
-        secHeadRow.appendChild(th);
-      }
-      secHead.appendChild(secHeadRow);
-      secTable.appendChild(secHead);
+    // One collapsed <details> for secondary CUDA backends across all families (times only, no ratio).
+    const details = document.createElement('details');
+    details.className = 'secondary-details';
+    details.open = secondaryOpen;
+    details.addEventListener('toggle', () => {
+      secondaryOpen = details.open;
+    });
+    const summary = document.createElement('summary');
+    const secondaryCols = secondaryBackendsFor(null);
+    summary.textContent = `Secondary CUDA backends (${secondaryCols.map((c) => c.id).join(', ')} — times only, no ratio)`;
+    details.appendChild(summary);
 
+    const secScroll = document.createElement('div');
+    secScroll.className = 'table-scroll';
+    const secTable = document.createElement('table');
+    secTable.className = 'data-table compare-secondary-table';
+    const secHead = document.createElement('thead');
+    const secHeadRow = document.createElement('tr');
+    const famTh = document.createElement('th');
+    famTh.scope = 'col';
+    famTh.textContent = 'Family';
+    const sizeTh = document.createElement('th');
+    sizeTh.scope = 'col';
+    sizeTh.textContent = 'Size';
+    secHeadRow.append(famTh, sizeTh);
+    for (const col of secondaryCols) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.className = 'num';
+      th.textContent = col.label;
+      secHeadRow.appendChild(th);
+    }
+    secHead.appendChild(secHeadRow);
+    secTable.appendChild(secHead);
+
+    for (const group of secondaryGroups) {
       const secBody = document.createElement('tbody');
-      for (const row of secondaryRows) {
+      group.sizes.forEach((row, idx) => {
         const tr = document.createElement('tr');
-        const tdS = document.createElement('td');
-        tdS.className = 'mono';
+        if (idx === 0) {
+          tr.className = 'group-start';
+          const thFam = document.createElement('th');
+          thFam.scope = 'rowgroup';
+          thFam.rowSpan = group.sizes.length;
+          thFam.className = 'family-cell';
+          thFam.textContent = group.familyLabel;
+          tr.appendChild(thFam);
+        }
+        const tdS = document.createElement('th');
+        tdS.scope = 'row';
+        tdS.className = 'mono size-cell-plain';
         tdS.textContent = `${row.n}q`;
         tr.appendChild(tdS);
         for (const col of secondaryBackendsFor(row.times)) {
@@ -704,16 +855,15 @@ export function createCompareView(els, deps) {
           tr.appendChild(td);
         }
         secBody.appendChild(tr);
-      }
+      });
       secTable.appendChild(secBody);
-      secScroll.appendChild(secTable);
-      details.appendChild(secScroll);
-      section.appendChild(details);
-
-      frag.appendChild(section);
     }
+    secScroll.appendChild(secTable);
+    details.appendChild(secScroll);
+    frag.appendChild(details);
 
     els.familiesRoot.replaceChildren(frag);
+    renderLcd();
   };
 
   /** Execute the selected benchmark suite sequentially.
@@ -743,6 +893,11 @@ export function createCompareView(els, deps) {
     let completed = 0;
     let cancelled = false;
     const total = tasks.length;
+    lastRunTotal = total;
+    lastRunCompleted = 0;
+    lastRunCancelled = false;
+    liveTaskIndex = 0;
+    liveTaskLabel = '';
 
     try {
       for (let i = 0; i < total; i++) {
@@ -750,9 +905,12 @@ export function createCompareView(els, deps) {
         const key = cellKey(family, n);
         const rKey = resultKey(family, n, fuse);
         const famLabel = BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family;
+        liveTaskIndex = i + 1;
+        liveTaskLabel = `${famLabel} ${n}q · ${fuse === 0 ? 'off' : `K=${fuse}`}`;
 
         if (cancelRequested) {
           cancelled = true;
+          lastRunCancelled = true;
           setStatus(formatSuiteCancelled(i + 1, total, famLabel, n, null, fuse));
           break;
         }
@@ -790,6 +948,8 @@ export function createCompareView(els, deps) {
             fuse,
             onProgress: async (p) => {
               lastProgress = p;
+              const phaseLabel = p.phase === 'warmup' ? 'warm-up' : 'rep';
+              liveTaskLabel = `${famLabel} ${n}q · ${phaseLabel} ${p.rep}/${p.reps}`;
               const msg = formatSuiteProgress(i + 1, total, famLabel, n, p, fuse);
               els.progressText.textContent = msg;
               setStatus(msg);
@@ -803,6 +963,7 @@ export function createCompareView(els, deps) {
           const pair = pairReference(family, result);
           results.set(rKey, { kind: 'ok', result, pair, ops: result.opsRun });
           completed++;
+          lastRunCompleted = completed;
           renderFamilies();
         } catch (err) {
           if (isDeviceLostError(err) || deps.session.getInfo().lost) {
@@ -811,6 +972,7 @@ export function createCompareView(els, deps) {
           }
           if (isAbortError(err) || cancelRequested) {
             cancelled = true;
+            lastRunCancelled = true;
             const cancelMsg = formatSuiteCancelled(i + 1, total, famLabel, n, lastProgress, fuse);
             setStatus(cancelMsg);
             break;
@@ -921,6 +1083,9 @@ export function createCompareView(els, deps) {
         results.clear();
         expanded.clear();
         lastRunDate = null;
+        lastRunCompleted = 0;
+        lastRunTotal = 0;
+        lastRunCancelled = false;
       }
       if (!selectionInitialized) {
         selectionInitialized = true;

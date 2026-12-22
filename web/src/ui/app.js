@@ -256,6 +256,7 @@ async function main() {
 
   compareView = createCompareView(
     {
+      lcdScreen: byId('compare-lcd-screen'),
       captureHeader: byId('compare-capture-header'),
       cpuNotice: byId('compare-cpu-notice'),
       cpuNoticeText: byId('compare-cpu-notice-text'),
