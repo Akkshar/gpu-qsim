@@ -11,11 +11,14 @@ import { formatMs } from './format.js';
 /** @typedef {import('../engine/api.js').FusionInfo} FusionInfo */
 /** @typedef {import('../engine/api.js').RunResult} RunResult */
 /** @typedef {{ n: number, min: number, q1: number, median: number, q3: number, max: number, iqr: number, sorted: number[] }} SampleSummary */
+/** @typedef {{ bezel: HTMLElement, screen: HTMLElement, live: HTMLElement }} LcdElements */
 /** @typedef {
- *    | { kind: 'empty', note?: string }
+ *    | { kind: 'empty', info?: EngineInfo, note?: string, cancelled?: boolean }
  *    | { kind: 'lost' }
- *    | { kind: 'run', info: EngineInfo, circuit: Circuit, result: RunResult, previous?: boolean, note?: string }
- *    | { kind: 'benchmark', info: EngineInfo, family: BenchFamily | null, result: BenchmarkResult, warmup: number, previous?: boolean, note?: string }
+ *    | { kind: 'running', info: EngineInfo, mode: 'run' | 'benchmark', label: string, progress?: { phase: 'warmup' | 'timed', rep: number, reps: number, elapsedMs: number } | null }
+ *    | { kind: 'error', info?: EngineInfo, message: string, previousState?: TimingState | null }
+ *    | { kind: 'run', info: EngineInfo, circuit: Circuit, result: RunResult, previous?: boolean, cancelled?: boolean, note?: string }
+ *    | { kind: 'benchmark', info: EngineInfo, family: BenchFamily | null, result: BenchmarkResult, warmup: number, previous?: boolean, cancelled?: boolean, note?: string }
  *  } TimingState */
 
 /** Quantile of an ascending-sorted non-empty numeric array using linear interpolation (NumPy default).
@@ -153,14 +156,206 @@ function warmupPhrase(warmup) {
 }
 
 /** Toggle the dimmed "previous" marker on an already-rendered timing view without rebuilding it.
- *  @param {HTMLElement} containerEl @param {boolean} isPrevious */
-export function setTimingDimmed(containerEl, isPrevious) {
+ *  @param {HTMLElement} containerEl @param {boolean} isPrevious @param {LcdElements} [lcdEls] */
+export function setTimingDimmed(containerEl, isPrevious, lcdEls) {
   containerEl.classList.toggle('is-previous', isPrevious);
+  if (lcdEls) lcdEls.bezel.classList.toggle('is-previous', isPrevious);
+}
+
+/** Format milliseconds into DSEG7-safe digits plus unit so `< 1 ms` to minutes fit in <= 6 chars.
+ *  @param {number} ms @returns {{ value: string, unit: string }} */
+export function formatLcdTime(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return { value: '----', unit: '' };
+  if (ms < 0.01) return { value: ms.toFixed(4), unit: 'ms' };
+  if (ms < 10) return { value: ms.toFixed(2), unit: 'ms' };
+  if (ms < 10_000) return { value: ms.toFixed(1), unit: 'ms' };
+  if (ms < 100_000) return { value: (ms / 1000).toFixed(2), unit: 's' };
+  return { value: (ms / 1000).toFixed(1), unit: 's' };
+}
+
+/** @param {string} tag @param {string} className @param {string} [text] */
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/** @param {EngineInfo | undefined} info @param {number | null | undefined} gpuMs @returns {string} */
+function formatGpuValue(info, gpuMs) {
+  if (info?.backend === 'cpu') return 'none (CPU)';
+  if (info && !info.gpuTimestamps) return 'not supported';
+  if (gpuMs === undefined) return '—';
+  return gpuMs !== null && Number.isFinite(gpuMs) ? formatMs(gpuMs) : 'unavailable';
+}
+
+/** @param {string} label @param {string} value @returns {HTMLDivElement} */
+function secItemEl(label, value) {
+  const wrap = /** @type {HTMLDivElement} */ (makeEl('div', 'lcd-sec-item'));
+  wrap.append(makeEl('span', 'lcd-sec-lbl', label), makeEl('span', 'lcd-sec-val', value));
+  return wrap;
+}
+
+/** @param {string} value @param {string} unit @param {string | null} [srOnly] @returns {HTMLDivElement} */
+function lcdPrimaryEl(value, unit, srOnly = null) {
+  const wrap = /** @type {HTMLDivElement} */ (makeEl('div', 'lcd-primary-num'));
+  const digits = makeEl('span', 'seg-digits', value);
+  if (srOnly) {
+    digits.setAttribute('aria-hidden', 'true');
+    wrap.append(digits, makeEl('span', 'sr-only', srOnly));
+    return wrap;
+  }
+  wrap.appendChild(digits);
+  if (unit) wrap.append(document.createTextNode(' '), makeEl('span', 'lcd-unit mono', unit));
+  return wrap;
+}
+
+/** @param {number} a @param {number} b @returns {string} */
+function fmtMsRange(a, b) {
+  return `${formatMs(a).replace(/\s*ms$/, '')}–${formatMs(b)}`;
+}
+
+/** Render the reflective LCD readout window at the top of the Simulator column.
+ *  @param {LcdElements} lcdEls @param {TimingState} state */
+export function renderLcdReadout(lcdEls, state) {
+  const info = 'info' in state ? state.info : undefined;
+  const isCpu = info?.backend === 'cpu';
+  const noGpuTs = info ? (isCpu || !info.gpuTimestamps) : false;
+  const cudaIdle = isCpu ? 'not compared (CPU)' : '—';
+  /** @type {HTMLElement[]} */
+  const anns = [];
+  /** @type {HTMLDivElement} */
+  let primary;
+  /** @type {HTMLDivElement[]} */
+  let secItems;
+  /** @type {string[]} */
+  const bottom = [];
+  let dimBody = false;
+  let liveText = '';
+
+  const addAnn = (/** @type {string} */ t, /** @type {string} */ c = '') => anns.push(makeEl('span', c ? `ann ${c}` : 'ann', t));
+  const addEngineAnns = () => {
+    if (isCpu) addAnn('CPU');
+    if (noGpuTs) addAnn('NO GPU TS');
+  };
+
+  if (state.kind === 'empty') {
+    addAnn(state.cancelled ? 'CANCELLED' : 'IDLE', 'ann-active');
+    addEngineAnns();
+    addAnn('NO READING', 'ann-right');
+    primary = lcdPrimaryEl('----', '', state.cancelled ? 'Cancelled, no timing yet' : 'No timing yet');
+    secItems = [secItemEl('GPU TS', formatGpuValue(info, undefined)), secItemEl('CUDA', cudaIdle), secItemEl('WebGPU ÷ CUDA', '—')];
+    bottom.push(`${state.note ? `${state.note}. ` : ''}Not run yet. Choose a circuit and press Run (Ctrl+Enter).`);
+  } else if (state.kind === 'lost') {
+    addAnn('DEVICE LOST', 'ann-active');
+    addAnn('ENGINE STOPPED', 'ann-right');
+    primary = lcdPrimaryEl('----', '', 'WebGPU device lost');
+    secItems = [secItemEl('GPU TS', 'lost'), secItemEl('CUDA', '—'), secItemEl('WebGPU ÷ CUDA', '—')];
+    bottom.push('WebGPU device was lost. Click "Restart engine" to create a fresh engine.');
+  } else if (state.kind === 'running') {
+    const p = state.progress;
+    const isWarm = p?.phase === 'warmup';
+    addAnn('RUNNING', 'ann-active');
+    addAnn(state.mode === 'run' ? 'SINGLE RUN' : (p ? (isWarm ? 'WARM-UP' : 'TIMED') : 'BENCHMARK'));
+    addEngineAnns();
+    addAnn(state.label, 'ann-right');
+    if (state.mode === 'benchmark' && p) {
+      const secs = (p.elapsedMs / 1000).toFixed(1);
+      primary = lcdPrimaryEl(String(p.rep), `of ${p.reps}`);
+      secItems = [secItemEl('PHASE', isWarm ? 'WARM-UP' : 'TIMED'), secItemEl('ELAPSED', `${secs} s`), secItemEl('REPS', `${p.rep} / ${p.reps}`)];
+      bottom.push(`Running ${state.label} · ${isWarm ? 'warm-up' : 'rep'} ${p.rep}/${p.reps} · ${secs} s`);
+      liveText = `Running ${state.label}, ${isWarm ? 'warm-up' : 'timed rep'} ${p.rep} of ${p.reps}`;
+    } else {
+      primary = lcdPrimaryEl('----', '', `Running ${state.label}`);
+      secItems = [secItemEl('MODE', state.mode === 'run' ? 'SINGLE RUN' : 'BENCHMARK'), secItemEl('ELAPSED', '—'), secItemEl('STATUS', 'in flight')];
+      bottom.push(`Running ${state.label} · press Cancel to abort`);
+      liveText = `Running ${state.label}`;
+    }
+  } else if (state.kind === 'error') {
+    const prev = state.previousState;
+    const prevMs = prev?.kind === 'run'
+      ? prev.result.timings.totalMs
+      : (prev?.kind === 'benchmark' ? summarizeSamples(prev.result.wallMs)?.median ?? NaN : NaN);
+    const hasPrev = prev?.kind === 'run' || prev?.kind === 'benchmark';
+    addAnn('ERROR', 'ann-active');
+    if (hasPrev) addAnn('PREVIOUS');
+    addEngineAnns();
+    addAnn('FAILED', 'ann-right');
+    if (hasPrev && Number.isFinite(prevMs)) {
+      const t = formatLcdTime(prevMs);
+      primary = lcdPrimaryEl(t.value, t.unit);
+      dimBody = true;
+    } else {
+      primary = lcdPrimaryEl('----', '', `Error: ${state.message}`);
+    }
+    secItems = [secItemEl('GPU TS', isCpu ? 'none (CPU)' : '—'), secItemEl('CUDA', cudaIdle), secItemEl('WebGPU ÷ CUDA', '—')];
+    bottom.push(hasPrev ? `${state.message} · showing previous reading` : state.message);
+  } else if (state.kind === 'run') {
+    const { result, circuit } = state;
+    dimBody = Boolean(state.previous);
+    addAnn(state.cancelled ? 'CANCELLED' : 'SINGLE RUN', 'ann-active');
+    if (state.previous) addAnn('PREVIOUS');
+    addEngineAnns();
+    addAnn(result.fusion ? `FUSION K=${result.fusion.maxQubits}` : 'FUSION OFF');
+    addAnn(`${circuit.numQubits}q · ${circuit.ops.length} OPS`, 'ann-right');
+    const t = formatLcdTime(result.timings.totalMs);
+    primary = lcdPrimaryEl(t.value, t.unit);
+    secItems = [
+      secItemEl('GPU TS', formatGpuValue(info, result.timings.gpuMs)),
+      secItemEl('CUDA', isCpu ? 'not compared (CPU)' : 'not compared'),
+      secItemEl('WebGPU ÷ CUDA', 'not compared'),
+    ];
+    bottom.push('Single cold run (allocation, upload, gate pass, readback)', isCpu ? 'CPU reference engine · host clock' : 'host clock');
+    if (state.previous && state.note) bottom.push(state.note);
+  } else {
+    const { family, result, warmup } = state;
+    dimBody = Boolean(state.previous);
+    const famLabel = family ? (BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family) : 'Custom QASM';
+    const stats = summarizeSamples(result.wallMs);
+    const gpu = info?.gpuTimestamps ? summarizeGpuSamples(result.gpuMs ?? []) : null;
+    const pair = info && info.backend !== 'cpu' && family !== null ? pairReference(family, result) : null;
+    addAnn(state.cancelled ? 'CANCELLED' : 'MEDIAN', 'ann-active');
+    if (state.previous) addAnn('PREVIOUS');
+    if (stats) addAnn(`n=${stats.n}`);
+    addAnn(`WARM ${warmup}`);
+    if (isCpu) addAnn('CPU');
+    addAnn(info?.gpuTimestamps && gpu?.stats ? 'GPU TS' : 'NO GPU TS');
+    addAnn(result.fusion ? `FUSION K=${result.fusion.maxQubits}` : 'FUSION OFF');
+    addAnn(`${famLabel} ${result.numQubits}q · ${result.opsRun} OPS`, 'ann-right');
+    const t = stats ? formatLcdTime(stats.median) : { value: '----', unit: '' };
+    primary = stats ? lcdPrimaryEl(t.value, t.unit) : lcdPrimaryEl('----', '', 'No finite timing samples');
+    if (stats) bottom.push(`IQR ${formatMs(stats.iqr)} (${fmtMsRange(stats.q1, stats.q3)})`, `min–max ${fmtMsRange(stats.min, stats.max)}`);
+    else bottom.push('No finite wallMs samples returned.');
+    secItems = [
+      secItemEl('GPU TS (MED)', formatGpuValue(info, gpu?.stats?.median ?? null)),
+      secItemEl(pair?.backend ? `CUDA ${pair.backend}` : 'CUDA', pair?.backend ? formatMs(pair.cudaMs) : (isCpu ? 'not compared (CPU)' : 'no ref')),
+      secItemEl('WebGPU ÷ CUDA', pair?.backend ? formatRatio(pair.ratio) : '—'),
+    ];
+    bottom.push(isCpu ? 'CPU reference engine · host clock' : 'host clock (performance.now, may be coarsened)');
+    if (pair?.backend) bottom.push('above 1: WebGPU took longer');
+    if (state.previous && state.note) bottom.push(state.note);
+  }
+
+  const annRow = makeEl('div', 'annunciator-row');
+  annRow.append(...anns);
+  const mainRow = makeEl('div', 'lcd-main-row');
+  const secGrid = makeEl('div', 'lcd-secondary-grid mono');
+  secGrid.append(...secItems);
+  mainRow.append(primary, secGrid);
+  const bottomRow = makeEl('div', 'lcd-bottom-row mono');
+  bottomRow.append(...bottom.map((part) => makeEl('span', '', part)));
+
+  lcdEls.bezel.classList.toggle('is-previous', dimBody);
+  lcdEls.screen.replaceChildren(annRow, mainRow, bottomRow);
+  if (lcdEls.live.textContent !== liveText) lcdEls.live.textContent = liveText;
 }
 
 /** Render the timing section for empty, lost, cold `run()`, or warm `benchmark()` state.
- *  @param {HTMLElement} containerEl @param {HTMLElement} metaEl @param {TimingState} state */
-export function renderTimingView(containerEl, metaEl, state) {
+ *  @param {HTMLElement} containerEl @param {HTMLElement} metaEl @param {TimingState} state @param {LcdElements} [lcdEls] */
+export function renderTimingView(containerEl, metaEl, state, lcdEls) {
+  if (lcdEls) renderLcdReadout(lcdEls, state);
+  if (state.kind === 'running' || state.kind === 'error') return;
+
   if (state.kind === 'empty') {
     containerEl.classList.remove('is-previous');
     metaEl.textContent = 'Empty';
@@ -195,17 +390,8 @@ export function renderTimingView(containerEl, metaEl, state) {
       : '';
     metaEl.textContent = `${circuit.numQubits}q · ${circuit.ops.length} ops${fusionText}`;
 
-    const statsRow = document.createElement('div');
-    statsRow.className = 'timing-stats';
-    const item = document.createElement('span');
-    item.className = 'stat-item';
-    const strong = document.createElement('strong');
-    strong.textContent = formatMs(result.timings.totalMs);
-    item.append(document.createTextNode('total '), strong);
-    statsRow.appendChild(item);
-    children.push(statsRow);
-
-    children.push(lineEl('single cold run (allocation, upload, gate pass, readback)', 'timing-note'));
+    const totalText = `total ${formatMs(result.timings.totalMs)} · single cold run (allocation, upload, gate pass, readback)`;
+    children.push(lineEl(totalText, 'timing-note'));
 
     const fusionLine = formatFusionSummary(result.fusion);
     if (fusionLine) children.push(lineEl(fusionLine));
@@ -232,37 +418,13 @@ export function renderTimingView(containerEl, metaEl, state) {
     return;
   }
 
-  const fmtRange = (/** @type {number} */ a, /** @type {number} */ b) =>
-    `${formatMs(a).replace(/\s*ms$/, '')}–${formatMs(b)}`;
-
-  const statsRow = document.createElement('div');
-  statsRow.className = 'timing-stats';
-
-  const medSpan = document.createElement('span');
-  medSpan.className = 'stat-item';
-  const medStrong = document.createElement('strong');
-  medStrong.textContent = formatMs(stats.median);
-  medSpan.append(document.createTextNode('median '), medStrong);
-
-  const iqrSpan = document.createElement('span');
-  iqrSpan.className = 'stat-item';
-  iqrSpan.textContent = `IQR ${formatMs(stats.iqr)} (${fmtRange(stats.q1, stats.q3)})`;
-
-  const rangeSpan = document.createElement('span');
-  rangeSpan.className = 'stat-item';
-  rangeSpan.textContent = `min–max ${fmtRange(stats.min, stats.max)}`;
-
-  const nSpan = document.createElement('span');
-  nSpan.className = 'stat-item';
-  nSpan.textContent = `n = ${stats.n}`;
-
-  statsRow.append(medSpan, iqrSpan, rangeSpan, nSpan);
-  children.push(statsRow);
-
   const domain = dotStripDomain(stats.sorted);
   const stripWrap = document.createElement('div');
   stripWrap.className = 'dot-strip-wrap';
-  stripWrap.appendChild(renderDotStrip(stats.sorted, stats, domain, formatMs));
+  const stripScroll = document.createElement('div');
+  stripScroll.className = 'dot-strip-scroll';
+  stripScroll.appendChild(renderDotStrip(stats.sorted, stats, domain, formatMs));
+  stripWrap.appendChild(stripScroll);
   const axisLabel = domain.startsAtZero ? 'from 0' : 'zoomed; does not start at 0';
   const loText = formatMs(domain.lo).replace(/\s*ms$/, '');
   const hiText = formatMs(domain.hi);

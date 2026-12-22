@@ -71,8 +71,8 @@ function svgEl(tag, attrs) {
  *  @returns {SVGElement} */
 export function renderDotStrip(sortedValues, stats, domain, formatValue) {
   const width = 640;
-  const padL = 28;
-  const padR = 28;
+  const padL = 36;
+  const padR = 36;
   const axisW = width - padL - padR;
   const r = 4;
   const minDx = r * 2 + 1;
@@ -97,7 +97,7 @@ export function renderDotStrip(sortedValues, stats, domain, formatValue) {
   const bandHeight = Math.max(28, maxRow * rowStep + r * 2 + 12);
   const bandTop = 18;
   const axisY = bandTop + bandHeight + 4;
-  const height = axisY + 28;
+  const height = axisY + 30;
   const baseCy = axisY - 10;
 
   const loLabel = formatTick(domain.lo, domain.step);
@@ -114,7 +114,7 @@ export function renderDotStrip(sortedValues, stats, domain, formatValue) {
 
   // Median label above the band, clamped so it never clips at the left/right edges.
   const medX = xOf(stats.median);
-  const medLabelX = Math.max(padL + 26, Math.min(width - padR - 26, medX));
+  const medLabelX = Math.max(padL + 32, Math.min(width - padR - 32, medX));
   const medText = svgEl('text', { class: 'svg-label-strong', x: medLabelX.toFixed(1), y: 12, 'text-anchor': 'middle' });
   medText.textContent = `med ${formatValue(stats.median).replace(/\s*ms$/, '')}`;
   svg.appendChild(medText);
@@ -137,7 +137,7 @@ export function renderDotStrip(sortedValues, stats, domain, formatValue) {
   domain.ticks.forEach((tick, i) => {
     const tx = xOf(tick).toFixed(1);
     svg.appendChild(svgEl('line', { class: 'svg-tick-line', x1: tx, y1: axisY, x2: tx, y2: axisY + 5 }));
-    const label = svgEl('text', { class: 'svg-label', x: tx, y: axisY + 19, 'text-anchor': 'middle' });
+    const label = svgEl('text', { class: 'svg-label', x: tx, y: axisY + 21, 'text-anchor': 'middle' });
     label.textContent = i === domain.ticks.length - 1 ? `${formatTick(tick, domain.step)} ms` : formatTick(tick, domain.step);
     svg.appendChild(label);
   });
