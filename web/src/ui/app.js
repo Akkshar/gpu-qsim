@@ -11,7 +11,7 @@ import { createCompareView } from './compare-view.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
 import { formatByteSize } from './format.js';
 import { createResultsView } from './results-view.js';
-import { renderTimingView, setTimingDimmed, estimateScaledTime } from './timing-view.js';
+import { renderLcdReadout, renderTimingView, setTimingDimmed, estimateScaledTime } from './timing-view.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkProgress} BenchmarkProgress */
@@ -76,7 +76,12 @@ async function main() {
   });
 
   const backendBadgeEl = byId('backend-badge');
-  const captureHeaderEl = byId('capture-header');
+  const captureHeaderEl = byId('capture-header-text');
+  const lcdEls = {
+    bezel: byId('lcd-readout'),
+    screen: byId('lcd-screen'),
+    live: byId('lcd-live'),
+  };
   const cpuNoticeEl = byId('cpu-notice');
   const cpuNoticeTextEl = byId('cpu-notice-text');
   const deviceLostNoticeEl = byId('device-lost-notice');
@@ -131,7 +136,12 @@ async function main() {
   /** @param {TimingState} next */
   const setTiming = (next) => {
     lastTiming = next;
-    renderTimingView(telemetryEl, timingMetaEl, next);
+    renderTimingView(telemetryEl, timingMetaEl, next, lcdEls);
+  };
+
+  /** @param {TimingState} next */
+  const showLcd = (next) => {
+    renderLcdReadout(lcdEls, next);
   };
 
   store.subscribe((state, prev) => {
@@ -212,7 +222,7 @@ async function main() {
 
     rail.bindInfo(info, true);
     compareView?.bindInfo(info);
-    setTiming({ kind: 'empty' });
+    setTiming({ kind: 'empty', info });
   };
 
   const session = createSession({
@@ -362,6 +372,12 @@ async function main() {
         }
       }
       editor.showError(firstError, source);
+      showLcd({
+        kind: 'error',
+        info,
+        message: `Parse error at line ${firstError.line ?? 1}: ${firstError.message}`,
+        previousState: lastTiming,
+      });
       return null;
     }
     const n = parsed.circuit.numQubits;
@@ -397,6 +413,7 @@ async function main() {
     if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
       setTimingDimmed(telemetryEl, true);
     }
+    showLcd({ kind: 'running', info, mode: 'run', label: `${n}q · ${circuit.ops.length} ops` });
     const started = performance.now();
     try {
       /** @type {{ shots?: number, seed?: number, readback: boolean, amplitudes: boolean, fuse: number }} */
@@ -426,13 +443,14 @@ async function main() {
       if (isAbortError(err)) {
         rail.setStatus('Run cancelled.');
         if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
-          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, note: 'Run cancelled' });
+          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, cancelled: true, note: 'Run cancelled' }, lcdEls);
         } else {
-          setTiming({ kind: 'empty', note: 'Run cancelled' });
+          setTiming({ kind: 'empty', info, cancelled: true, note: 'Run cancelled' });
         }
         return;
       }
       setTimingDimmed(telemetryEl, false);
+      showLcd({ kind: 'error', info, message, previousState: lastTiming });
       if (err instanceof RangeError) {
         if (/^shots\b/i.test(message)) rail.setFieldError('shots', message);
         else if (/^seed\b/i.test(message)) rail.setFieldError('seed', message);
@@ -471,6 +489,7 @@ async function main() {
     if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
       setTimingDimmed(telemetryEl, true);
     }
+    showLcd({ kind: 'running', info, mode: 'benchmark', label: `${famLabel} ${n}q`, progress: null });
     rail.setStatus(`Running ${famLabel} ${n}q · starting…`);
 
     const started = performance.now();
@@ -481,6 +500,7 @@ async function main() {
         fuse: vals.fuse,
         onProgress: async (p) => {
           lastProgress = p;
+          showLcd({ kind: 'running', info, mode: 'benchmark', label: `${famLabel} ${n}q`, progress: p });
           rail.setStatus(`Running ${famLabel} ${n}q · ${formatProgress(p)}`);
           await waitNextFrame();
         },
@@ -529,13 +549,14 @@ async function main() {
         const cancelMsg = formatCancelledAt(lastProgress);
         rail.setStatus(cancelMsg);
         if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
-          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, note: cancelMsg });
+          renderTimingView(telemetryEl, timingMetaEl, { ...lastTiming, previous: true, cancelled: true, note: cancelMsg }, lcdEls);
         } else {
-          setTiming({ kind: 'empty', note: cancelMsg });
+          setTiming({ kind: 'empty', info, cancelled: true, note: cancelMsg });
         }
         return;
       }
       setTimingDimmed(telemetryEl, false);
+      showLcd({ kind: 'error', info, message, previousState: lastTiming });
       if (err instanceof RangeError) {
         if (/^reps\b/i.test(message)) rail.setFieldError('reps', message);
         else if (/^warmup\b/i.test(message)) rail.setFieldError('warmup', message);
