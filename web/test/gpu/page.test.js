@@ -17,7 +17,7 @@ import { startServer, launchBrowser } from './harness.js';
 const FIRST_RUN_MS = 30_000;
 
 // The policy agreed in the CSP ticket (#41), as it is in index.html.
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
   + "base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 const { server, origin } = await startServer();
