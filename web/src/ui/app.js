@@ -10,6 +10,7 @@ import { canOptIn, createSession, isAbortError, isDeviceLostError, optInCapFor }
 import { createCompareView } from './compare-view.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
 import { formatByteSize } from './format.js';
+import { saveMeasurement } from './measurements.js';
 import { createResultsView } from './results-view.js';
 import { renderLcdReadout, renderTimingView, setTimingDimmed, estimateScaledTime } from './timing-view.js';
 
@@ -537,6 +538,17 @@ async function main() {
         };
         if (idx >= 0) benchmarkHistory[idx] = entry;
         else benchmarkHistory.push(entry);
+        if (info.backend === 'webgpu') {
+          saveMeasurement({
+            family: matchedFamily,
+            n: result.numQubits,
+            fuse: vals.fuse,
+            medianMs: result.medianMs,
+            reps: result.reps,
+            adapter: info.adapter,
+            date: new Date().toISOString().slice(0, 10),
+          });
+        }
         updateQubitEstimate();
       }
       if (lastRunSource !== null && lastRunSource !== source) {

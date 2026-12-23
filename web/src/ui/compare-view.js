@@ -17,6 +17,7 @@ import {
   renderLogRatioHeaderSvg,
 } from './charts.js';
 import { formatByteSize, formatMs } from './format.js';
+import { saveMeasurement } from './measurements.js';
 import { canOptIn, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
 import { formatRatio, formatFusionSummary, summarizeGpuSamples, summarizeSamples } from './timing-view.js';
 
@@ -962,6 +963,15 @@ export function createCompareView(els, deps) {
           });
           const pair = pairReference(family, result);
           results.set(rKey, { kind: 'ok', result, pair, ops: result.opsRun });
+          saveMeasurement({
+            family,
+            n: result.numQubits,
+            fuse,
+            medianMs: result.medianMs,
+            reps: result.reps,
+            adapter: deps.session.getInfo().adapter,
+            date: new Date().toISOString().slice(0, 10),
+          });
           completed++;
           lastRunCompleted = completed;
           renderFamilies();
