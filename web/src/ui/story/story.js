@@ -1,9 +1,10 @@
 // @ts-check
-// Scroll-driven story page: scenes 1 (state vector growth), 2 (gate sweep) and 5 (simulator links).
+// Scroll-driven story page: scenes 1 (state vector), 2 (gate sweep), 3 (fusion wipe) and 5 (links).
 // Uses only engine-free exports from api.js and never creates an engine or touches navigator.gpu.
 
 import { OPT_IN_QUBITS, stateBytes } from '../../engine/api.js';
-import { formatByteSize, indexToBitstring } from '../format.js';
+import { formatByteSize, formatMs, indexToBitstring } from '../format.js';
+import { buildFusionSceneData, buildFusionSteps, formatFusionCounts } from './fusion-scene.js';
 import { SCENE2_QUBITS, gatePairs, gateStride } from './gate-pairs.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -364,16 +365,161 @@ function bindSceneScroll(frames, steps, supportsViewTimeline, reducedMotion) {
   }
 }
 
+/** Build the SVG tick strip for either the unfused or fused op list on the shared opsIn axis.
+ *  @param {import('./fusion-scene.js').FusionSceneData} data @param {'unfused' | 'fused'} kind
+ *  @returns {SVGElement} */
+function createFusionSvg(data, kind) {
+  const ops = kind === 'unfused' ? data.unfusedOps : data.fusedOps;
+  const width = 600;
+  const height = 132;
+  const padX = 12;
+  const plotW = width - padX * 2;
+  const plotTop = 14;
+  const plotH = 92;
+  const baseY = plotTop + plotH;
+  const slotW = plotW / data.opsIn;
+  const tickW = Math.max(1.6, slotW - 1.2);
+
+  const label = kind === 'unfused'
+    ? `Unfused ${data.family.toUpperCase()} ${data.numQubits}: ${data.opsIn} ops on the shared ${data.opsIn}-slot axis.`
+    : `Fused ${data.family.toUpperCase()} ${data.numQubits} at K=${data.maxQubits} (${data.strategy}): ${data.opsOut} ops on the shared ${data.opsIn}-slot axis.`;
+  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label }, 'fusion-svg');
+
+  svg.append(
+    svgEl('line', { x1: padX, y1: plotTop, x2: padX + plotW, y2: plotTop }, 'fusion-guide'),
+    svgEl('line', { x1: padX, y1: baseY, x2: padX + plotW, y2: baseY }, 'fusion-baseline'),
+  );
+
+  for (let i = 0; i < ops.length; i++) {
+    const h = Math.max(8, (ops[i].width / data.maxQubits) * plotH);
+    const x = padX + i * slotW;
+    svg.append(svgEl('rect', {
+      x: x.toFixed(2),
+      y: (baseY - h).toFixed(2),
+      width: tickW.toFixed(2),
+      height: h.toFixed(2),
+    }, kind === 'unfused' ? 'fusion-tick-unfused' : 'fusion-tick-fused'));
+  }
+
+  if (kind === 'fused') {
+    const cutX = padX + data.opsOut * slotW;
+    svg.append(svgEl('line', { x1: cutX.toFixed(2), y1: plotTop - 4, x2: cutX.toFixed(2), y2: baseY + 4 }, 'fusion-cut-line'));
+    const cutLabel = svgEl('text', { x: (cutX + 6).toFixed(2), y: plotTop + 10 }, 'fusion-cut-label');
+    cutLabel.textContent = `${data.opsOut} ops (−${data.eliminatedOps})`;
+    svg.append(cutLabel);
+  }
+
+  const startLabel = svgEl('text', { x: padX, y: height - 8, 'text-anchor': 'start' }, 'fusion-axis-label');
+  startLabel.textContent = '1';
+  const endLabel = svgEl('text', { x: padX + plotW, y: height - 8, 'text-anchor': 'end' }, 'fusion-axis-label');
+  endLabel.textContent = `${data.opsIn}`;
+  svg.append(startLabel, endLabel);
+  return svg;
+}
+
+/** Populate scene 3 (fusion wipe) once at load from `data`.
+ *  @param {HTMLElement} stage @param {HTMLElement} stepList
+ *  @param {import('./fusion-scene.js').FusionSceneData} data
+ *  @returns {{ wipeStage: HTMLElement, steps: HTMLElement[] }} */
+function renderFusionScene(stage, stepList, data) {
+  const readout = el('div', 'frame-readout');
+  readout.append(
+    el('span', 'frame-qubits', `${data.family.toUpperCase()} ${data.numQubits}`),
+    el('span', 'frame-memory', formatFusionCounts(data)),
+  );
+  const stats = el(
+    'p',
+    'frame-stats',
+    `K = ${data.maxQubits} · strategy ${data.strategy} · ${data.eliminatedOps} eliminated (−${data.reductionPct}%) · fused in ${formatMs(data.fusionMs)}`,
+  );
+
+  const axisRow = el('div', 'fusion-axis-row');
+  axisRow.append(
+    el('span', '', 'op 1'),
+    el('span', '', `op ${Math.round(data.opsIn / 2)}`),
+    el('span', '', `op ${data.opsIn}`),
+  );
+
+  const wipeStage = el('div', 'fusion-wipe-stage');
+  wipeStage.dataset.wipe = '0';
+
+  const unfusedLayer = el('div', 'fusion-layer fusion-layer-unfused');
+  const unfusedHead = el('div', 'fusion-layer-head fusion-layer-head-unfused', `Unfused · ${data.opsIn} ops`);
+  unfusedLayer.append(unfusedHead, createFusionSvg(data, 'unfused'));
+
+  const fusedLayer = el('div', 'fusion-layer fusion-layer-fused');
+  const fusedHead = el('div', 'fusion-layer-head fusion-layer-head-fused', `Fused (K=${data.maxQubits}, ${data.strategy}) · ${data.opsOut} ops`);
+  fusedLayer.append(fusedHead, createFusionSvg(data, 'fused'));
+
+  wipeStage.append(unfusedLayer, fusedLayer, el('div', 'fusion-wipe-rule'));
+
+  const key = el('div', 'fusion-key');
+  const unfusedItem = el('span');
+  unfusedItem.append(el('span', 'fusion-swatch fusion-swatch-unfused'), `Unfused (${data.opsIn})`);
+  const fusedItem = el('span');
+  fusedItem.append(el('span', 'fusion-swatch fusion-swatch-fused'), `Fused (${data.opsOut})`);
+  key.append(unfusedItem, fusedItem, el('span', '', `Tick height = qubits touched (1 to ${data.maxQubits}).`));
+
+  const legend = el('p', 'frame-legend', `Fusion runs once at load using M4 settings (K = ${data.maxQubits}, ${data.strategy}). Nothing runs on scroll.`);
+  stage.append(readout, stats, axisRow, wipeStage, key, legend);
+
+  /** @type {HTMLElement[]} */
+  const steps = [];
+  for (const def of buildFusionSteps(data)) {
+    const item = el('li', 'step');
+    item.dataset.step = def.key;
+    item.dataset.wipe = def.wipe;
+    const head = el('div', 'step-head');
+    head.append(el('span', 'step-title', def.title), el('span', 'step-bytes', def.badge));
+    item.append(head, el('p', 'step-copy', def.copy));
+    stepList.append(item);
+    steps.push(item);
+  }
+  return { wipeStage, steps };
+}
+
+/** Fallback wipe progression via IntersectionObserver when animation-timeline: view() is absent.
+ *  @param {HTMLElement} wipeStage @param {HTMLElement[]} steps
+ *  @param {boolean} supportsViewTimeline @param {boolean} reducedMotion */
+function bindFusionWipe(wipeStage, steps, supportsViewTimeline, reducedMotion) {
+  if (supportsViewTimeline || reducedMotion || steps.length === 0) return;
+  const applyStep = (/** @type {HTMLElement} */ target) => {
+    const wipe = target.dataset.wipe ?? '0';
+    wipeStage.dataset.wipe = wipe;
+    for (const step of steps) step.classList.toggle('is-active', step === target);
+  };
+  applyStep(steps[0]);
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) applyStep(/** @type {HTMLElement} */ (entry.target));
+        }
+      },
+      { rootMargin: '-35% 0px -45% 0px', threshold: 0 },
+    );
+    for (const step of steps) observer.observe(step);
+  }
+}
+
 function init() {
   const introCopy = document.getElementById('story-intro-copy');
   const scene1Lead = document.getElementById('scene-1-lead');
   const scene2Lead = document.getElementById('scene-2-lead');
+  const scene3Lead = document.getElementById('scene-3-lead');
   const scene5Copy = document.getElementById('scene-5-copy');
   const stage = document.getElementById('state-stage');
   const stepList = document.getElementById('scene-1-steps');
   const gateStage = document.getElementById('gate-stage');
   const gateStepList = document.getElementById('scene-2-steps');
-  if (!introCopy || !scene1Lead || !scene2Lead || !scene5Copy || !stage || !stepList || !gateStage || !gateStepList) return;
+  const fusionStage = document.getElementById('fusion-stage');
+  const fusionStepList = document.getElementById('scene-3-steps');
+  if (!introCopy || !scene1Lead || !scene2Lead || !scene3Lead || !scene5Copy || !stage || !stepList || !gateStage || !gateStepList || !fusionStage || !fusionStepList) return;
+
+  const fusionData = buildFusionSceneData();
+  scene3Lead.textContent =
+    `${fusionData.family.toUpperCase()} ${fusionData.numQubits} has ${fusionData.opsIn} unfused ops. ` +
+    `Fusing blocks up to K = ${fusionData.maxQubits} (${fusionData.strategy}) reduces that to ${fusionData.opsOut} ops (${formatFusionCounts(fusionData)}).`;
 
   introCopy.textContent =
     `A state-vector simulator stores one complex f32 amplitude (${formatByteSize(BYTES_PER_AMP)}) per basis state. ` +
@@ -432,12 +578,15 @@ function init() {
     gateSteps.push(step);
   }
 
+  const { wipeStage, steps: fusionSteps } = renderFusionScene(fusionStage, fusionStepList, fusionData);
+
   const supportsViewTimeline =
     typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline: view()');
   const reducedMotion = window.matchMedia(REDUCED_QUERY).matches;
 
   bindSceneScroll(frames, steps, supportsViewTimeline, reducedMotion);
   bindSceneScroll(gateFrames, gateSteps, supportsViewTimeline, reducedMotion);
+  bindFusionWipe(wipeStage, fusionSteps, supportsViewTimeline, reducedMotion);
 }
 
 init();
