@@ -155,7 +155,73 @@
 .gate-pair-chip.is-primary { border-color: var(--accent); background: var(--accent-tint); color: var(--accent-tint-text); font-weight: 700; }
 
 .scene-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.gate-steps .step { min-height: 55vh; }
+.gate-steps .step, .fusion-steps .step { min-height: 55vh; }
+
+.fusion-stage { display: flex; flex-direction: column; gap: 10px; }
+.fusion-axis-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.fusion-wipe-stage {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface-alt);
+  overflow: hidden;
+}
+.fusion-layer { padding: 8px 10px 6px; display: flex; flex-direction: column; gap: 4px; }
+.fusion-layer-unfused { background: var(--surface-alt); }
+.fusion-layer-fused {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 180ms linear;
+}
+.fusion-wipe-stage[data-wipe="0"] .fusion-layer-fused { clip-path: inset(0 100% 0 0); }
+.fusion-wipe-stage[data-wipe="50"] .fusion-layer-fused { clip-path: inset(0 50% 0 0); }
+.fusion-wipe-stage[data-wipe="100"] .fusion-layer-fused { clip-path: inset(0 0% 0 0); }
+.fusion-wipe-rule {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+  transition: left 180ms linear;
+}
+.fusion-wipe-stage[data-wipe="0"] .fusion-wipe-rule { left: 0%; }
+.fusion-wipe-stage[data-wipe="50"] .fusion-wipe-rule { left: 50%; }
+.fusion-wipe-stage[data-wipe="100"] .fusion-wipe-rule { left: 100%; }
+.fusion-layer-head {
+  display: flex;
+  align-items: baseline;
+  font-family: var(--cond);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.fusion-layer-head-unfused { justify-content: flex-end; color: var(--text-muted); }
+.fusion-layer-head-fused { justify-content: flex-start; color: var(--accent); }
+.fusion-svg { display: block; width: 100%; height: auto; }
+.fusion-baseline { stroke: var(--border); stroke-width: 1; }
+.fusion-guide { stroke: var(--border); stroke-width: 0.75; stroke-dasharray: 2 3; }
+.fusion-cut-line { stroke: var(--accent); stroke-width: 1.25; stroke-dasharray: 3 3; }
+.fusion-tick-unfused { fill: var(--text-muted); }
+.fusion-tick-fused { fill: var(--accent); }
+.fusion-axis-label { font-family: var(--mono); font-size: 9px; fill: var(--text-muted); }
+.fusion-cut-label { font-family: var(--mono); font-size: 9.5px; font-weight: 700; fill: var(--accent); }
+.fusion-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 12px; color: var(--text-muted); }
+.fusion-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 1px; vertical-align: -1px; margin-right: 5px; }
+.fusion-swatch-unfused { background: var(--text-muted); }
+.fusion-swatch-fused { background: var(--accent); }
 .step {
   min-height: 22vh;
   padding: 12px 14px;
@@ -205,8 +271,17 @@
     0%, 100% { border-left-color: var(--border); }
     25%, 75% { border-left-color: var(--accent); }
   }
+  @keyframes story-fusion-wipe {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0 0% 0 0); }
+  }
+  @keyframes story-fusion-rule {
+    from { left: 0%; }
+    to { left: 100%; }
+  }
   [data-scene="state-vector"] .scene-grid { view-timeline-name: --state-timeline; view-timeline-axis: block; }
   [data-scene="gate-sweep"] .scene-grid { view-timeline-name: --gate-timeline; view-timeline-axis: block; }
+  [data-scene="fusion"] .scene-grid { view-timeline-name: --fusion-timeline; view-timeline-axis: block; }
   .state-frame, .gate-frame {
     animation-name: story-frame-on;
     animation-duration: 1ms;
@@ -217,6 +292,18 @@
   .gate-frame { animation-timeline: --gate-timeline; }
   .state-frame.is-first, .gate-frame.is-first { animation-fill-mode: backwards; }
   .state-frame.is-last, .gate-frame.is-last { animation-fill-mode: forwards; }
+  .fusion-layer-fused {
+    animation: story-fusion-wipe 1ms linear both;
+    animation-timeline: --fusion-timeline;
+    animation-range: contain 0% contain 100%;
+    transition: none;
+  }
+  .fusion-wipe-rule {
+    animation: story-fusion-rule 1ms linear both;
+    animation-timeline: --fusion-timeline;
+    animation-range: contain 0% contain 100%;
+    transition: none;
+  }
   .step {
     view-timeline-name: --step;
     view-timeline-axis: block;
@@ -234,7 +321,29 @@
   @media (min-width: 900px) {
     .gate-stage { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
-  .mem-ruler-mid, .scene-steps { display: none; }
+  .mem-ruler-mid, .scene-steps, .fusion-wipe-rule, .fusion-axis-row { display: none; }
+  .fusion-wipe-stage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 8px;
+    background: var(--surface-alt);
+  }
+  @media (max-width: 599px) {
+    .fusion-wipe-stage { grid-template-columns: minmax(0, 1fr); }
+  }
+  .fusion-wipe-stage .fusion-layer-unfused,
+  .fusion-wipe-stage .fusion-layer-fused,
+  .fusion-wipe-stage[data-wipe] .fusion-layer-fused {
+    position: static;
+    inset: auto;
+    clip-path: none;
+    animation: none;
+    transition: none;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+  }
+  .fusion-layer-head-unfused, .fusion-layer-head-fused { justify-content: flex-start; }
   .state-frame, .gate-frame {
     position: static;
     display: none;
