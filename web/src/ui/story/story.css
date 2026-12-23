@@ -1,0 +1,220 @@
+/* Story page layout and scroll-driven figure rules.
+   Uses v4 bench-instrument tokens and fonts from web/style.css; no DSEG7 readout font. */
+
+.story-wordmark:hover { text-decoration: none; color: var(--accent); }
+
+.story-main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 16px 16px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.story-intro { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.story-kicker {
+  margin: 0;
+  font-family: var(--cond);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.story-title {
+  margin: 0;
+  font-family: var(--cond);
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.1;
+  color: var(--text);
+}
+.story-lead { margin: 0; max-width: 68ch; color: var(--text); }
+.story-note, .scene-lead, .step-copy { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+.scene-lead { max-width: 68ch; font-size: 13px; }
+
+.scene { display: flex; flex-direction: column; gap: 16px; }
+.scene-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scene-title {
+  margin: 0;
+  font-family: var(--cond);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+.scene-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (min-width: 900px) {
+  .scene-grid { grid-template-columns: minmax(340px, 1.15fr) minmax(280px, 0.85fr); gap: 24px; }
+}
+
+.scene-figure { position: sticky; top: 12px; z-index: 2; }
+.figure-panel { padding: 12px; }
+.state-stage { position: relative; min-height: 438px; }
+
+.state-frame {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px 2px;
+  background: var(--bg);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.state-frame.is-active { opacity: 1; visibility: visible; pointer-events: auto; }
+
+.frame-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.frame-qubits {
+  font-family: var(--cond);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.frame-memory { font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--accent); }
+.frame-stats { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+
+.frame-canvas {
+  display: block;
+  width: 100%;
+  max-width: 272px;
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface-alt);
+  image-rendering: pixelated;
+}
+.frame-legend { margin: 0; font-size: 12px; color: var(--text); text-align: center; }
+
+.mem-ruler { display: flex; flex-direction: column; gap: 4px; margin-top: auto; }
+.mem-ruler-track {
+  height: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1px;
+  overflow: hidden;
+}
+.mem-ruler-fill { height: 100%; background: var(--accent-fill); }
+.mem-ruler-labels { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); }
+
+.scene-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.step {
+  min-height: 22vh;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  background: var(--bg);
+}
+.step:last-child { border-bottom: 1px solid var(--border); }
+.step.is-active { border-left-color: var(--accent); background: var(--surface); }
+
+.step-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.step-title {
+  font-family: var(--cond);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.step-bytes { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--accent); }
+.step-tag {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  font-family: var(--cond);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.scene-end { padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+.scene-end-actions { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 4px; }
+.story-cta { display: inline-flex; align-items: center; text-decoration: none; }
+.story-cta:hover { text-decoration: none; }
+
+@supports (animation-timeline: view()) {
+  @keyframes story-frame-on { from, to { opacity: 1; visibility: visible; } }
+  @keyframes story-step-active {
+    0%, 100% { border-left-color: var(--border); }
+    25%, 75% { border-left-color: var(--accent); }
+  }
+  .scene-grid { view-timeline-name: --state-timeline; view-timeline-axis: block; }
+  .state-frame {
+    animation-name: story-frame-on;
+    animation-duration: 1ms;
+    animation-timing-function: linear;
+    animation-fill-mode: none;
+    animation-timeline: --state-timeline;
+  }
+  .state-frame.is-first { animation-fill-mode: backwards; }
+  .state-frame.is-last { animation-fill-mode: forwards; }
+  .step {
+    view-timeline-name: --step;
+    view-timeline-axis: block;
+    animation: story-step-active 1ms linear both;
+    animation-timeline: --step;
+    animation-range: cover 25% cover 75%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scene-grid { grid-template-columns: minmax(0, 1fr); view-timeline-name: none; }
+  .scene-figure { position: static; }
+  .state-stage { min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .mem-ruler-mid, .scene-steps { display: none; }
+  .state-frame {
+    position: static;
+    display: none;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    animation: none;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+  }
+  .state-frame.is-milestone { display: flex; }
+  .frame-readout { padding-bottom: 6px; }
+  .frame-qubits { font-size: 16px; }
+  .frame-memory { font-size: 13px; }
+  .step { animation: none; }
+}

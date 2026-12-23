@@ -4,9 +4,65 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>gpu-qsim — Story</title>
+  <title>gpu-qsim — How it works</title>
   <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./src/ui/story/story.css">
 </head>
 <body>
+  <a class="skip-link" href="#story-main">Skip to story</a>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-brand">
+        <a class="wordmark story-wordmark" href="./index.html">gpu-qsim</a>
+        <span class="model-desc">How it works</span>
+      </div>
+    </div>
+    <nav class="topbar-right" aria-label="Story navigation">
+      <a class="topbar-link" href="./index.html">Simulator</a>
+      <a class="topbar-link" href="./index.html#compare">Compare</a>
+    </nav>
+  </header>
+
+  <main id="story-main" class="story-main">
+    <section class="story-intro chassis-section" aria-labelledby="story-title">
+      <p class="story-kicker">Architecture walkthrough</p>
+      <h1 id="story-title" class="story-title">Inside the WebGPU state-vector simulator</h1>
+      <p id="story-intro-copy" class="story-lead"></p>
+      <p class="story-note">This page runs no simulator engine and makes no WebGPU calls. Scroll natively to step through the figures.</p>
+    </section>
+
+    <section class="scene" data-scene="state-vector" aria-labelledby="scene-1-title">
+      <header class="scene-head">
+        <p class="story-kicker">Scene 1</p>
+        <h2 id="scene-1-title" class="scene-title">The state vector grows exponentially</h2>
+        <p id="scene-1-lead" class="scene-lead"></p>
+      </header>
+
+      <div id="scene-1-grid" class="scene-grid">
+        <div class="scene-figure">
+          <fieldset class="chassis-section figure-panel">
+            <legend class="bracket-legend">State vector</legend>
+            <div id="state-stage" class="state-stage" aria-live="off"></div>
+          </fieldset>
+        </div>
+
+        <ol id="scene-1-steps" class="scene-steps" aria-label="Qubit counts"></ol>
+      </div>
+    </section>
+
+    <section class="scene scene-end chassis-section" data-scene="run" aria-labelledby="scene-5-title">
+      <p class="story-kicker">Next step</p>
+      <h2 id="scene-5-title" class="scene-title">Run it on your GPU</h2>
+      <p id="scene-5-copy" class="story-lead"></p>
+      <div class="scene-end-actions">
+        <a class="btn-primary story-cta" href="./index.html">Open Simulator</a>
+        <a class="btn-secondary story-cta" href="./index.html#compare">Open Compare</a>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/ui/story/story.js"></script>
 </body>
 </html>
