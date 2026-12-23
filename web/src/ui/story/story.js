@@ -4,6 +4,8 @@
 
 import { OPT_IN_QUBITS, stateBytes } from '../../engine/api.js';
 import { formatByteSize, formatMs, indexToBitstring } from '../format.js';
+import { formatRatio } from '../timing-view.js';
+import { buildBenchmarksSceneData, buildBenchmarksSteps, formatMsTick, logBarFraction } from './benchmarks-scene.js';
 import { buildFusionSceneData, buildFusionSteps, formatFusionCounts } from './fusion-scene.js';
 import { SCENE2_QUBITS, gatePairs, gateStride } from './gate-pairs.js';
 
@@ -502,11 +504,138 @@ function bindFusionWipe(wipeStage, steps, supportsViewTimeline, reducedMotion) {
   }
 }
 
+/** Build the log-axis SVG bar for one benchmark row.
+ *  @param {import('./benchmarks-scene.js').BenchmarkBar} bar
+ *  @param {import('./benchmarks-scene.js').LogMsDomain} domain @returns {SVGElement} */
+function createBenchBarSvg(bar, domain) {
+  const width = 260;
+  const height = 14;
+  const frac = logBarFraction(bar.ms, domain);
+  const ratioDesc = bar.ratio !== null ? `, ratio ${formatRatio(bar.ratio)} (above 1 means WebGPU took longer)` : '';
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${width} ${height}`,
+    preserveAspectRatio: 'none',
+    role: 'img',
+    'aria-label': `${bar.label}: ${formatMs(bar.ms)}${ratioDesc}`,
+  }, 'bench-bar-svg');
+  svg.append(svgEl('rect', { x: 0, y: 1, width, height: 12, rx: 1 }, 'bench-bar-bg'));
+  const span = domain.maxExp - domain.minExp || 1;
+  for (const tick of domain.ticks) {
+    const tx = ((Math.log10(tick) - domain.minExp) / span) * width;
+    if (tx > 2 && tx < width - 2) {
+      svg.append(svgEl('line', { x1: tx.toFixed(1), y1: 0, x2: tx.toFixed(1), y2: height }, 'bench-grid-line'));
+    }
+  }
+  svg.append(svgEl('rect', { x: 0, y: 1, width: (frac * width).toFixed(2), height: 12, rx: 1 }, `bench-bar-fill is-${bar.kind}`));
+  return svg;
+}
+
+/** Populate scene 4 (WebGPU medians vs CUDA qsim / qsim-fused) once at load.
+ *  @param {HTMLElement} stage @param {HTMLElement} stepList
+ *  @param {import('./benchmarks-scene.js').BenchmarksSceneData} data @returns {HTMLElement[]} */
+function renderBenchmarksScene(stage, stepList, data) {
+  const readout = el('div', 'frame-readout');
+  readout.append(
+    el('span', 'frame-qubits', data.hasMeasurements ? 'Your GPU vs CUDA' : 'CUDA reference only'),
+    el('span', 'frame-memory', `${data.domain.lo}–${data.domain.hi} ms`),
+  );
+
+  const refBox = el('div', 'bench-meta');
+  refBox.append(el('p', 'frame-stats', data.referenceLine), el('p', 'frame-stats', data.overheadLine));
+  if (data.adapters.length > 0) {
+    refBox.append(el('p', 'frame-stats', `This tab: ${data.adapters.join(', ')}`));
+  }
+  stage.append(readout, refBox);
+
+  if (!data.hasMeasurements) {
+    const notice = el('p', 'bench-empty');
+    notice.append('No WebGPU benchmarks saved in this tab yet. Showing CUDA reference bars only. ');
+    const link = /** @type {HTMLAnchorElement} */ (el('a', 'bench-link', 'Open Simulator'));
+    link.href = './index.html';
+    notice.append(link, ' to run a benchmark.');
+    stage.append(notice);
+  }
+
+  const chart = el('div', 'bench-chart');
+  const axisRow = el('div', 'bench-axis-row');
+  axisRow.append(el('span', 'bench-axis-spacer', 'Series'));
+  const ticks = el('div', 'bench-axis-ticks');
+  for (const tick of data.domain.ticks) ticks.append(el('span', '', formatMsTick(tick)));
+  axisRow.append(ticks, el('span', 'bench-axis-right', 'ms / ratio'));
+  chart.append(axisRow);
+
+  for (const group of data.groups) {
+    const block = el('div', 'bench-group');
+    block.append(el('div', 'bench-group-head', `${group.familyLabel} · ${group.n}q`));
+    for (const bar of group.bars) {
+      const row = el('div', `bench-row is-${bar.kind}`);
+      const meta = bar.ratio !== null
+        ? `${formatMs(bar.ms)} · ratio ${formatRatio(bar.ratio)}`
+        : formatMs(bar.ms);
+      const val = el('span', 'bench-val', meta);
+      if (bar.reps !== null) val.title = `n=${bar.reps} reps, ${bar.date ?? ''}`;
+      row.append(el('span', 'bench-label', bar.label), createBenchBarSvg(bar, data.domain), val);
+      block.append(row);
+    }
+    for (const item of group.unmatched) {
+      block.append(el('p', 'bench-unmatched', `WebGPU (K=${item.fuse}): ${formatMs(item.ms)} — ${item.reason}`));
+    }
+    chart.append(block);
+  }
+
+  const key = el('div', 'fusion-key');
+  const kQsim = el('span');
+  kQsim.append(el('span', 'fusion-swatch bench-swatch-qsim'), 'CUDA qsim (off)');
+  const kFused = el('span');
+  kFused.append(el('span', 'fusion-swatch bench-swatch-fused'), `CUDA qsim-fused (K=${data.meta.fuse})`);
+  const kWeb = el('span');
+  kWeb.append(el('span', 'fusion-swatch bench-swatch-webgpu'), 'WebGPU');
+  key.append(kQsim, kFused, kWeb, el('span', '', data.ratioNote));
+  stage.append(chart, key);
+
+  /** @type {HTMLElement[]} */
+  const steps = [];
+  for (const def of buildBenchmarksSteps(data)) {
+    const item = el('li', 'step');
+    item.dataset.step = def.key;
+    item.dataset.focus = def.focus;
+    const head = el('div', 'step-head');
+    head.append(el('span', 'step-title', def.title), el('span', 'step-bytes', def.badge));
+    item.append(head, el('p', 'step-copy', def.copy));
+    stepList.append(item);
+    steps.push(item);
+  }
+  return steps;
+}
+
+/** Highlight the active scene-4 step and matching bar series without animations on reduced motion.
+ *  @param {HTMLElement} stage @param {HTMLElement[]} steps @param {boolean} reducedMotion */
+function bindBenchFocus(stage, steps, reducedMotion) {
+  if (reducedMotion || steps.length === 0) return;
+  const apply = (/** @type {HTMLElement} */ target) => {
+    stage.dataset.focus = target.dataset.focus ?? 'all';
+    for (const step of steps) step.classList.toggle('is-active', step === target);
+  };
+  apply(steps[0]);
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) apply(/** @type {HTMLElement} */ (entry.target));
+        }
+      },
+      { rootMargin: '-35% 0px -45% 0px', threshold: 0 },
+    );
+    for (const step of steps) observer.observe(step);
+  }
+}
+
 function init() {
   const introCopy = document.getElementById('story-intro-copy');
   const scene1Lead = document.getElementById('scene-1-lead');
   const scene2Lead = document.getElementById('scene-2-lead');
   const scene3Lead = document.getElementById('scene-3-lead');
+  const scene4Lead = document.getElementById('scene-4-lead');
   const scene5Copy = document.getElementById('scene-5-copy');
   const stage = document.getElementById('state-stage');
   const stepList = document.getElementById('scene-1-steps');
@@ -514,12 +643,18 @@ function init() {
   const gateStepList = document.getElementById('scene-2-steps');
   const fusionStage = document.getElementById('fusion-stage');
   const fusionStepList = document.getElementById('scene-3-steps');
-  if (!introCopy || !scene1Lead || !scene2Lead || !scene3Lead || !scene5Copy || !stage || !stepList || !gateStage || !gateStepList || !fusionStage || !fusionStepList) return;
+  const benchStage = document.getElementById('bench-stage');
+  const benchStepList = document.getElementById('scene-4-steps');
+  if (!introCopy || !scene1Lead || !scene2Lead || !scene3Lead || !scene4Lead || !scene5Copy || !stage || !stepList || !gateStage || !gateStepList || !fusionStage || !fusionStepList || !benchStage || !benchStepList) return;
 
   const fusionData = buildFusionSceneData();
+  const benchData = buildBenchmarksSceneData();
   scene3Lead.textContent =
     `${fusionData.family.toUpperCase()} ${fusionData.numQubits} has ${fusionData.opsIn} unfused ops. ` +
     `Fusing blocks up to K = ${fusionData.maxQubits} (${fusionData.strategy}) reduces that to ${fusionData.opsOut} ops (${formatFusionCounts(fusionData)}).`;
+  scene4Lead.textContent = benchData.hasMeasurements
+    ? `Saved WebGPU medians from this tab sit beside CUDA qsim and qsim-fused (K=${benchData.meta.fuse}, ${benchData.meta.fuseMode}) on a shared log axis.`
+    : `CUDA qsim and qsim-fused (K=${benchData.meta.fuse}, ${benchData.meta.fuseMode}) medians on a shared log axis. Run a WebGPU benchmark to add your GPU beside them.`;
 
   introCopy.textContent =
     `A state-vector simulator stores one complex f32 amplitude (${formatByteSize(BYTES_PER_AMP)}) per basis state. ` +
@@ -579,6 +714,7 @@ function init() {
   }
 
   const { wipeStage, steps: fusionSteps } = renderFusionScene(fusionStage, fusionStepList, fusionData);
+  const benchSteps = renderBenchmarksScene(benchStage, benchStepList, benchData);
 
   const supportsViewTimeline =
     typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline: view()');
@@ -587,6 +723,7 @@ function init() {
   bindSceneScroll(frames, steps, supportsViewTimeline, reducedMotion);
   bindSceneScroll(gateFrames, gateSteps, supportsViewTimeline, reducedMotion);
   bindFusionWipe(wipeStage, fusionSteps, supportsViewTimeline, reducedMotion);
+  bindBenchFocus(benchStage, benchSteps, reducedMotion);
 }
 
 init();

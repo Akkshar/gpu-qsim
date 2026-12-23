@@ -155,7 +155,57 @@
 .gate-pair-chip.is-primary { border-color: var(--accent); background: var(--accent-tint); color: var(--accent-tint-text); font-weight: 700; }
 
 .scene-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.gate-steps .step, .fusion-steps .step { min-height: 55vh; }
+.gate-steps .step, .fusion-steps .step, .bench-steps .step { min-height: 55vh; }
+
+.bench-stage { display: flex; flex-direction: column; gap: 10px; }
+.bench-meta { display: flex; flex-direction: column; gap: 2px; }
+.bench-empty {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.bench-link { color: var(--accent); text-decoration: underline; }
+.bench-chart { display: flex; flex-direction: column; gap: 8px; }
+.bench-axis-row, .bench-row {
+  display: grid;
+  grid-template-columns: 148px minmax(120px, 1fr) 142px;
+  gap: 8px;
+  align-items: center;
+}
+.bench-axis-row { font-family: var(--mono); font-size: 11px; color: var(--text-muted); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.bench-axis-ticks { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.bench-axis-right { text-align: right; }
+.bench-group { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.bench-group:last-child { border-bottom: 0; padding-bottom: 0; }
+.bench-group-head {
+  font-family: var(--cond);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.bench-label { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+.bench-val { font-family: var(--mono); font-size: 11.5px; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.bench-bar-svg { display: block; width: 100%; height: 14px; }
+.bench-bar-bg { fill: var(--surface-alt); stroke: var(--border); stroke-width: 0.5; }
+.bench-grid-line { stroke: var(--border); stroke-width: 0.6; stroke-dasharray: 2 2; }
+.bench-bar-fill.is-qsim, .bench-swatch-qsim { fill: var(--text-muted); background: var(--text-muted); }
+.bench-bar-fill.is-qsim-fused, .bench-swatch-fused { fill: var(--text); background: var(--text); }
+.bench-bar-fill.is-webgpu, .bench-swatch-webgpu { fill: var(--accent-fill); background: var(--accent-fill); }
+.bench-unmatched { margin: 2px 0 0; font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+.bench-stage[data-focus="qsim"] .bench-row:not(.is-qsim) .bench-bar-svg,
+.bench-stage[data-focus="fused"] .bench-row:not(.is-qsim-fused) .bench-bar-svg,
+.bench-stage[data-focus="webgpu"] .bench-row:not(.is-webgpu) .bench-bar-svg { opacity: 0.35; }
+@media (max-width: 640px) {
+  .bench-axis-row, .bench-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .bench-axis-spacer { display: none; }
+  .bench-val { grid-column: 1 / -1; text-align: left; }
+}
 
 .fusion-stage { display: flex; flex-direction: column; gap: 10px; }
 .fusion-axis-row {
@@ -322,6 +372,7 @@
     .gate-stage { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .mem-ruler-mid, .scene-steps, .fusion-wipe-rule, .fusion-axis-row { display: none; }
+  .bench-stage[data-focus] .bench-row .bench-bar-svg { opacity: 1; }
   .fusion-wipe-stage {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
