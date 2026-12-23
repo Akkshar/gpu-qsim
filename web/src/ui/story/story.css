@@ -68,8 +68,9 @@
 .scene-figure { position: sticky; top: 12px; z-index: 2; }
 .figure-panel { padding: 12px; }
 .state-stage { position: relative; min-height: 438px; }
+.gate-stage { position: relative; min-height: 360px; }
 
-.state-frame {
+.state-frame, .gate-frame {
   position: absolute;
   inset: 0;
   display: flex;
@@ -81,7 +82,7 @@
   visibility: hidden;
   pointer-events: none;
 }
-.state-frame.is-active { opacity: 1; visibility: visible; pointer-events: auto; }
+.state-frame.is-active, .gate-frame.is-active { opacity: 1; visibility: visible; pointer-events: auto; }
 
 .frame-readout {
   display: flex;
@@ -127,7 +128,34 @@
 .mem-ruler-fill { height: 100%; background: var(--accent-fill); }
 .mem-ruler-labels { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); }
 
+.gate-svg { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 2px; background: var(--surface-alt); }
+.gate-bracket { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linejoin: miter; }
+.gate-bracket.is-primary { stroke-width: 2.2; }
+.gate-anchor { fill: var(--accent); }
+.gate-cell-zero { fill: var(--bg); stroke: var(--border); stroke-width: 1; }
+.gate-cell-one { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.25; }
+.gate-cell-index { font-family: var(--mono); font-size: 11px; font-weight: 700; fill: var(--text); }
+.gate-cell-one-text { fill: var(--accent-tint-text); }
+.gate-cell-bits { font-family: var(--mono); font-size: 8.5px; fill: var(--text-muted); }
+.gate-bit-active { font-weight: 700; fill: var(--accent); }
+.gate-axis-note { font-family: var(--mono); font-size: 9.5px; fill: var(--text-muted); }
+
+.gate-pair-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.gate-pair-chip {
+  padding: 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: center;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.gate-pair-chip.is-primary { border-color: var(--accent); background: var(--accent-tint); color: var(--accent-tint-text); font-weight: 700; }
+
 .scene-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gate-steps .step { min-height: 55vh; }
 .step {
   min-height: 22vh;
   padding: 12px 14px;
@@ -177,16 +205,18 @@
     0%, 100% { border-left-color: var(--border); }
     25%, 75% { border-left-color: var(--accent); }
   }
-  .scene-grid { view-timeline-name: --state-timeline; view-timeline-axis: block; }
-  .state-frame {
+  [data-scene="state-vector"] .scene-grid { view-timeline-name: --state-timeline; view-timeline-axis: block; }
+  [data-scene="gate-sweep"] .scene-grid { view-timeline-name: --gate-timeline; view-timeline-axis: block; }
+  .state-frame, .gate-frame {
     animation-name: story-frame-on;
     animation-duration: 1ms;
     animation-timing-function: linear;
     animation-fill-mode: none;
-    animation-timeline: --state-timeline;
   }
-  .state-frame.is-first { animation-fill-mode: backwards; }
-  .state-frame.is-last { animation-fill-mode: forwards; }
+  .state-frame { animation-timeline: --state-timeline; }
+  .gate-frame { animation-timeline: --gate-timeline; }
+  .state-frame.is-first, .gate-frame.is-first { animation-fill-mode: backwards; }
+  .state-frame.is-last, .gate-frame.is-last { animation-fill-mode: forwards; }
   .step {
     view-timeline-name: --step;
     view-timeline-axis: block;
@@ -200,8 +230,12 @@
   .scene-grid { grid-template-columns: minmax(0, 1fr); view-timeline-name: none; }
   .scene-figure { position: static; }
   .state-stage { min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .gate-stage { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  @media (min-width: 900px) {
+    .gate-stage { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   .mem-ruler-mid, .scene-steps { display: none; }
-  .state-frame {
+  .state-frame, .gate-frame {
     position: static;
     display: none;
     opacity: 1;
@@ -212,7 +246,7 @@
     border: 1px solid var(--border);
     border-radius: 2px;
   }
-  .state-frame.is-milestone { display: flex; }
+  .state-frame.is-milestone, .gate-frame { display: flex; }
   .frame-readout { padding-bottom: 6px; }
   .frame-qubits { font-size: 16px; }
   .frame-memory { font-size: 13px; }

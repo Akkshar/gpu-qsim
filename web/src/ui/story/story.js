@@ -1,9 +1,12 @@
 // @ts-check
-// Scroll-driven story page: scene 1 (state vector growth) and scene 5 (links into the simulator).
+// Scroll-driven story page: scenes 1 (state vector growth), 2 (gate sweep) and 5 (simulator links).
 // Uses only engine-free exports from api.js and never creates an engine or touches navigator.gpu.
 
 import { OPT_IN_QUBITS, stateBytes } from '../../engine/api.js';
-import { formatByteSize } from '../format.js';
+import { formatByteSize, indexToBitstring } from '../format.js';
+import { SCENE2_QUBITS, gatePairs, gateStride } from './gate-pairs.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const MIN_QUBITS = 1;
 const MAX_QUBITS = OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1];
@@ -122,15 +125,11 @@ function createFrame(n, index, total) {
 
   const frame = el('div', 'state-frame');
   frame.dataset.n = String(n);
+  frame.dataset.step = String(n);
   if (index === 0) frame.classList.add('is-first');
   if (index === total - 1) frame.classList.add('is-last');
   if (MILESTONES.has(n)) frame.classList.add('is-milestone');
-
-  const startPct = (index / total) * 100;
-  const endPct = ((index + 1) / total) * 100;
-  const rangeStart = index === 0 ? 'entry 0%' : `contain ${startPct.toFixed(3)}%`;
-  const rangeEnd = index === total - 1 ? 'exit 100%' : `contain ${endPct.toFixed(3)}%`;
-  frame.dataset.range = `${rangeStart} ${rangeEnd}`;
+  assignFrameRange(frame, index, total);
 
   const readout = el('div', 'frame-readout');
   readout.append(
@@ -185,6 +184,7 @@ function createFrame(n, index, total) {
 function createStep(n) {
   const item = el('li', 'step');
   item.dataset.n = String(n);
+  item.dataset.step = String(n);
 
   const head = el('div', 'step-head');
   head.append(
@@ -199,21 +199,181 @@ function createStep(n) {
   return item;
 }
 
+/** Create an SVG element with presentation attributes and optional class.
+ *  @param {string} tag @param {Record<string, string | number>} attrs @param {string} [className]
+ *  @returns {SVGElement} */
+function svgEl(tag, attrs, className) {
+  const node = document.createElementNS(SVG_NS, tag);
+  if (className) node.setAttribute('class', className);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  return node;
+}
+
+/** Assign the scroll-timeline range string for one frame slot.
+ *  @param {HTMLElement} frame @param {number} index @param {number} total */
+function assignFrameRange(frame, index, total) {
+  const startPct = (index / total) * 100;
+  const endPct = ((index + 1) / total) * 100;
+  const rangeStart = index === 0 ? 'entry 0%' : `contain ${startPct.toFixed(3)}%`;
+  const rangeEnd = index === total - 1 ? 'exit 100%' : `contain ${endPct.toFixed(3)}%`;
+  frame.dataset.range = `${rangeStart} ${rangeEnd}`;
+}
+
+/** Build the 16-amplitude butterfly SVG for a Hadamard acting on qubit `k`.
+ *  @param {number} k @param {Array<[number, number]>} pairs @returns {SVGElement} */
+function createGateDiagram(k, pairs) {
+  const size = 2 ** SCENE2_QUBITS;
+  const stride = gateStride(k);
+  const padX = 8;
+  const pitch = 33;
+  const cellW = 29;
+  const cellH = 30;
+  const cellY = 92;
+  const width = padX * 2 + pitch * size;
+  const height = 166;
+  const activeBitPos = SCENE2_QUBITS - 1 - k;
+  const pairDesc = pairs.map(([lo, hi]) => `(${lo}, ${hi})`).join(', ');
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${width} ${height}`,
+    role: 'img',
+    'aria-label': `Hadamard on qubit ${k}, stride ${stride}. Updated pairs: ${pairDesc}.`,
+  }, 'gate-svg');
+
+  const laneStep = stride === 1 ? 0 : Math.min(14, Math.floor(58 / (stride - 1)));
+  const baseLaneY = stride === 1 ? 62 : 76;
+
+  for (let p = 0; p < pairs.length; p++) {
+    const [lo, hi] = pairs[p];
+    const lane = lo % stride;
+    const laneY = baseLaneY - lane * laneStep;
+    const x0 = padX + lo * pitch + cellW / 2;
+    const x1 = padX + hi * pitch + cellW / 2;
+    const primary = p === 0 ? ' is-primary' : '';
+
+    svg.append(
+      svgEl('path', { d: `M ${x0} ${cellY} V ${laneY} H ${x1} V ${cellY}` }, `gate-bracket${primary}`),
+      svgEl('circle', { cx: x0, cy: cellY, r: p === 0 ? 2.8 : 2.1 }, 'gate-anchor'),
+      svgEl('circle', { cx: x1, cy: cellY, r: p === 0 ? 2.8 : 2.1 }, 'gate-anchor'),
+    );
+  }
+
+  for (let i = 0; i < size; i++) {
+    const x = padX + i * pitch;
+    const cx = x + cellW / 2;
+    const isOne = ((i >> k) & 1) === 1;
+    const bits = indexToBitstring(i, SCENE2_QUBITS);
+
+    svg.append(svgEl('rect', { x, y: cellY, width: cellW, height: cellH, rx: 2 }, isOne ? 'gate-cell-one' : 'gate-cell-zero'));
+
+    const indexText = svgEl('text', { x: cx, y: cellY + 19, 'text-anchor': 'middle' }, isOne ? 'gate-cell-index gate-cell-one-text' : 'gate-cell-index');
+    indexText.textContent = String(i);
+    svg.append(indexText);
+
+    const bitsText = svgEl('text', { x: cx, y: cellY + cellH + 16, 'text-anchor': 'middle' }, 'gate-cell-bits');
+    for (let b = 0; b < bits.length; b++) {
+      const span = svgEl('tspan', {}, b === activeBitPos ? 'gate-bit-active' : undefined);
+      span.textContent = bits[b];
+      bitsText.append(span);
+    }
+    svg.append(bitsText);
+  }
+
+  const axisNote = svgEl('text', { x: width / 2, y: height - 10, 'text-anchor': 'middle' }, 'gate-axis-note');
+  axisNote.textContent = `basis labels q3 q2 q1 q0 (q0 = LSB) · bit ${k} highlighted · ${stride === 1 ? 'adjacent pairs' : `stride 2^${k} = ${stride}`}`;
+  svg.append(axisNote);
+
+  return svg;
+}
+
+/** Build one scene-2 frame card for Hadamard on qubit `k`.
+ *  @param {number} k @param {number} index @param {number} total @returns {HTMLElement} */
+function createGateFrame(k, index, total) {
+  const stride = gateStride(k);
+  const pairs = gatePairs(SCENE2_QUBITS, k);
+  const frame = el('div', 'gate-frame');
+  frame.dataset.step = String(k);
+  if (index === 0) frame.classList.add('is-first');
+  if (index === total - 1) frame.classList.add('is-last');
+  assignFrameRange(frame, index, total);
+
+  const readout = el('div', 'frame-readout');
+  readout.append(el('span', 'frame-qubits', `H on q${k}`), el('span', 'frame-memory', `stride = ${stride} (2^${k})`));
+
+  const stats = el('p', 'frame-stats', `n = ${SCENE2_QUBITS} · ${2 ** SCENE2_QUBITS} amplitudes · ${pairs.length} independent pairs`);
+  const list = el('ul', 'gate-pair-list');
+  list.setAttribute('aria-label', `Amplitude pairs for qubit ${k}`);
+  for (let p = 0; p < pairs.length; p++) {
+    const [lo, hi] = pairs[p];
+    list.append(el('li', p === 0 ? 'gate-pair-chip is-primary' : 'gate-pair-chip', `(${lo}, ${hi})`));
+  }
+
+  const legend = el('p', 'frame-legend', `Pairs connect bit ${k} = 0 to bit ${k} = 1; q0 is the least significant bit (rightmost).`);
+  frame.append(readout, stats, createGateDiagram(k, pairs), list, legend);
+  return frame;
+}
+
+/** Build one scrolling step row for Hadamard on qubit `k`.
+ *  @param {number} k @returns {HTMLElement} */
+function createGateStep(k) {
+  const stride = gateStride(k);
+  const item = el('li', 'step');
+  item.dataset.step = String(k);
+
+  const head = el('div', 'step-head');
+  head.append(el('span', 'step-title', `Qubit ${k}${k === 0 ? ' (LSB)' : k === SCENE2_QUBITS - 1 ? ' (MSB)' : ''}`), el('span', 'step-bytes', `stride ${stride}`));
+
+  const copy = k === 0
+    ? `Hadamard pairs adjacent amplitudes (i, i + 1) because qubit 0 is the least significant bit.`
+    : `Hadamard pairs amplitudes separated by 2^${k} = ${stride}: every index with bit ${k} = 0 pairs with i + ${stride}.`;
+  item.append(head, el('p', 'step-copy', copy));
+  return item;
+}
+
 /** Activate a single step and matching frame (IntersectionObserver fallback).
- *  @param {number} n @param {HTMLElement[]} frames @param {HTMLElement[]} steps */
-function setActive(n, frames, steps) {
-  const target = String(n);
-  for (const frame of frames) frame.classList.toggle('is-active', frame.dataset.n === target);
-  for (const step of steps) step.classList.toggle('is-active', step.dataset.n === target);
+ *  @param {string} target @param {HTMLElement[]} frames @param {HTMLElement[]} steps */
+function setActive(target, frames, steps) {
+  for (const frame of frames) frame.classList.toggle('is-active', frame.dataset.step === target);
+  for (const step of steps) step.classList.toggle('is-active', step.dataset.step === target);
+}
+
+/** Wire view()-timeline animation ranges or IntersectionObserver fallback for one scene.
+ *  @param {HTMLElement[]} frames @param {HTMLElement[]} steps
+ *  @param {boolean} supportsViewTimeline @param {boolean} reducedMotion */
+function bindSceneScroll(frames, steps, supportsViewTimeline, reducedMotion) {
+  if (supportsViewTimeline && !reducedMotion) {
+    for (const frame of frames) {
+      if (frame.dataset.range) frame.style.animationRange = frame.dataset.range;
+    }
+    return;
+  }
+  if (reducedMotion || frames.length === 0) return;
+  setActive(frames[0].dataset.step ?? '', frames, steps);
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const stepKey = /** @type {HTMLElement} */ (entry.target).dataset.step;
+          if (stepKey !== undefined) setActive(stepKey, frames, steps);
+        }
+      },
+      { rootMargin: '-35% 0px -45% 0px', threshold: 0 },
+    );
+    for (const step of steps) observer.observe(step);
+  }
 }
 
 function init() {
   const introCopy = document.getElementById('story-intro-copy');
   const scene1Lead = document.getElementById('scene-1-lead');
+  const scene2Lead = document.getElementById('scene-2-lead');
   const scene5Copy = document.getElementById('scene-5-copy');
   const stage = document.getElementById('state-stage');
   const stepList = document.getElementById('scene-1-steps');
-  if (!introCopy || !scene1Lead || !scene5Copy || !stage || !stepList) return;
+  const gateStage = document.getElementById('gate-stage');
+  const gateStepList = document.getElementById('scene-2-steps');
+  if (!introCopy || !scene1Lead || !scene2Lead || !scene5Copy || !stage || !stepList || !gateStage || !gateStepList) return;
 
   introCopy.textContent =
     `A state-vector simulator stores one complex f32 amplitude (${formatByteSize(BYTES_PER_AMP)}) per basis state. ` +
@@ -221,6 +381,9 @@ function init() {
   scene1Lead.textContent =
     `Individual dots represent one amplitude each up to ${formatInt(DOT_CAP)} amplitudes (n = ${DOT_CAP_EXP}). ` +
     `Above n = ${DOT_CAP_EXP}, the grid stays at ${formatInt(DOT_CAP)} dots and each dot stands for the amplitudes grouped beneath it.`;
+  scene2Lead.textContent =
+    `On a ${SCENE2_QUBITS}-qubit vector (${2 ** SCENE2_QUBITS} amplitudes), a Hadamard on qubit k updates ` +
+    `disjoint pairs (i, i + 2^k) in place. Qubit 0 is the least significant bit, so its stride is 1.`;
   scene5Copy.textContent =
     `Launch the interactive simulator to run circuits on WebGPU or the CPU reference engine, ` +
     `with opt-in sizing up to ${OPT_IN_QUBITS.join(' or ')} qubits (${formatByteSize(stateBytes(MAX_QUBITS))} of state), ` +
@@ -255,30 +418,26 @@ function init() {
   const colorScheme = window.matchMedia('(prefers-color-scheme: light)');
   colorScheme.addEventListener('change', drawAll);
 
+  /** @type {HTMLElement[]} */
+  const gateFrames = [];
+  /** @type {HTMLElement[]} */
+  const gateSteps = [];
+  for (let k = 0; k < SCENE2_QUBITS; k++) {
+    const frame = createGateFrame(k, k, SCENE2_QUBITS);
+    gateStage.append(frame);
+    gateFrames.push(frame);
+
+    const step = createGateStep(k);
+    gateStepList.append(step);
+    gateSteps.push(step);
+  }
+
   const supportsViewTimeline =
     typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline: view()');
   const reducedMotion = window.matchMedia(REDUCED_QUERY).matches;
 
-  if (supportsViewTimeline && !reducedMotion) {
-    for (const frame of frames) {
-      if (frame.dataset.range) frame.style.animationRange = frame.dataset.range;
-    }
-  } else if (!reducedMotion) {
-    setActive(sizes[0], frames, steps);
-    if ('IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            const n = Number(/** @type {HTMLElement} */ (entry.target).dataset.n);
-            if (Number.isInteger(n)) setActive(n, frames, steps);
-          }
-        },
-        { rootMargin: '-35% 0px -45% 0px', threshold: 0 },
-      );
-      for (const step of steps) observer.observe(step);
-    }
-  }
+  bindSceneScroll(frames, steps, supportsViewTimeline, reducedMotion);
+  bindSceneScroll(gateFrames, gateSteps, supportsViewTimeline, reducedMotion);
 }
 
 init();
