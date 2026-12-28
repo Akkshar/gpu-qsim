@@ -10,6 +10,7 @@ const MAX_DPR = 2;
 const MOVE_MS = 700;
 const COLLAPSE_MS = 900;
 const TEX_BITS = 9; // texture rows are 512 amplitudes wide
+const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 
 const COMMON = `#version 300 es
 precision highp float; precision highp int;
@@ -30,12 +31,14 @@ const POINT_V = `${COMMON}
 out vec3 vC; out float vA;
 void main(){
   vec2 a=amp(gl_VertexID); float r=sqrt(dot(a,a)/uPmax); float d; gl_Position=project(gl_VertexID,d);
-  gl_PointSize=max(1.5*uDpr,uSize*d*sqrt(r)); vC=pal(a); vA=mix(.14,1.,min(1.,sqrt(r)));
+  // atan(0,0) is undefined, so a zero amplitude gets a dim neutral colour instead of a phase colour
+  float m=dot(a,a); vec2 b=m>1e-20?a:vec2(1.,0.);
+  gl_PointSize=max(1.5*uDpr,uSize*d*sqrt(r)); vC=mix(vec3(.42,.52,.52),pal(b),smoothstep(0.,.03,sqrt(r))); vA=mix(.14,1.,min(1.,sqrt(r)));
   if(uTarget>=0&&((gl_VertexID>>uTarget)&1)==1)vA*=.55;
 }`;
 const POINT_F = `#version 300 es
 precision highp float; in vec3 vC; in float vA; out vec4 o;
-void main(){float r=length(gl_PointCoord*2.-1.);float a=vA*(1.-smoothstep(.7,1.,r));if(r>1.||a<.04)discard;o=vec4(vC,a);}`;
+void main(){float r=length(gl_PointCoord*2.-1.);float a=vA*(1.-smoothstep(.55,.9,r));if(r>.9||a<.04)discard;o=vec4(vC,a);}`;
 const LINK_V = `${COMMON}
 out float vA;
 void main(){
@@ -54,6 +57,7 @@ function program(gl, vs, fs) {
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader failed');
     gl.attachShader(p, s);
+    gl.deleteShader(s); // freed once the program is deleted
   }
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link failed');
@@ -96,9 +100,9 @@ export function createField(canvas, opts = {}) {
   }
 
   const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  /** @type {{ points: WebGLProgram, links: WebGLProgram, tex: WebGLTexture[] } | null} */ let gpu = null;
-  let n = 0, shown = 0, texA = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
-  let yaw = 0, pitch = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
+  /** @type {{ points: WebGLProgram, links: WebGLProgram, tex: WebGLTexture[], loc: Map<string, WebGLUniformLocation | null>, rows: number[] } | null} */ let gpu = null;
+  let n = 0, queuedN = 0, shown = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
+  let yaw = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
   let running = true, dirty = true, raf = 0, last = 0, disposed = false;
   /** @type {Float32Array | null} */ let from = null, to = null; // from: where the move starts; to: the state being shown
 
@@ -114,7 +118,7 @@ export function createField(canvas, opts = {}) {
       for (const k of [g.TEXTURE_MIN_FILTER, g.TEXTURE_MAG_FILTER]) g.texParameteri(g.TEXTURE_2D, k, g.NEAREST);
       return x;
     });
-    gpu = { points: program(g, POINT_V, POINT_F), links: program(g, LINK_V, LINK_F), tex };
+    gpu = { points: program(g, POINT_V, POINT_F), links: program(g, LINK_V, LINK_F), tex, loc: new Map(), rows: [0, 0] };
     if (from) upload(0, from);
     if (to) upload(1, to);
   }
@@ -122,12 +126,15 @@ export function createField(canvas, opts = {}) {
   /** @param {number} slot @param {Float32Array} data */
   function upload(slot, data) {
     const g = /** @type {WebGL2RenderingContext} */ (gl);
+    const cur = /** @type {NonNullable<typeof gpu>} */ (gpu);
     const rows = Math.max(1, Math.ceil(data.length / 2 / (1 << TEX_BITS)));
-    const padded = new Float32Array((rows * 2) << TEX_BITS);
+    const cover = Math.max(rows, cur.rows[slot]); // also zero any rows an earlier, larger state left behind
+    const padded = new Float32Array((cover * 2) << TEX_BITS);
     padded.set(data);
-    g.bindTexture(g.TEXTURE_2D, /** @type {any} */ (gpu).tex[slot]);
+    cur.rows[slot] = rows;
+    g.bindTexture(g.TEXTURE_2D, cur.tex[slot]);
     g.pixelStorei(g.UNPACK_ALIGNMENT, 4);
-    g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 1 << TEX_BITS, rows, g.RG, g.FLOAT, padded);
+    g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 1 << TEX_BITS, cover, g.RG, g.FLOAT, padded);
   }
 
   /** Amplitudes as drawn right now (the mix of from and to), for starting a move from the middle of another.
@@ -146,6 +153,7 @@ export function createField(canvas, opts = {}) {
     to = m.amps;
     n = m.n;
     shown = m.kind === 'state' ? n : Math.min(shown, n);
+    if (target >= shown) target = -1;
     pmaxA = maxProbability(from, Math.log2(from.length / 2));
     pmaxB = maxProbability(m.amps, n);
     t = 0;
@@ -159,6 +167,7 @@ export function createField(canvas, opts = {}) {
   /** @param {Float32Array} amps @param {number} q @param {'state' | 'collapse'} kind */
   function submit(amps, q, kind) {
     if (disposed) return;
+    queuedN = q;
     seq.submit({ kind, amps, n: q }, begin);
     if (still()) t = 1;
     dirty = true;
@@ -185,6 +194,7 @@ export function createField(canvas, opts = {}) {
     g.clearColor(0, 0, 0, 0);
     g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
     if (!gpu || !to) return;
+    const cur = gpu;
     const bits = axisBits(shown);
     const maxBits = Math.max(bits.bx, bits.by, bits.bz);
     const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
@@ -194,7 +204,7 @@ export function createField(canvas, opts = {}) {
     g.blendFuncSeparate(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA, g.ONE, g.ONE_MINUS_SRC_ALPHA);
     for (const [prog, count, mode] of /** @type {const} */ ([
       [gpu.points, 2 ** shown, g.POINTS],
-      [gpu.links, target >= 0 ? 2 ** (shown - 1) * 2 : 0, g.LINES],
+      [gpu.links, target >= 0 && target < shown ? 2 ** shown : 0, g.LINES],
     ])) {
       if (!count) continue;
       // links go on top, without touching depth; points are depth-tested so near ones cover far ones
@@ -206,7 +216,11 @@ export function createField(canvas, opts = {}) {
         g.depthMask(false);
       }
       g.useProgram(prog);
-      const u = (/** @type {string} */ k) => g.getUniformLocation(prog, k);
+      const u = (/** @type {string} */ k) => {
+        const key = (mode === g.POINTS ? 'p.' : 'l.') + k;
+        if (!cur.loc.has(key)) cur.loc.set(key, g.getUniformLocation(prog, k));
+        return cur.loc.get(key) ?? null;
+      };
       for (const i of [0, 1]) {
         g.activeTexture(g.TEXTURE0 + i);
         g.bindTexture(g.TEXTURE_2D, gpu.tex[i]);
@@ -220,7 +234,7 @@ export function createField(canvas, opts = {}) {
       g.uniform1f(u('uFit'), fit);
       g.uniform4i(u('uBits'), bits.bx, bits.by, bits.bz, maxBits);
       g.uniform3f(u('uCam'), yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist);
-      g.uniform3fv(u('uPal'), PHASE_STOPS.flat().map((v) => v / 255));
+      g.uniform3fv(u('uPal'), PALETTE);
       g.uniform1i(u('uTarget'), target);
       g.drawArrays(mode, 0, count);
     }
@@ -273,7 +287,12 @@ export function createField(canvas, opts = {}) {
     setStatus('lost', 'The graphics context was lost. The cube will return if the browser restores it.');
   };
   const onRestored = () => {
-    build();
+    try {
+      build();
+    } catch (e) {
+      setStatus('unsupported', `The cube could not restart: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     setStatus('ready', '');
     dirty = true;
     schedule();
@@ -305,10 +324,11 @@ export function createField(canvas, opts = {}) {
       submit(amplitudes, numQubits, 'state');
     },
     collapse(/** @type {number} */ index) {
-      if (!n || !Number.isInteger(index) || index < 0 || index >= 2 ** n) throw new RangeError('index out of range');
-      const basis = new Float32Array(2 * 2 ** n);
+      // checked against the last state submitted, which may still be waiting its turn
+      if (!queuedN || !Number.isInteger(index) || index < 0 || index >= 2 ** queuedN) throw new RangeError('index out of range');
+      const basis = new Float32Array(2 * 2 ** queuedN);
       basis[2 * index] = 1;
-      submit(basis, n, 'collapse');
+      submit(basis, queuedN, 'collapse');
     },
     setScroll(/** @type {number} */ s) {
       scroll = Math.min(1, Math.max(0, s));
@@ -317,7 +337,7 @@ export function createField(canvas, opts = {}) {
     },
     setPartners(/** @type {number | null} */ q, /** @type {number | undefined} */ qubitsShown) {
       if (qubitsShown !== undefined) shown = Math.min(n || qubitsShown, Math.max(1, Math.round(qubitsShown)));
-      target = q === null || q >= shown ? -1 : Math.max(0, Math.floor(q));
+      target = q === null || q < 0 || q >= shown ? -1 : Math.floor(q);
       dirty = true;
       schedule();
     },
@@ -339,19 +359,30 @@ export function createField(canvas, opts = {}) {
       document.removeEventListener('visibilitychange', onVisible);
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', onRestored);
+      if (gpu) {
+        gl.deleteProgram(gpu.points);
+        gl.deleteProgram(gpu.links);
+        for (const x of gpu.tex) gl.deleteTexture(x);
+        gpu = null;
+      }
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
     /** Draw `frames` frames back to back with no frame limit, reading one pixel back after each so the
      * GPU has to finish. Returns the mean milliseconds per frame. */
     async measureFrames(/** @type {number} */ frames) {
+      if (!(frames > 0) || disposed || field.status !== 'ready') return { msPerFrame: NaN, width: w, height: h };
       const px1 = new Uint8Array(4);
+      const saved = yaw;
       const t0 = performance.now();
       for (let i = 0; i < frames; i++) {
         yaw += 0.01;
         draw();
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
       }
-      return { msPerFrame: (performance.now() - t0) / frames, width: w, height: h };
+      const ms = (performance.now() - t0) / frames;
+      yaw = saved;
+      dirty = true;
+      return { msPerFrame: ms, width: w, height: h };
     },
   });
 }
