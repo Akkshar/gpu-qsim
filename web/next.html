@@ -31,9 +31,17 @@
         <div class="hero-copy">
           <h1 id="hero-title">Every point is an amplitude</h1>
           <p>
-            A 17-qubit quantum state holds 131,072 complex amplitudes, coloured by phase, with the circuit that made it behind the field. Without WebGL2, the
-            simulator and explanations stay readable here.
+            This is a <span id="hero-qubits">17</span>-qubit state: <span id="hero-amps">131,072</span> complex numbers, coloured by phase. Behind it is the
+            circuit that made it, one wire per qubit.
           </p>
+          <div class="gates" role="group" aria-label="Apply to the state">
+            <button type="button" data-op="qft" aria-pressed="false">Fourier transform</button>
+            <button type="button" data-op="super" aria-pressed="false">Superpose all</button>
+            <button type="button" data-op="ghz" aria-pressed="false">Entangle</button>
+            <button type="button" data-op="random" aria-pressed="false">Random circuit</button>
+            <button type="button" data-op="measure" class="solid">Measure</button>
+          </div>
+          <output id="hero-log" class="hero-log mono" aria-live="polite">Starting…</output>
         </div>
 
         <figure class="legend">
@@ -131,5 +139,6 @@
         </footer>
       </div>
     </main>
+    <script type="module" src="./src/ui/hero.js"></script>
   </body>
 </html>
