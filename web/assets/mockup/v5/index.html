@@ -1,0 +1,147 @@
+<!--
+  gpu-qsim web UI v5, "phase field": the prototype the owner picked (issue #103). A reference, not the live page.
+  - The gates run for real, on the small CPU engine in sim.js. The page built from this uses web/src/engine/api.js.
+  - The speed chart reads the CUDA medians from web/src/engine/m4-reference.js (backend "qsim", unfused).
+  - Design rules: docs/dev-notes/UI.md, "UI v5: phase field". Where a ticket differs from this page, the ticket wins.
+-->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+    />
+    <meta name="robots" content="noindex" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>gpu-qsim: every point is an amplitude (v5 prototype)</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <canvas id="field" aria-hidden="true"></canvas>
+
+    <header class="bar">
+      <a class="brand" href="#top"><i class="wheel" aria-hidden="true"></i>gpu-qsim</a>
+      <nav aria-label="Main">
+        <a href="#doubling">How it works</a><a href="#bench">Run a circuit</a><a href="#speed">Speed</a>
+        <a href="https://github.com/Akkshar/gpu-qsim">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero" id="hero">
+        <div class="hero-copy">
+          <h1>Every point is an amplitude</h1>
+          <p>This is a 17-qubit state: 131,072 complex numbers, coloured by phase. Behind it is the circuit that made it, one wire per qubit.</p>
+          <div class="gates" role="group" aria-label="Apply to the state">
+            <button data-op="qft">Fourier transform</button>
+            <button data-op="super">Superpose all</button>
+            <button data-op="ghz">Entangle</button>
+            <button data-op="random">Random circuit</button>
+            <button data-op="measure" class="solid">Measure</button>
+          </div>
+          <output id="log" aria-live="polite">Starting…</output>
+        </div>
+        <figure class="legend">
+          <i class="wheel big" aria-hidden="true"></i>
+          <figcaption>Colour is phase, 0 to 2π. Size is probability.</figcaption>
+        </figure>
+      </section>
+
+      <section class="long" id="doubling">
+        <div class="pin">
+          <div class="count">
+            <p id="dn" class="mono">0 qubits</p>
+            <p id="dcount" class="huge">1</p>
+            <p id="dbytes" class="mono">8 bytes</p>
+          </div>
+          <div class="note">
+            <h2>Each qubit doubles it</h2>
+            <p id="dnote">One amplitude. Keep scrolling to add qubits.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="long" id="pairs">
+        <div class="pin">
+          <div class="note wide">
+            <h2>A gate swaps partners</h2>
+            <p>
+              A gate on qubit <em>k</em> pairs every amplitude with the one 2<sup><em>k</em></sup> places away. Low qubits have close partners. High qubits have
+              partners far apart, so the GPU has to reach further to apply the same gate. The bright wire is your target.
+            </p>
+            <label for="k">Target qubit <b id="kval" class="mono">5</b></label>
+            <input id="k" type="range" min="0" max="16" value="5" />
+            <dl class="mono">
+              <div>
+                <dt>Stride</dt>
+                <dd id="kstride"></dd>
+              </div>
+              <div>
+                <dt>Apart in memory</dt>
+                <dd id="kbytes"></dd>
+              </div>
+              <div>
+                <dt>Pairs</dt>
+                <dd>65,536</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="long open" id="open" aria-hidden="true">
+        <div class="pin">
+          <div class="plate"><span>Run it</span></div>
+        </div>
+      </section>
+
+      <div class="light">
+        <section id="bench" class="bench">
+          <form id="form">
+            <h2>Pick a circuit</h2>
+            <fieldset>
+              <legend class="vh">Circuit</legend>
+              <label
+                ><input type="radio" name="c" value="ghz" checked /><span><b>GHZ</b>All qubits agree: all 0 or all 1</span></label
+              >
+              <label
+                ><input type="radio" name="c" value="qft" /><span><b>Fourier transform</b>Every outcome equally likely, phases rotate</span></label
+              >
+              <label
+                ><input type="radio" name="c" value="random" /><span><b>Random layers</b>Interference makes some outcomes likelier</span></label
+              >
+            </fieldset>
+            <label class="row" for="n">Qubits <b class="mono" id="nval">6</b></label
+            ><input id="n" type="range" min="2" max="17" value="6" /> <label class="row" for="shots">Shots <b class="mono" id="sval">1,024</b></label
+            ><input id="shots" type="range" min="6" max="16" value="10" />
+            <button class="run">Run circuit</button>
+            <p class="mono small" id="size"></p>
+          </form>
+          <div class="result" aria-live="polite">
+            <div class="head">
+              <h3 id="rtitle">Most frequent outcomes</h3>
+              <p class="mono small" id="rmeta"></p>
+            </div>
+            <ol id="bars"></ol>
+            <p class="small" id="rnote"></p>
+          </div>
+        </section>
+
+        <section id="speed" class="speed">
+          <h2>Past 20 qubits, four more take about 20 times as long</h2>
+          <p>
+            Sixteen times the amplitudes, and more gates to apply. Median of 3 runs on the CUDA backend, RTX 3070 Ti Laptop GPU, single precision, no gate
+            fusion.
+          </p>
+          <svg id="chart" viewBox="0 0 1000 460" role="img" aria-label="Run time against qubits on a log scale for three circuit families"></svg>
+        </section>
+        <footer>
+          <a href="https://github.com/Akkshar/gpu-qsim">Read the source</a><a href="../../../index.html#compare">Compare your GPU</a
+          ><a href="#top">Back to the field</a>
+        </footer>
+      </div>
+    </main>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
