@@ -4,6 +4,7 @@
 // so a state change is one texture upload and the move from the old state to the new one runs on the GPU.
 import { MAX_FIELD_QUBITS, PHASE_STOPS, axisBits, maxProbability, ease } from './layout.js';
 import { createSequencer } from './sequencer.js';
+import { createBackdrop, pickSources, projectIndex, MAX_SOURCES, BLUR_POINTS } from './backdrop.js';
 
 const MAX_PIXELS = 2.3e6;
 const MAX_DPR = 2;
@@ -72,6 +73,9 @@ function program(gl, vs, fs) {
  *    collapse(index: number): void,
  *    setScroll(t: number): void,
  *    setPartners(target: number | null, qubitsShown?: number): void,
+ *    setCircuit(gates: import('./backdrop.js').Gate[], numQubits: number): void,
+ *    setQuiet(rects: { left: number, right: number, top: number, bottom: number }[]): void,
+ *    setLight(t: number): void,
  *    pause(): void, resume(): void, dispose(): void,
  *    measureFrames(frames: number): Promise<{ msPerFrame: number, width: number, height: number }>,
  *  }} Field */
@@ -87,7 +91,7 @@ function program(gl, vs, fs) {
 export function createField(canvas, opts = {}) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, preserveDrawingBuffer: false });
   /** @type {Field} */
-  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPartners() {}, pause() {}, resume() {}, dispose() {},
+  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPartners() {}, setCircuit() {}, setQuiet() {}, setLight() {}, pause() {}, resume() {}, dispose() {},
     measureFrames: async () => ({ msPerFrame: NaN, width: 0, height: 0 }) };
   const setStatus = (/** @type {FieldStatus} */ s, /** @type {string} */ r) => {
     field.status = s;
@@ -100,7 +104,13 @@ export function createField(canvas, opts = {}) {
   }
 
   const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  /** @type {{ points: WebGLProgram, links: WebGLProgram, tex: WebGLTexture[], loc: Map<string, WebGLUniformLocation | null>, rows: number[] } | null} */ let gpu = null;
+  /** @type {{ points: WebGLProgram, links: WebGLProgram, tex: WebGLTexture[], loc: Map<string, WebGLUniformLocation | null>, rows: number[],
+   *   back: ReturnType<typeof createBackdrop> | null } | null} */ let gpu = null;
+  // what the backdrop shows: waves from picked amplitudes, the gates of the last run, boxes to keep clear
+  /** @type {{ index: number, phase: number }[]} */ let picks = [];
+  /** @type {{ gates: import('./backdrop.js').Gate[], n: number } | null} */ let circuit = null;
+  /** @type {{ left: number, right: number, top: number, bottom: number }[]} */ let quiet = [];
+  let light = 0, headT = 0, lastRipple = [-1e9, -1e9];
   let n = 0, queuedN = 0, shown = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
   let yaw = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
   let running = true, dirty = true, raf = 0, last = 0, disposed = false;
@@ -118,10 +128,20 @@ export function createField(canvas, opts = {}) {
       for (const k of [g.TEXTURE_MIN_FILTER, g.TEXTURE_MAG_FILTER]) g.texParameteri(g.TEXTURE_2D, k, g.NEAREST);
       return x;
     });
-    gpu = { points: program(g, POINT_V, POINT_F), links: program(g, LINK_V, LINK_F), tex, loc: new Map(), rows: [0, 0] };
+    let back = null;
+    try {
+      back = createBackdrop(g);
+    } catch {
+      // the cube still works without its background
+    }
+    gpu = { points: program(g, POINT_V, POINT_F), links: program(g, LINK_V, LINK_F), tex, loc: new Map(), rows: [0, 0], back };
     if (from) upload(0, from);
     if (to) upload(1, to);
+    if (circuit) back?.setCircuit(circuit.gates, circuit.n);
+    back?.setPoints(picks.map((p) => p.phase));
   }
+
+  const animating = () => !!gpu?.back && !still() && light === 0;
 
   /** @param {number} slot @param {Float32Array} data */
   function upload(slot, data) {
@@ -157,6 +177,8 @@ export function createField(canvas, opts = {}) {
     pmaxA = maxProbability(from, Math.log2(from.length / 2));
     pmaxB = maxProbability(m.amps, n);
     t = 0;
+    picks = pickSources(m.amps, m.n, BLUR_POINTS);
+    gpu?.back?.setPoints(picks.map((p) => p.phase));
     if (gpu) {
       upload(0, from);
       upload(1, to);
@@ -200,6 +222,20 @@ export function createField(canvas, opts = {}) {
     const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
     const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.6;
     const pmax = pmaxA + (pmaxB - pmaxA) * ease(t);
+    const cam = /** @type {[number, number, number]} */ ([yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist]);
+    const now = performance.now();
+    const frozen = still() || light > 0;
+    const scene = { aspect, half: h / 2, dpr, now: frozen ? 0 : now, wires: shown, yaw: cam[0], pitch: cam[1], gates: light > 0 ? 0 : 1, wave: 1, light,
+      head: frozen ? 99 : -aspect + (((now - headT) / 1000) * aspect * 2) / 1.35, floor: light > 0 ? 0 : 0.1 };
+    const back = cur.back;
+    if (back) {
+      back.setSources(picks.slice(0, MAX_SOURCES).filter((p) => p.index < 2 ** shown).map((p) => {
+        const [x, y] = projectIndex(p.index, shown, cam, fit);
+        return { x, y, phase: p.phase };
+      }));
+      back.setQuiet(quiet, innerWidth, innerHeight);
+      back.back(scene, frozen);
+    }
     g.enable(g.BLEND);
     g.blendFuncSeparate(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA, g.ONE, g.ONE_MINUS_SRC_ALPHA);
     for (const [prog, count, mode] of /** @type {const} */ ([
@@ -233,11 +269,12 @@ export function createField(canvas, opts = {}) {
       g.uniform1f(u('uDpr'), dpr);
       g.uniform1f(u('uFit'), fit);
       g.uniform4i(u('uBits'), bits.bx, bits.by, bits.bz, maxBits);
-      g.uniform3f(u('uCam'), yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist);
+      g.uniform3f(u('uCam'), cam[0], cam[1], dist);
       g.uniform3fv(u('uPal'), PALETTE);
       g.uniform1i(u('uTarget'), target);
       g.drawArrays(mode, 0, count);
     }
+    back?.front(scene);
     g.disable(g.BLEND);
     g.disable(g.DEPTH_TEST);
     g.depthMask(true);
@@ -256,11 +293,12 @@ export function createField(canvas, opts = {}) {
       t = 1;
       dirty = true;
     }
+    if (animating()) dirty = true; // the waves move
     if (dirty) {
       dirty = false;
       draw();
     }
-    if (seq.busy || seq.pending) schedule();
+    if (seq.busy || seq.pending || animating()) schedule();
     else last = 0;
   }
 
@@ -274,6 +312,11 @@ export function createField(canvas, opts = {}) {
     const r = canvas.getBoundingClientRect();
     px = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
     py = ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1;
+    // a small ripple each time the pointer has moved about 110 px since the last one
+    if (light === 0 && Math.hypot(e.clientX - lastRipple[0], e.clientY - lastRipple[1]) > 110) {
+      lastRipple = [e.clientX, e.clientY];
+      gpu?.back?.ripple(px * (w / h), -py, false, performance.now());
+    }
     dirty = true;
     schedule();
   };
@@ -341,6 +384,23 @@ export function createField(canvas, opts = {}) {
       dirty = true;
       schedule();
     },
+    setCircuit(/** @type {import('./backdrop.js').Gate[]} */ gates, /** @type {number} */ numQubits) {
+      gpu?.back?.setCircuit(gates, numQubits);
+      circuit = { gates, n: numQubits };
+      headT = performance.now();
+      dirty = true;
+      schedule();
+    },
+    setQuiet(/** @type {{ left: number, right: number, top: number, bottom: number }[]} */ rects) {
+      quiet = rects;
+      dirty = true;
+      schedule();
+    },
+    setLight(/** @type {number} */ s) {
+      light = Math.min(1, Math.max(0, s));
+      dirty = true;
+      schedule();
+    },
     pause() {
       running = false;
       cancelAnimationFrame(raf);
@@ -362,6 +422,7 @@ export function createField(canvas, opts = {}) {
       if (gpu) {
         gl.deleteProgram(gpu.points);
         gl.deleteProgram(gpu.links);
+        gpu.back?.dispose();
         for (const x of gpu.tex) gl.deleteTexture(x);
         gpu = null;
       }
