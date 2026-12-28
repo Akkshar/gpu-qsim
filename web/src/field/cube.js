@@ -15,7 +15,7 @@ const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 
 const COMMON = `#version 300 es
 precision highp float; precision highp int;
-uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit;
+uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit, uCount; uniform int uPass;
 uniform ivec4 uBits; uniform vec3 uCam; uniform vec3 uPal[4]; uniform int uTarget;
 vec2 amp(int id){ivec2 q=ivec2(id&511,id>>9);return mix(texelFetch(uA,q,0).xy,texelFetch(uB,q,0).xy,uT);}
 vec3 cell(int id){return vec3(id&((1<<uBits.x)-1),(id>>uBits.x)&((1<<uBits.y)-1),id>>(uBits.x+uBits.y));}
@@ -31,15 +31,21 @@ vec3 pal(vec2 a){float t=fract(atan(a.y,a.x)/6.2831853)*4.;int i=int(t);float f=
 const POINT_V = `${COMMON}
 out vec3 vC; out float vA;
 void main(){
-  vec2 a=amp(gl_VertexID); float r=sqrt(dot(a,a)/uPmax); float d; gl_Position=project(gl_VertexID,d);
+  vec2 a=amp(gl_VertexID); float d; gl_Position=project(gl_VertexID,d);
+  // M is the probability relative to the average one, so a typical point is about 1 whatever the qubit count.
   // atan(0,0) is undefined, so a zero amplitude gets a dim neutral colour instead of a phase colour
-  float m=dot(a,a); vec2 b=m>1e-20?a:vec2(1.,0.);
-  gl_PointSize=max(1.5*uDpr,uSize*d*sqrt(r)); vC=mix(vec3(.42,.52,.52),pal(b),smoothstep(0.,.03,sqrt(r))); vA=mix(.14,1.,min(1.,sqrt(r)));
+  float m=dot(a,a), M=m*uCount, lit=smoothstep(.0005,.05,M); vec2 b=m>1e-20?a:vec2(1.,0.);
+  float big=lit*min(pow(max(M,1e-6),.27),16.);
+  gl_PointSize=clamp(uSize*d*max(big,.34),1.5*uDpr,90.*uDpr);
+  vC=mix(vec3(.42,.52,.52),pal(b),lit); vA=mix(.14,1.,lit);
   if(uTarget>=0&&((gl_VertexID>>uTarget)&1)==1)vA*=.55;
+  // pass 0 draws the points with real probability, pass 1 the faint ones, which must not hide the first
+  if((uPass==0)!=(lit>0.))gl_Position=vec4(2.,2.,2.,1.);
 }`;
+// solid inside, a narrow smooth edge; fragments outside the disc are discarded so overlap costs little
 const POINT_F = `#version 300 es
 precision highp float; in vec3 vC; in float vA; out vec4 o;
-void main(){float r=length(gl_PointCoord*2.-1.);float a=vA*(1.-smoothstep(.55,.9,r));if(r>.9||a<.04)discard;o=vec4(vC,a);}`;
+void main(){float r=length(gl_PointCoord-.5);float a=vA*(1.-smoothstep(.4,.5,r));if(r>.5||a<.05)discard;o=vec4(vC,a);}`;
 const LINK_V = `${COMMON}
 out float vA;
 void main(){
@@ -220,7 +226,7 @@ export function createField(canvas, opts = {}) {
     const bits = axisBits(shown);
     const maxBits = Math.max(bits.bx, bits.by, bits.bz);
     const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
-    const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.6;
+    const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.4;
     const pmax = pmaxA + (pmaxB - pmaxA) * ease(t);
     const cam = /** @type {[number, number, number]} */ ([yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist]);
     const now = performance.now();
@@ -238,15 +244,17 @@ export function createField(canvas, opts = {}) {
     }
     g.enable(g.BLEND);
     g.blendFuncSeparate(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA, g.ONE, g.ONE_MINUS_SRC_ALPHA);
-    for (const [prog, count, mode] of /** @type {const} */ ([
-      [gpu.points, 2 ** shown, g.POINTS],
-      [gpu.links, target >= 0 && target < shown ? 2 ** shown : 0, g.LINES],
+    for (const [prog, count, mode, pass] of /** @type {const} */ ([
+      [gpu.points, 2 ** shown, g.POINTS, 0],
+      [gpu.points, 2 ** shown, g.POINTS, 1],
+      [gpu.links, target >= 0 && target < shown ? 2 ** shown : 0, g.LINES, 0],
     ])) {
       if (!count) continue;
-      // links go on top, without touching depth; points are depth-tested so near ones cover far ones
+      // links go on top, without touching depth; points are depth-tested so near ones cover far ones.
+      // Faint points come second and do not write depth, so a big bright point is never cut by one in front of it.
       if (mode === g.POINTS) {
         g.enable(g.DEPTH_TEST);
-        g.depthMask(true);
+        g.depthMask(pass === 0);
       } else {
         g.disable(g.DEPTH_TEST);
         g.depthMask(false);
@@ -268,6 +276,8 @@ export function createField(canvas, opts = {}) {
       g.uniform1f(u('uSize'), spacingPx);
       g.uniform1f(u('uDpr'), dpr);
       g.uniform1f(u('uFit'), fit);
+      g.uniform1f(u('uCount'), 2 ** n);
+      g.uniform1i(u('uPass'), pass);
       g.uniform4i(u('uBits'), bits.bx, bits.by, bits.bz, maxBits);
       g.uniform3f(u('uCam'), cam[0], cam[1], dist);
       g.uniform3fv(u('uPal'), PALETTE);
