@@ -116,7 +116,7 @@ void main(){float g;vec2 w=warp(vP,g),gt,f=psi(w,gt);a=vec4(f,clamp(gt,-400.,400
 const backF = (grid) => `${COMMON}${grid ? 'uniform sampler2D uA,uB;\n' : ''}in vec2 vP; out vec4 o; uniform vec2 uMid; uniform float uWave,uLight;
 void main(){
   ${grid ? 'vec2 uv=vec2(vP.x/uAspect,vP.y)*.5+.5; vec4 A=texture(uA,uv),B=texture(uB,uv); float g=B.y,k=B.z,wy=vP.y+B.x; vec2 f=A.xy,gt=A.zw;' : 'float g; vec2 w=warp(vP,g),gt,f=psi(w,gt); float k=keep(vP),wy=w.y;'}
-  float lv=length(gt)*4./TAU+1e-3,th=atan(f.y,f.x)/TAU*4.;
+  float lv=length(gt)*4./TAU+1e-3,th=(dot(f,f)>1e-12?atan(f.y,f.x):0.)/TAU*4.;
   float px=abs(fract(th+.5)-.5)/lv*uHalf, gap=uHalf/lv/uDpr;
   float line=(1.-smoothstep(.6*uDpr,.6*uDpr+1.,px))*smoothstep(6.,18.,gap);
   if(uLight>0.){o=vec4(mix(vec3(.863,.906,.890),vec3(.655,.757,.722),line*k*uLight),1.);return;}
@@ -317,13 +317,13 @@ export function createBackdrop(gl, opts = {}) {
      * @param {{ left: number, right: number, top: number, bottom: number }[]} rects */
     setQuiet(rects, viewW, viewH) {
       maskA.fill(0);
-      rects.slice(0, MAX_QUIET).forEach((r, i) => {
-        if (r.bottom < -80 || r.top > viewH + 80 || r.right <= r.left) return;
+      if (viewW <= 0 || viewH <= 0) return;
+      rects.filter((r) => r.bottom >= -80 && r.top <= viewH + 80 && r.right > r.left && r.bottom > r.top).slice(0, MAX_QUIET).forEach((r, i) => {
         maskA[i] = 1;
         mask.set([((r.left + r.right) / viewW - 1) * (viewW / viewH), 1 - (r.top + r.bottom) / viewH, (r.right - r.left) / viewH, (r.bottom - r.top) / viewH], i * 4);
       });
     },
-    /** A ripple at a point in half-heights. Small ones come from the pointer, big ones from gates. */
+    /** A ripple at a point in half-heights. Small ones come from the pointer and from gate columns; big ones are for callers that want a stronger pulse. */
     ripple(/** @type {number} */ x, /** @type {number} */ y, big = false, now = performance.now()) {
       if (ripples.length >= MAX_RIPPLES) ripples.splice(Math.max(0, ripples.findIndex((r) => !r.big)), 1);
       ripples.push({ x, y, big, t: now });
@@ -358,7 +358,7 @@ export function createBackdrop(gl, opts = {}) {
           g('uGate', s.gates);
           g('uSize', Math.max(2.2, Math.min(11, (((s.half / s.dpr) * 2 * s.aspect * 0.96) / circuit.cols) * 0.34, (((s.half / s.dpr) * 2) / 18) * 0.3)));
           gl.bindVertexArray(vao);
-          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, circuit.count);
         }
       });

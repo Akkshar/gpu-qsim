@@ -385,9 +385,9 @@ export function createField(canvas, opts = {}) {
       schedule();
     },
     setCircuit(/** @type {import('./backdrop.js').Gate[]} */ gates, /** @type {number} */ numQubits) {
+      gpu?.back?.setCircuit(gates, numQubits);
       circuit = { gates, n: numQubits };
       headT = performance.now();
-      gpu?.back?.setCircuit(gates, numQubits);
       dirty = true;
       schedule();
     },

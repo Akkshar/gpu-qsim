@@ -153,3 +153,11 @@ test('the fallback can also be asked for when the extension exists', () => {
   assert.equal(b.mode, 'direct');
   assert.ok(!calls.includes('createFramebuffer'));
 });
+
+test('the gate pass blends colour and alpha separately, so the canvas alpha stays 1', () => {
+  const { gl, calls } = fakeGl([]);
+  const b = createBackdrop(gl);
+  b.setCircuit([{ t: 'h', k: 0, c: -1 }], 1);
+  b.back(frame);
+  assert.ok(calls.includes('blendFuncSeparate'));
+});
