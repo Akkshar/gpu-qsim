@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+    />
+    <meta name="robots" content="noindex" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gpu-qsim — Quantum state-vector simulator</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./next.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#top">Skip to content</a>
+    <canvas id="field" aria-hidden="true"></canvas>
+
+    <header class="bar">
+      <a class="brand" href="#top"><i class="wheel" aria-hidden="true"></i>gpu-qsim</a>
+      <nav aria-label="Main">
+        <a class="nav-secondary" href="#how">How it works</a>
+        <a href="#run">Run a circuit</a>
+        <a class="nav-secondary" href="#speed">Speed</a>
+        <a href="https://github.com/Akkshar/gpu-qsim">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">Every point is an amplitude</h1>
+          <p>
+            A 17-qubit quantum state holds 131,072 complex amplitudes, coloured by phase, with the circuit that made it behind the field. Without WebGL2, the
+            simulator and explanations stay readable here.
+          </p>
+        </div>
+
+        <figure class="legend">
+          <i class="wheel big" aria-hidden="true"></i>
+          <figcaption>Colour is phase, 0 to 2π. Size is probability.</figcaption>
+          <ul class="phase-stops mono" aria-label="Cardinal phase colours">
+            <li><i class="swatch swatch-p0" aria-hidden="true"></i>0</li>
+            <li><i class="swatch swatch-p1" aria-hidden="true"></i>π/2</li>
+            <li><i class="swatch swatch-p2" aria-hidden="true"></i>π</li>
+            <li><i class="swatch swatch-p3" aria-hidden="true"></i>3π/2</li>
+          </ul>
+        </figure>
+      </section>
+
+      <section id="how" class="how" aria-labelledby="how-title">
+        <h2 id="how-title" class="vh">How it works</h2>
+
+        <article id="doubling" class="chapter">
+          <div class="chapter-copy">
+            <p class="kicker mono">Chapter 1</p>
+            <h3>Each qubit doubles it</h3>
+            <p>
+              A quantum state vector holds one complex amplitude for every basis state. Zero qubits need one amplitude; each new qubit doubles the count and
+              doubles the memory required at single precision.
+            </p>
+            <p class="chapter-note">
+              The live field draws 17 qubits so laptops can render every point smoothly. The simulator scales higher, up to the memory limit your browser
+              reports for your GPU.
+            </p>
+          </div>
+          <div class="chapter-scale mono" aria-label="Growth summary">
+            <span class="scale-figure">2<sup>n</sup></span>
+            <span class="scale-caption">complex64 amplitudes · 8 bytes each</span>
+          </div>
+        </article>
+
+        <article id="pairs" class="chapter">
+          <div class="chapter-copy">
+            <p class="kicker mono">Chapter 2</p>
+            <h3>A gate swaps partners</h3>
+            <p>
+              A single-qubit gate on qubit <em>k</em> pairs every amplitude with the one 2<sup><em>k</em></sup> places away in the state vector. Low qubits
+              update close neighbours; high qubits pair amplitudes far apart, so the GPU reaches further through memory to apply the same gate.
+            </p>
+            <p class="chapter-note">
+              In Qiskit qubit ordering, qubit 0 is the least significant bit of the state index, so its partner stride is 1 amplitude.
+            </p>
+          </div>
+          <div class="chapter-scale mono" aria-label="Stride formula">
+            <span class="scale-figure">2<sup>k</sup></span>
+            <span class="scale-caption">amplitude stride for target qubit k</span>
+          </div>
+        </article>
+      </section>
+
+      <div class="pale">
+        <section id="run" class="pale-section" aria-labelledby="run-title">
+          <div class="section-head">
+            <p class="kicker mono">Simulator</p>
+            <h2 id="run-title">Run a circuit</h2>
+          </div>
+          <div class="section-grid">
+            <p>
+              Run benchmark families or your own OpenQASM 2.0 circuits directly in the browser on WebGPU, with an automatic CPU fallback when WebGPU is not
+              available. Limits for qubits, top states, and shot sampling come from the active engine at runtime.
+            </p>
+            <div class="section-action">
+              <p>Open the live simulator to edit QASM, run shots, and inspect amplitudes and timings.</p>
+              <a class="button-link" href="./index.html">Open simulator</a>
+            </div>
+          </div>
+        </section>
+
+        <section id="speed" class="pale-section" aria-labelledby="speed-title">
+          <div class="section-head">
+            <p class="kicker mono">Benchmarks</p>
+            <h2 id="speed-title">Speed on your GPU</h2>
+          </div>
+          <div class="section-grid">
+            <p>
+              Reference CUDA medians—both unfused and with gate fusion—sit beside your browser's WebGPU measurements on the same circuits. Ratios compare
+              like-for-like fusion settings and include hardware, browser, and API overhead.
+            </p>
+            <div class="section-action">
+              <p>Run the comparison suite in your browser against the measured CUDA reference dataset.</p>
+              <a class="button-link" href="./index.html#compare">Compare your GPU</a>
+            </div>
+          </div>
+        </section>
+
+        <footer class="footer">
+          <a href="https://github.com/Akkshar/gpu-qsim">Read the source</a>
+          <a href="./index.html#compare">Compare your GPU</a>
+          <a href="#top">Back to the top</a>
+        </footer>
+      </div>
+    </main>
+  </body>
+</html>
