@@ -1,0 +1,347 @@
+// @ts-check
+// The state drawn as a cube of points (WebGL2). One point per amplitude: colour is phase, size is probability,
+// position comes from the bits of the index (layout.js). Amplitudes are read from a float texture by index,
+// so a state change is one texture upload and the move from the old state to the new one runs on the GPU.
+import { MAX_FIELD_QUBITS, PHASE_STOPS, axisBits, maxProbability, ease } from './layout.js';
+import { createSequencer } from './sequencer.js';
+
+const MAX_PIXELS = 2.3e6;
+const MAX_DPR = 2;
+const MOVE_MS = 700;
+const COLLAPSE_MS = 900;
+const TEX_BITS = 9; // texture rows are 512 amplitudes wide
+
+const COMMON = `#version 300 es
+precision highp float; precision highp int;
+uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit;
+uniform ivec4 uBits; uniform vec3 uCam; uniform vec3 uPal[4]; uniform int uTarget;
+vec2 amp(int id){ivec2 q=ivec2(id&511,id>>9);return mix(texelFetch(uA,q,0).xy,texelFetch(uB,q,0).xy,uT);}
+vec3 cell(int id){return vec3(id&((1<<uBits.x)-1),(id>>uBits.x)&((1<<uBits.y)-1),id>>(uBits.x+uBits.y));}
+vec4 project(int id,out float depth){
+  float half_=float(1<<uBits.w)*.5; vec3 p=(cell(id)+.5-vec3(1<<uBits.x,1<<uBits.y,1<<uBits.z)*.5)/half_;
+  float cy=cos(uCam.x),sy=sin(uCam.x),cp=cos(uCam.y),sp=sin(uCam.y);
+  p=vec3(cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z); p=vec3(p.x,cp*p.y-sp*p.z,sp*p.y+cp*p.z);
+  depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(s.x/uAspect,s.y,0.,1.);
+}
+vec3 pal(vec2 a){float t=fract(atan(a.y,a.x)/6.2831853)*4.;int i=int(t);float f=smoothstep(0.,1.,fract(t));
+  vec3 c0=uPal[i&3],c1=uPal[(i+1)&3];return sqrt(mix(c0*c0,c1*c1,f));}
+`;
+const POINT_V = `${COMMON}
+out vec3 vC; out float vA;
+void main(){
+  vec2 a=amp(gl_VertexID); float r=sqrt(dot(a,a)/uPmax); float d; gl_Position=project(gl_VertexID,d);
+  gl_PointSize=max(1.5*uDpr,uSize*d*sqrt(r)); vC=pal(a); vA=mix(.14,1.,min(1.,sqrt(r)));
+  if(uTarget>=0&&((gl_VertexID>>uTarget)&1)==1)vA*=.55;
+}`;
+const POINT_F = `#version 300 es
+precision highp float; in vec3 vC; in float vA; out vec4 o;
+void main(){float r=length(gl_PointCoord*2.-1.);if(r>1.)discard;o=vec4(vC,vA*(1.-smoothstep(.7,1.,r)));}`;
+const LINK_V = `${COMMON}
+out float vA;
+void main(){
+  int k=gl_VertexID>>1, lo=((k>>uTarget)<<(uTarget+1))|(k&((1<<uTarget)-1)), id=(gl_VertexID&1)==0?lo:lo|(1<<uTarget); float d;
+  gl_Position=project(id,d); vec2 a=amp(lo),b=amp(lo|(1<<uTarget)); vA=.22*min(1.,sqrt(min(dot(a,a),dot(b,b))/uPmax)*2.);
+}`;
+const LINK_F = `#version 300 es
+precision highp float; in float vA; out vec4 o; void main(){o=vec4(.9,.93,.91,vA);}`;
+
+/** @param {WebGL2RenderingContext} gl @param {string} vs @param {string} fs */
+function program(gl, vs, fs) {
+  const p = /** @type {WebGLProgram} */ (gl.createProgram());
+  for (const [type, src] of /** @type {const} */ ([[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]])) {
+    const s = /** @type {WebGLShader} */ (gl.createShader(type));
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader failed');
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link failed');
+  return p;
+}
+
+/** @typedef {'ready' | 'lost' | 'unsupported'} FieldStatus */
+/** @typedef {{
+ *    status: FieldStatus,
+ *    reason: string,
+ *    setState(amplitudes: Float32Array, numQubits: number): void,
+ *    collapse(index: number): void,
+ *    setScroll(t: number): void,
+ *    setPartners(target: number | null, qubitsShown?: number): void,
+ *    pause(): void, resume(): void, dispose(): void,
+ *    measureFrames(frames: number): Promise<{ msPerFrame: number, width: number, height: number }>,
+ *  }} Field */
+
+/**
+ * Create the cube on a canvas. Without WebGL2 it returns a field with status 'unsupported' and a reason, and
+ * every method does nothing, so the page keeps working. After a lost context, status is 'lost' until the
+ * browser restores it; the last state is then drawn again.
+ * @param {HTMLCanvasElement} canvas
+ * @param {{ onStatus?: (status: FieldStatus, reason: string) => void }} [opts]
+ * @returns {Field}
+ */
+export function createField(canvas, opts = {}) {
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, preserveDrawingBuffer: false });
+  /** @type {Field} */
+  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPartners() {}, pause() {}, resume() {}, dispose() {},
+    measureFrames: async () => ({ msPerFrame: NaN, width: 0, height: 0 }) };
+  const setStatus = (/** @type {FieldStatus} */ s, /** @type {string} */ r) => {
+    field.status = s;
+    field.reason = r;
+    opts.onStatus?.(s, r);
+  };
+  if (!gl) {
+    setStatus('unsupported', 'WebGL2 is not available in this browser.');
+    return field;
+  }
+
+  const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** @type {{ points: WebGLProgram, links: WebGLProgram, tex: WebGLTexture[] } | null} */ let gpu = null;
+  let n = 0, shown = 0, texA = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
+  let yaw = 0, pitch = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
+  let running = true, dirty = true, raf = 0, last = 0, disposed = false;
+  /** @type {Float32Array | null} */ let from = null, to = null; // from: where the move starts; to: the state being shown
+
+  /** @typedef {{ kind: 'state' | 'collapse', amps: Float32Array, n: number }} Move */
+  const seq = createSequencer({ duration: (/** @type {Move} */ m) => (still() ? 0 : m.kind === 'collapse' ? COLLAPSE_MS : MOVE_MS) });
+
+  function build() {
+    const g = /** @type {WebGL2RenderingContext} */ (gl);
+    const tex = [0, 1].map(() => {
+      const x = /** @type {WebGLTexture} */ (g.createTexture());
+      g.bindTexture(g.TEXTURE_2D, x);
+      g.texStorage2D(g.TEXTURE_2D, 1, g.RG32F, 1 << TEX_BITS, 1 << (MAX_FIELD_QUBITS - TEX_BITS));
+      for (const k of [g.TEXTURE_MIN_FILTER, g.TEXTURE_MAG_FILTER]) g.texParameteri(g.TEXTURE_2D, k, g.NEAREST);
+      return x;
+    });
+    gpu = { points: program(g, POINT_V, POINT_F), links: program(g, LINK_V, LINK_F), tex };
+    if (from) upload(0, from);
+    if (to) upload(1, to);
+  }
+
+  /** @param {number} slot @param {Float32Array} data */
+  function upload(slot, data) {
+    const g = /** @type {WebGL2RenderingContext} */ (gl);
+    const rows = Math.max(1, Math.ceil(data.length / 2 / (1 << TEX_BITS)));
+    const padded = new Float32Array((rows * 2) << TEX_BITS);
+    padded.set(data);
+    g.bindTexture(g.TEXTURE_2D, /** @type {any} */ (gpu).tex[slot]);
+    g.pixelStorei(g.UNPACK_ALIGNMENT, 4);
+    g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 1 << TEX_BITS, rows, g.RG, g.FLOAT, padded);
+  }
+
+  /** Amplitudes as drawn right now (the mix of from and to), for starting a move from the middle of another.
+   * @returns {Float32Array | null} */
+  function displayed() {
+    if (!to) return null;
+    if (!from || t >= 1) return to;
+    const len = Math.max(from.length, to.length), out = new Float32Array(len), e = ease(t);
+    for (let i = 0; i < len; i++) out[i] = (from[i] ?? 0) * (1 - e) + (to[i] ?? 0) * e;
+    return out;
+  }
+
+  /** @param {Move} m */
+  function begin(m) {
+    from = displayed() ?? m.amps;
+    to = m.amps;
+    n = m.n;
+    shown = m.kind === 'state' ? n : Math.min(shown, n);
+    pmaxA = maxProbability(from, Math.log2(from.length / 2));
+    pmaxB = maxProbability(m.amps, n);
+    t = 0;
+    if (gpu) {
+      upload(0, from);
+      upload(1, to);
+    }
+    dirty = true;
+  }
+
+  /** @param {Float32Array} amps @param {number} q @param {'state' | 'collapse'} kind */
+  function submit(amps, q, kind) {
+    if (disposed) return;
+    seq.submit({ kind, amps, n: q }, begin);
+    if (still()) t = 1;
+    dirty = true;
+    schedule();
+  }
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    const k = Math.min(1, Math.sqrt(MAX_PIXELS / Math.max(1, r.width * dpr * r.height * dpr)));
+    w = Math.max(1, Math.round(r.width * dpr * k));
+    h = Math.max(1, Math.round(r.height * dpr * k));
+    dpr *= k;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    dirty = true;
+  }
+
+  function draw() {
+    const g = /** @type {WebGL2RenderingContext} */ (gl);
+    g.viewport(0, 0, w, h);
+    g.clearColor(0, 0, 0, 0);
+    g.clear(g.COLOR_BUFFER_BIT);
+    if (!gpu || !to) return;
+    const bits = axisBits(shown);
+    const maxBits = Math.max(bits.bx, bits.by, bits.bz);
+    const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
+    const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.85;
+    const pmax = pmaxA + (pmaxB - pmaxA) * ease(t);
+    g.enable(g.BLEND);
+    g.blendFunc(g.SRC_ALPHA, g.ONE);
+    for (const [prog, count, mode] of /** @type {const} */ ([
+      [gpu.links, target >= 0 ? 2 ** (shown - 1) * 2 : 0, g.LINES],
+      [gpu.points, 2 ** shown, g.POINTS],
+    ])) {
+      if (!count) continue;
+      g.useProgram(prog);
+      const u = (/** @type {string} */ k) => g.getUniformLocation(prog, k);
+      for (const i of [0, 1]) {
+        g.activeTexture(g.TEXTURE0 + i);
+        g.bindTexture(g.TEXTURE_2D, gpu.tex[i]);
+        g.uniform1i(u(i ? 'uB' : 'uA'), i);
+      }
+      g.uniform1f(u('uT'), ease(t));
+      g.uniform1f(u('uPmax'), Math.max(pmax, 1e-12));
+      g.uniform1f(u('uAspect'), aspect);
+      g.uniform1f(u('uSize'), spacingPx);
+      g.uniform1f(u('uDpr'), dpr);
+      g.uniform1f(u('uFit'), fit);
+      g.uniform4i(u('uBits'), bits.bx, bits.by, bits.bz, maxBits);
+      g.uniform3f(u('uCam'), yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist);
+      g.uniform3fv(u('uPal'), PHASE_STOPS.flat().map((v) => v / 255));
+      g.uniform1i(u('uTarget'), target);
+      g.drawArrays(mode, 0, count);
+    }
+    g.disable(g.BLEND);
+  }
+
+  function frame(/** @type {number} */ now) {
+    raf = 0;
+    if (disposed || !running || document.hidden || field.status !== 'ready') return;
+    const dt = last ? Math.min(100, now - last) : 0;
+    last = now;
+    const p = seq.tick(dt, begin);
+    if (seq.busy || p < 1) {
+      t = Math.min(1, p);
+      dirty = true;
+    } else if (t < 1) {
+      t = 1;
+      dirty = true;
+    }
+    if (dirty) {
+      dirty = false;
+      draw();
+    }
+    if (seq.busy || seq.pending) schedule();
+    else last = 0;
+  }
+
+  function schedule() {
+    if (!raf && !disposed && running && !document.hidden && field.status === 'ready') raf = requestAnimationFrame(frame);
+  }
+
+  /** @param {PointerEvent} e */
+  const onPointer = (e) => {
+    if (still()) return;
+    const r = canvas.getBoundingClientRect();
+    px = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
+    py = ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1;
+    dirty = true;
+    schedule();
+  };
+  const onVisible = () => {
+    last = 0;
+    schedule();
+  };
+  const onLost = (/** @type {Event} */ e) => {
+    e.preventDefault();
+    gpu = null;
+    setStatus('lost', 'The graphics context was lost. The cube will return if the browser restores it.');
+  };
+  const onRestored = () => {
+    build();
+    setStatus('ready', '');
+    dirty = true;
+    schedule();
+  };
+  const ro = new ResizeObserver(() => {
+    resize();
+    schedule();
+  });
+  ro.observe(canvas);
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  document.addEventListener('visibilitychange', onVisible);
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestored);
+
+  try {
+    build();
+  } catch (e) {
+    setStatus('unsupported', `The cube could not start: ${e instanceof Error ? e.message : String(e)}`);
+    ro.disconnect();
+    return field;
+  }
+  setStatus('ready', '');
+  resize();
+
+  return Object.assign(field, {
+    setState(/** @type {Float32Array} */ amplitudes, /** @type {number} */ numQubits) {
+      axisBits(numQubits); // throws RangeError above 17 qubits
+      if (amplitudes.length !== 2 * 2 ** numQubits) throw new RangeError('amplitudes must hold 2^(n+1) numbers');
+      submit(amplitudes, numQubits, 'state');
+    },
+    collapse(/** @type {number} */ index) {
+      if (!n || !Number.isInteger(index) || index < 0 || index >= 2 ** n) throw new RangeError('index out of range');
+      const basis = new Float32Array(2 * 2 ** n);
+      basis[2 * index] = 1;
+      submit(basis, n, 'collapse');
+    },
+    setScroll(/** @type {number} */ s) {
+      scroll = Math.min(1, Math.max(0, s));
+      dirty = true;
+      schedule();
+    },
+    setPartners(/** @type {number | null} */ q, /** @type {number | undefined} */ qubitsShown) {
+      if (qubitsShown !== undefined) shown = Math.min(n || qubitsShown, Math.max(1, Math.round(qubitsShown)));
+      target = q === null || q >= shown ? -1 : Math.max(0, Math.floor(q));
+      dirty = true;
+      schedule();
+    },
+    pause() {
+      running = false;
+      cancelAnimationFrame(raf);
+      raf = 0;
+    },
+    resume() {
+      running = true;
+      last = 0;
+      schedule();
+    },
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('pointermove', onPointer);
+      document.removeEventListener('visibilitychange', onVisible);
+      canvas.removeEventListener('webglcontextlost', onLost);
+      canvas.removeEventListener('webglcontextrestored', onRestored);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    },
+    /** Draw `frames` frames back to back with no frame limit, reading one pixel back after each so the
+     * GPU has to finish. Returns the mean milliseconds per frame. */
+    async measureFrames(/** @type {number} */ frames) {
+      const px1 = new Uint8Array(4);
+      const t0 = performance.now();
+      for (let i = 0; i < frames; i++) {
+        yaw += 0.01;
+        draw();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1);
+      }
+      return { msPerFrame: (performance.now() - t0) / frames, width: w, height: h };
+    },
+  });
+}
