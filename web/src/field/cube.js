@@ -21,7 +21,7 @@ vec4 project(int id,out float depth){
   float half_=float(1<<uBits.w)*.5; vec3 p=(cell(id)+.5-vec3(1<<uBits.x,1<<uBits.y,1<<uBits.z)*.5)/half_;
   float cy=cos(uCam.x),sy=sin(uCam.x),cp=cos(uCam.y),sp=sin(uCam.y);
   p=vec3(cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z); p=vec3(p.x,cp*p.y-sp*p.z,sp*p.y+cp*p.z);
-  depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(s.x/uAspect,s.y,0.,1.);
+  depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(s.x/uAspect,s.y,-p.z*.5,1.);
 }
 vec3 pal(vec2 a){float t=fract(atan(a.y,a.x)/6.2831853)*4.;int i=int(t);float f=smoothstep(0.,1.,fract(t));
   vec3 c0=uPal[i&3],c1=uPal[(i+1)&3];return sqrt(mix(c0*c0,c1*c1,f));}
@@ -35,12 +35,12 @@ void main(){
 }`;
 const POINT_F = `#version 300 es
 precision highp float; in vec3 vC; in float vA; out vec4 o;
-void main(){float r=length(gl_PointCoord*2.-1.);if(r>1.)discard;o=vec4(vC,vA*(1.-smoothstep(.7,1.,r)));}`;
+void main(){float r=length(gl_PointCoord*2.-1.);float a=vA*(1.-smoothstep(.7,1.,r));if(r>1.||a<.04)discard;o=vec4(vC,a);}`;
 const LINK_V = `${COMMON}
 out float vA;
 void main(){
   int k=gl_VertexID>>1, lo=((k>>uTarget)<<(uTarget+1))|(k&((1<<uTarget)-1)), id=(gl_VertexID&1)==0?lo:lo|(1<<uTarget); float d;
-  gl_Position=project(id,d); vec2 a=amp(lo),b=amp(lo|(1<<uTarget)); vA=.22*min(1.,sqrt(min(dot(a,a),dot(b,b))/uPmax)*2.);
+  gl_Position=project(id,d); vec2 a=amp(lo),b=amp(lo|(1<<uTarget)); vA=.7*min(1.,sqrt(min(dot(a,a),dot(b,b))/uPmax)*2.);
 }`;
 const LINK_F = `#version 300 es
 precision highp float; in float vA; out vec4 o; void main(){o=vec4(.9,.93,.91,vA);}`;
@@ -183,20 +183,28 @@ export function createField(canvas, opts = {}) {
     const g = /** @type {WebGL2RenderingContext} */ (gl);
     g.viewport(0, 0, w, h);
     g.clearColor(0, 0, 0, 0);
-    g.clear(g.COLOR_BUFFER_BIT);
+    g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
     if (!gpu || !to) return;
     const bits = axisBits(shown);
     const maxBits = Math.max(bits.bx, bits.by, bits.bz);
     const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
-    const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.85;
+    const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.6;
     const pmax = pmaxA + (pmaxB - pmaxA) * ease(t);
     g.enable(g.BLEND);
-    g.blendFunc(g.SRC_ALPHA, g.ONE);
+    g.blendFuncSeparate(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA, g.ONE, g.ONE_MINUS_SRC_ALPHA);
     for (const [prog, count, mode] of /** @type {const} */ ([
-      [gpu.links, target >= 0 ? 2 ** (shown - 1) * 2 : 0, g.LINES],
       [gpu.points, 2 ** shown, g.POINTS],
+      [gpu.links, target >= 0 ? 2 ** (shown - 1) * 2 : 0, g.LINES],
     ])) {
       if (!count) continue;
+      // links go on top, without touching depth; points are depth-tested so near ones cover far ones
+      if (mode === g.POINTS) {
+        g.enable(g.DEPTH_TEST);
+        g.depthMask(true);
+      } else {
+        g.disable(g.DEPTH_TEST);
+        g.depthMask(false);
+      }
       g.useProgram(prog);
       const u = (/** @type {string} */ k) => g.getUniformLocation(prog, k);
       for (const i of [0, 1]) {
@@ -217,6 +225,8 @@ export function createField(canvas, opts = {}) {
       g.drawArrays(mode, 0, count);
     }
     g.disable(g.BLEND);
+    g.disable(g.DEPTH_TEST);
+    g.depthMask(true);
   }
 
   function frame(/** @type {number} */ now) {
