@@ -4,7 +4,64 @@ This is the plan for the next round of the web page, from the v3 brief in #46. A
 
 The page stays plain HTML, CSS and ES modules with `// @ts-check` and JSDoc: no framework, build step, bundler, runtime dependency or CDN. Charts are hand-drawn SVG or canvas.
 
-**Contents:** [Layout and views](#layout-and-views) · [Module map](#module-map) · [Data flow](#data-flow) · [Timing](#timing) · [Results by size](#results-by-size) · [Compare view](#compare-view) · [Fusion](#fusion) · [States](#states) · [Engine hooks](#engine-hooks) · [Story page](#story-page) · [Phases and tickets](#phases-and-tickets) · [Open questions](#open-questions)
+> **UI v5 replaces this look.** The owner picked a new direction in #103, and [UI v5: phase field](#ui-v5-phase-field) has its rules. The rest of this file describes the page that is live until #111 switches it. Its rules on timing, results by size, pairing and states apply to v5 too.
+
+**Contents:** [UI v5: phase field](#ui-v5-phase-field) · [Layout and views](#layout-and-views) · [Module map](#module-map) · [Data flow](#data-flow) · [Timing](#timing) · [Results by size](#results-by-size) · [Compare view](#compare-view) · [Fusion](#fusion) · [States](#states) · [Engine hooks](#engine-hooks) · [Story page](#story-page) · [Phases and tickets](#phases-and-tickets) · [Open questions](#open-questions)
+
+## UI v5: phase field
+
+One page, drawn around a real quantum state: 17 qubits as a cube of 131,072 points, with the circuit that made it and the interference between its amplitudes behind it. The prototype is [`web/assets/mockup/v5/`](../../web/assets/mockup/v5/index.html). It is a reference: where a ticket or this section differs from it, they win.
+
+The new page is built at `web/next.html`, which nothing links to, and becomes `index.html` in #111.
+
+### v5 page outline
+
+| Section | Ground | What it holds | Ticket |
+|---|---|---|---|
+| `#top` | dark | The state, five gate buttons, a readout and the colour legend | #107 |
+| `#how` | dark | "Each qubit doubles it" and "A gate swaps partners" | #108 |
+| `#run` | pale | The simulator: circuit, settings, timing and results | #109 |
+| `#speed` | pale | CUDA medians, the reader's own GPU beside them, and fusion | #110 |
+
+### v5 visual rules
+
+- **A bright colour always means phase.** Phase 0 is `#FFB52E`, π/2 is `#FF4F64`, π is `#4C7DFF` and 3π/2 is `#1FD6A4`, blended in between. Buttons, links, states and charts don't use them. Two exceptions: the focus ring on the dark ground is `#FFB52E`, and the brand mark and the closing rule show the whole phase circle.
+- **Grounds and text:**
+
+  | Role | Dark half | Pale half |
+  |---|---|---|
+  | Ground | `#06161C` | `#DCE7E3` |
+  | Raised surface | `#0E2830` | `#C6D5D0` |
+  | Text | `#E6EEE9` (15.6:1) | `#06161C` (14.6:1) |
+  | Quiet text | `#9CB4B4` (8.4:1) | `#3A5058` (6.7:1) |
+  | Control border | `#5D828B` (4.4:1) | `#06161C` |
+  | Focus ring | `#FFB52E` (10.4:1) | `#06161C` |
+
+  The prototype's button border, `#2B4A53`, is only 1.9:1 on the dark ground. Use it for decoration at most. On the pale ground the phase colours are between 1.4:1 and 2.9:1, so nothing there may depend on them.
+- **Light and dark mode** look the same. The page itself goes from dark to pale.
+- **Type:** `Anybody` for headlines (weight 800, width 108 to 118), `Instrument Sans` for text, `Martian Mono` for numbers, readouts and QASM, with `font-variant-numeric: tabular-nums`. All three are variable fonts, self-hosted in `web/assets/fonts/`. Set the width with `font-stretch` or the `wdth` axis.
+- **Shape:** corner radius at most 8 px. No shadows except on popovers.
+- **Top bar:** it never lies over text without a ground of its own. In the prototype it is see-through on the pale half, and headings scroll into the brand.
+- **Every moving or decorative thing shows something true about the state on screen.** If it can't be traced to an amplitude, a gate, a qubit or what the reader just did, it goes.
+- **Motion:** native scrolling only. With `prefers-reduced-motion: reduce`, nothing moves, and each chapter is a still picture with the same facts.
+- **Reading comes first:** the background dims behind text and controls, and stays away from forms and charts.
+- **Speed:** 10 ms of GPU time per frame at 2560×1600 on integrated graphics, for everything drawn on the canvas. Nothing is drawn during a timed repetition.
+- **Now allowed:** a hero, motion that shows the state or answers the reader, and soft light in the phase colours.
+- **Avoid list:** glass, feature cards, pill buttons, emoji, count-up numbers, fade-ins on scroll, shimmer skeletons, stock quantum imagery (atoms, orbits, Schrödinger's cat), fake social proof, hype words, and taking over the scroll. Every v5 UI PR is checked against it.
+- **Other people's work:** ideas are fine, code is not. React Bits, for one, doesn't allow its components to be redistributed or ported. Nothing in this repo is copied from a component library.
+- **Copy** says what was measured, on what hardware, and how many times. A sentence about growth has to be true for the numbers plotted beside it.
+
+### v5 module map
+
+| Path | What it does | Owner | Ticket |
+|---|---|---|---|
+| `web/next.html`, `web/next.css` | Page shell, tokens, top bar and sections | Antigravity | #104 |
+| `web/src/field/layout.js` | Pure maths: index to position, partner of an index, phase to colour | Claude Code | #105 |
+| `web/src/field/cube.js` | The state as points (WebGL2), and the interface the page uses | Claude Code | #105 |
+| `web/src/field/backdrop.js` | Waves, circuit wires and blurred points | Claude Code | #106 |
+| `web/src/ui/**` | Gate buttons, chapters, runner and speed section, on top of the existing `session.js`, `store.js` and view modules | Antigravity | #107 to #110 |
+
+`web/src/field/` draws what it is given and never calls the engine. The page runs circuits through `web/src/engine/api.js` and passes on `RunResult.amplitudes` and the gate list.
 
 ## Layout and views
 
