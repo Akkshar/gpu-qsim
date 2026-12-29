@@ -1,8 +1,9 @@
 // @ts-check
-// Live hero for web/next.html: connects the five gate buttons to createEngine() and web/src/field/.
+// Live hero and scroll chapters for web/next.html: connects the five gate buttons, the two scroll
+// chapters, the target-qubit slider and the pale-half transition to createEngine() and web/src/field/.
 // Starts once, after the first paint. Nothing else runs on load.
 
-import { createEngine, DeviceLostError } from '../engine/api.js';
+import { createEngine, DeviceLostError, OPT_IN_QUBITS } from '../engine/api.js';
 import { MAX_FIELD_QUBITS } from '../field/layout.js';
 import { createField } from '../field/cube.js';
 import {
@@ -11,21 +12,48 @@ import {
   formatCircuitReadout,
   formatMeasureReadout,
 } from './hero-circuits.js';
+import { doublingCopy, mix, partnerCopy, sceneForScroll, smoothstep } from './chapters.js';
 
 /** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('./hero-circuits.js').CircuitId} CircuitId */
 
+const MAX_DOUBLING_QUBITS = OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1];
+const reducedMq = matchMedia('(prefers-reduced-motion: reduce)');
+const mobileMq = matchMedia('(max-width: 820px)');
+
 const canvas = /** @type {HTMLCanvasElement | null} */ (document.getElementById('field'));
+const barEl = document.querySelector('.bar');
+const paleEl = document.querySelector('.pale');
 const logEl = /** @type {HTMLElement | null} */ (document.getElementById('hero-log'));
 const qubitsEl = document.getElementById('hero-qubits');
 const ampsEl = document.getElementById('hero-amps');
 const buttons = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[data-op]')]);
+
+const dnEl = document.getElementById('dn');
+const dcountEl = document.getElementById('dcount');
+const dbytesEl = document.getElementById('dbytes');
+const dnoteEl = document.getElementById('dnote');
+const kInput = /** @type {HTMLInputElement | null} */ (document.getElementById('k'));
+const kValEl = document.getElementById('kval');
+const kStrideEl = document.getElementById('kstride');
+const kBytesEl = document.getElementById('kbytes');
+const kPairsEl = document.getElementById('kpairs');
+const kAnnounceEl = document.getElementById('k-announce');
+const plateEl = document.getElementById('plate');
 
 const forceCpu = new URLSearchParams(location.search).has('cpu');
 /** @type {Engine | null} */
 let engine = null;
 /** @type {string} */
 let fieldNote = '';
+let fieldQubits = MAX_FIELD_QUBITS;
+let targetK = kInput ? Number(kInput.value) || 5 : 5;
+let lastDoublingN = -1;
+/** @type {{ amps: Float32Array, n: number } | null} */
+let chapterState = null;
+/** @type {{ amps: Float32Array, n: number, sparse: boolean } | null} */
+let heroState = null;
+let showingChapterState = false;
 
 /** @param {string} message @param {boolean} [isError] */
 function setLog(message, isError = false) {
@@ -42,10 +70,29 @@ function setPressed(activeId) {
   }
 }
 
+/** @param {boolean} [announce] */
+function updatePartnerReadout(announce = false) {
+  const info = partnerCopy(targetK, fieldQubits);
+  targetK = info.k;
+  if (kInput) {
+    kInput.max = String(info.maxK);
+    kInput.value = String(info.k);
+    kInput.setAttribute('aria-valuetext', info.announcement);
+  }
+  if (kValEl) kValEl.textContent = info.valueText;
+  if (kStrideEl) kStrideEl.textContent = info.strideText;
+  if (kBytesEl) kBytesEl.textContent = info.bytesText;
+  if (kPairsEl) kPairsEl.textContent = info.pairsText;
+  if (announce && kAnnounceEl) kAnnounceEl.textContent = info.announcement;
+}
+
 /** @param {number} n */
 function syncHeroCounts(n) {
+  fieldQubits = n;
   if (qubitsEl) qubitsEl.textContent = String(n);
   if (ampsEl) ampsEl.textContent = (2 ** n).toLocaleString('en');
+  updatePartnerReadout(false);
+  lastDoublingN = -1;
 }
 
 const field = canvas
@@ -56,22 +103,123 @@ const field = canvas
     })
   : null;
 
-const quietSelectors = ['.bar', '.hero-copy', '.legend', '#doubling .chapter-copy', '#pairs .chapter-copy'];
-let quietRaf = 0;
-function updateQuiet() {
-  quietRaf = 0;
+const darkQuiet = ['.bar', '.hero-copy', '.legend', '#doubling .count', '#doubling .note', '#pairs .note'];
+const paleQuiet = ['.bar', '.pale-section .section-head', '.pale-section .section-grid', '.footer'];
+
+/** Measure bounding boxes of page sections relative to document top. */
+function measureSections() {
+  const y = window.scrollY;
+  const read = (/** @type {string} */ sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return { top: 0, h: 0 };
+    const r = el.getBoundingClientRect();
+    return { top: r.top + y, h: r.height };
+  };
+  return {
+    hero: read('.hero'),
+    doubling: read('#doubling'),
+    pairs: read('#pairs'),
+    open: read('#open'),
+    pale: read('.pale'),
+  };
+}
+
+/** @param {boolean} isPale */
+function updateQuiet(isPale) {
   if (!field) return;
-  const rects = quietSelectors
-    .map((sel) => document.querySelector(sel)?.getBoundingClientRect())
-    .filter((r) => r != null && r.width > 0 && r.height > 0)
+  const rects = (isPale ? paleQuiet : darkQuiet)
+    .flatMap((sel) => [...document.querySelectorAll(sel)].map((el) => el.getBoundingClientRect()))
+    .filter((r) => r.width > 0 && r.height > 0)
     .map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
   field.setQuiet(rects);
-  // beside the text on a wide page, above it on a phone
-  if (matchMedia('(max-width: 820px)').matches) field.setPlace(0, 0.42, 1.05);
-  else field.setPlace(0.46, 0.04, 0.8);
 }
-function scheduleQuiet() {
-  if (!quietRaf) quietRaf = requestAnimationFrame(updateQuiet);
+
+/** Ensure the cube uses a dense state during chapters and restores the hero state on #top.
+ * @param {import('./chapters.js').SceneMode} mode */
+function syncFieldStateForMode(mode) {
+  if (!field || !heroState || !chapterState) return;
+  const inChapter = mode === 'doubling' || mode === 'pairs' || mode === 'open';
+  if (inChapter && heroState.sparse && !showingChapterState) {
+    showingChapterState = true;
+    field.setState(chapterState.amps, chapterState.n);
+  } else if (mode === 'hero' && showingChapterState) {
+    showingChapterState = false;
+    field.setState(heroState.amps, heroState.n);
+  }
+}
+
+function applyScroll() {
+  const reduced = reducedMq.matches;
+  const mobile = mobileMq.matches;
+  const s = sceneForScroll({
+    scrollY: window.scrollY,
+    viewH: window.innerHeight,
+    reduced,
+    sections: measureSections(),
+    fieldQubits,
+    maxDoublingQubits: MAX_DOUBLING_QUBITS,
+    k: targetK,
+  });
+
+  if (s.shownQubits !== lastDoublingN) {
+    lastDoublingN = s.shownQubits;
+    const copy = doublingCopy(s.shownQubits, fieldQubits, MAX_DOUBLING_QUBITS);
+    if (dnEl) dnEl.textContent = copy.qubitsLabel;
+    if (dcountEl) dcountEl.textContent = copy.countText;
+    if (dbytesEl) dbytesEl.textContent = copy.bytesText;
+    if (dnoteEl) dnoteEl.textContent = copy.noteText;
+  }
+
+  barEl?.classList.toggle('is-pale', s.paleBar);
+  const livePale = s.paleActive && field?.status === 'ready';
+  document.documentElement.classList.toggle('is-pale', livePale);
+  document.body.classList.toggle('is-pale', livePale);
+  canvas?.classList.toggle('is-pale', livePale);
+  paleEl?.classList.toggle('is-live', livePale);
+
+  if (plateEl) {
+    if (reduced) {
+      plateEl.style.clipPath = '';
+      plateEl.style.opacity = '';
+      plateEl.classList.remove('is-clear');
+      plateEl.classList.add('is-visible');
+    } else {
+      const yInset = mix(18, 0, smoothstep(0.35, 1, s.plateOpen));
+      const xInset = mix(49.6, 0, s.plateOpen);
+      plateEl.style.clipPath = `inset(${yInset}% ${xInset}%)`;
+      plateEl.style.opacity = String(s.plateOpacity);
+      plateEl.style.setProperty('--plate-w', mix(54, 128, s.plateOpen).toFixed(1));
+      plateEl.classList.toggle('is-visible', s.plateOpacity > 0.005);
+      plateEl.classList.toggle('is-clear', livePale);
+    }
+  }
+
+  if (field) {
+    syncFieldStateForMode(s.mode);
+    field.setScroll(s.scroll);
+    field.setGates(s.gates);
+    field.setLight(s.light);
+    if (s.mode === 'doubling') {
+      field.setWires(s.wires);
+      field.setPartners(null, s.cubeQubits);
+    } else {
+      field.setWires(null);
+      field.setPartners(s.target, s.cubeQubits);
+    }
+    if (mobile) {
+      const y = s.mode === 'pairs' ? 0.42 : s.mode === 'doubling' ? 0.36 : 0.42;
+      const size = s.mode === 'pairs' ? 0.72 : s.mode === 'doubling' ? 0.88 : 1.05;
+      field.setPlace(0, y, size);
+    } else {
+      field.setPlace(s.mode === 'pairs' ? 0.44 : 0.46, 0.04, s.mode === 'pairs' ? 0.72 : 0.8);
+    }
+    updateQuiet(livePale);
+  }
+}
+
+let scrollRaf = 0;
+function scheduleScroll() {
+  if (!scrollRaf) scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; applyScroll(); });
 }
 
 /** Ensure we have a live engine (re-creating automatically after device loss). @returns {Promise<Engine>} */
@@ -80,6 +228,7 @@ async function ensureEngine() {
     engine?.dispose();
     engine = await createEngine(forceCpu ? { prefer: 'cpu' } : undefined);
     syncHeroCounts(Math.min(MAX_FIELD_QUBITS, engine.info.maxReadbackQubits));
+    applyScroll();
   }
   return engine;
 }
@@ -95,28 +244,36 @@ const runner = createHeroRunner({
     return Math.min(MAX_FIELD_QUBITS, eng.info.maxReadbackQubits);
   },
   onCommit(commit) {
-    // Commit wires, state/collapse, button state and readout synchronously so they never diverge.
     if (commit.kind === 'circuit') {
-      field?.setCircuit(commit.gates, commit.circuit.numQubits);
-      field?.setState(commit.amplitudes, commit.circuit.numQubits);
+      const n = commit.circuit.numQubits;
+      if (!chapterState || commit.id === 'qft') chapterState = { amps: commit.amplitudes, n };
+      heroState = { amps: commit.amplitudes, n, sparse: commit.id === 'ghz' };
+      showingChapterState = false;
+      field?.setCircuit(commit.gates, n);
+      field?.setState(commit.amplitudes, n);
       setPressed(commit.id);
       setLog(
         formatCircuitReadout({
           id: commit.id,
-          numQubits: commit.circuit.numQubits,
+          numQubits: n,
           gateCount: commit.circuit.ops.length,
           totalMs: commit.result.timings.totalMs,
           backend: backendLabel(commit.info, forceCpu),
         }),
       );
     } else {
-      field?.setCircuit(commit.gates, commit.circuit.numQubits);
+      const n = commit.circuit.numQubits;
+      const basis = new Float32Array(2 * 2 ** n);
+      basis[2 * commit.outcomeIndex] = 1;
+      heroState = { amps: basis, n, sparse: true };
+      showingChapterState = false;
+      field?.setCircuit(commit.gates, n);
       field?.collapse(commit.outcomeIndex);
       setPressed(null);
       setLog(
         formatMeasureReadout({
           index: commit.outcomeIndex,
-          numQubits: commit.circuit.numQubits,
+          numQubits: n,
           probability: commit.probability,
           gateCount: commit.circuit.ops.length,
           totalMs: commit.result.timings.totalMs,
@@ -125,7 +282,7 @@ const runner = createHeroRunner({
         }),
       );
     }
-    scheduleQuiet();
+    applyScroll();
   },
   onError(err) {
     if (err instanceof DeviceLostError || (err instanceof Error && err.name === 'DeviceLostError')) {
@@ -144,17 +301,27 @@ for (const btn of buttons) {
   });
 }
 
-window.addEventListener('resize', scheduleQuiet, { passive: true });
-window.addEventListener('scroll', scheduleQuiet, { passive: true });
+kInput?.addEventListener('input', () => {
+  targetK = Number(kInput.value) || 0;
+  updatePartnerReadout(true);
+  applyScroll();
+});
+
+reducedMq.addEventListener('change', applyScroll);
+window.addEventListener('resize', scheduleScroll, { passive: true });
+window.addEventListener('scroll', () => applyScroll(), { passive: true });
+window.addEventListener('hashchange', () => applyScroll(), { passive: true });
 window.addEventListener('pagehide', () => {
   field?.dispose();
   engine?.dispose();
 });
 
-// Start once after the first paint. Nothing else runs on load.
+// Populate initial readouts synchronously from api.js, then start the first hero run after paint.
+updatePartnerReadout(false);
+applyScroll();
 requestAnimationFrame(() => {
   requestAnimationFrame(() => {
-    updateQuiet();
+    applyScroll();
     runner.enqueue({ kind: 'circuit', id: 'qft' });
   });
 });

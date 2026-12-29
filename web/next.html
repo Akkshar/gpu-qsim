@@ -59,42 +59,56 @@
       <section id="how" class="how" aria-labelledby="how-title">
         <h2 id="how-title" class="vh">How it works</h2>
 
-        <article id="doubling" class="chapter">
-          <div class="chapter-copy">
-            <p class="kicker mono">Chapter 1</p>
-            <h3>Each qubit doubles it</h3>
-            <p>
-              A quantum state vector holds one complex amplitude for every basis state. Zero qubits need one amplitude; each new qubit doubles the count and
-              doubles the memory required at single precision.
-            </p>
-            <p class="chapter-note">
-              The live field draws 17 qubits so laptops can render every point smoothly. The simulator scales higher, up to the memory limit your browser
-              reports for your GPU.
-            </p>
-          </div>
-          <div class="chapter-scale mono" aria-label="Growth summary">
-            <span class="scale-figure">2<sup>n</sup></span>
-            <span class="scale-caption">complex64 amplitudes · 8 bytes each</span>
+        <article id="doubling" class="long" aria-labelledby="doubling-title">
+          <div class="pin">
+            <div class="count">
+              <p id="dn" class="mono">0 qubits</p>
+              <p id="dcount" class="huge mono">1</p>
+              <p id="dbytes" class="mono">8 B at single precision</p>
+            </div>
+            <div class="note">
+              <p class="kicker mono">Chapter 1</p>
+              <h3 id="doubling-title">Each qubit doubles it</h3>
+              <p id="dnote">One amplitude. Keep scrolling to add qubits.</p>
+            </div>
           </div>
         </article>
 
-        <article id="pairs" class="chapter">
-          <div class="chapter-copy">
-            <p class="kicker mono">Chapter 2</p>
-            <h3>A gate swaps partners</h3>
-            <p>
-              A single-qubit gate on qubit <em>k</em> pairs every amplitude with the one 2<sup><em>k</em></sup> places away in the state vector. Low qubits
-              update close neighbours; high qubits pair amplitudes far apart, so the GPU reaches further through memory to apply the same gate.
-            </p>
-            <p class="chapter-note">
-              In Qiskit qubit ordering, qubit 0 is the least significant bit of the state index, so its partner stride is 1 amplitude.
-            </p>
-          </div>
-          <div class="chapter-scale mono" aria-label="Stride formula">
-            <span class="scale-figure">2<sup>k</sup></span>
-            <span class="scale-caption">amplitude stride for target qubit k</span>
+        <article id="pairs" class="long" aria-labelledby="pairs-title">
+          <div class="pin">
+            <div class="note wide">
+              <p class="kicker mono">Chapter 2</p>
+              <h3 id="pairs-title">A gate swaps partners</h3>
+              <p>
+                A gate on qubit <em>k</em> pairs every amplitude with the one 2<sup><em>k</em></sup> places away. Low qubits have close partners. High qubits
+                have partners far apart, so the GPU has to reach further to apply the same gate. The bright wire is your target.
+              </p>
+              <label class="k-label" for="k">Target qubit <b id="kval" class="mono">5</b></label>
+              <input id="k" type="range" min="0" max="16" value="5" aria-describedby="k-readout" />
+              <output id="k-announce" class="vh" aria-live="polite" aria-atomic="true"></output>
+              <dl id="k-readout" class="k-stats mono">
+                <div>
+                  <dt>Stride</dt>
+                  <dd id="kstride">—</dd>
+                </div>
+                <div>
+                  <dt>Apart in memory</dt>
+                  <dd id="kbytes">—</dd>
+                </div>
+                <div>
+                  <dt>Pairs</dt>
+                  <dd id="kpairs">—</dd>
+                </div>
+              </dl>
+            </div>
           </div>
         </article>
+      </section>
+
+      <section id="open" class="long open" aria-hidden="true">
+        <div class="pin">
+          <div id="plate" class="plate"><span>Run it</span></div>
+        </div>
       </section>
 
       <div class="pale">
