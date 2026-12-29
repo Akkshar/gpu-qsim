@@ -326,7 +326,7 @@ h3 { font-size: var(--text-h3); line-height: 1.08; font-stretch: 110%; font-vari
   .bar { min-height: 56px; padding: var(--space-1) var(--pad-x); gap: var(--space-2); }
   .bar nav .nav-secondary { display: none; }
   .bar nav { gap: 16px; font-size: 14px; }
-  .hero { min-height: auto; padding: calc(56px + var(--space-2)) var(--pad-x) var(--space-3); flex-direction: column; align-items: flex-start; gap: 0; }
+  .hero { min-height: auto; padding: 47svh var(--pad-x) var(--space-3); flex-direction: column; align-items: flex-start; gap: 0; }
   .hero-copy { max-width: none; width: 100%; padding: var(--space-2); border-radius: var(--radius) var(--radius) 0 0; }
   .hero-copy p { margin-top: var(--space-2); font-size: 16px; line-height: 1.45; }
   .gates { margin-top: var(--space-2); }

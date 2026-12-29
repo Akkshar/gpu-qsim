@@ -16,14 +16,14 @@ const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 const COMMON = `#version 300 es
 precision highp float; precision highp int;
 uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit, uCount; uniform int uPass;
-uniform ivec4 uBits; uniform vec3 uCam; uniform vec3 uPal[4]; uniform int uTarget;
+uniform ivec4 uBits; uniform vec2 uShift; uniform vec3 uCam; uniform vec3 uPal[4]; uniform int uTarget;
 vec2 amp(int id){ivec2 q=ivec2(id&511,id>>9);return mix(texelFetch(uA,q,0).xy,texelFetch(uB,q,0).xy,uT);}
 vec3 cell(int id){return vec3(id&((1<<uBits.x)-1),(id>>uBits.x)&((1<<uBits.y)-1),id>>(uBits.x+uBits.y));}
 vec4 project(int id,out float depth){
   float half_=float(1<<uBits.w)*.5; vec3 p=(cell(id)+.5-vec3(1<<uBits.x,1<<uBits.y,1<<uBits.z)*.5)/half_;
   float cy=cos(uCam.x),sy=sin(uCam.x),cp=cos(uCam.y),sp=sin(uCam.y);
   p=vec3(cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z); p=vec3(p.x,cp*p.y-sp*p.z,sp*p.y+cp*p.z);
-  depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(s.x/uAspect,s.y,-p.z*.5,1.);
+  depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(vec2(s.x/uAspect,s.y)+uShift,-p.z*.5,1.);
 }
 vec3 pal(vec2 a){float t=fract(atan(a.y,a.x)/6.2831853)*4.;int i=int(t);float f=smoothstep(0.,1.,fract(t));
   vec3 c0=uPal[i&3],c1=uPal[(i+1)&3];return sqrt(mix(c0*c0,c1*c1,f));}
@@ -78,6 +78,7 @@ function program(gl, vs, fs) {
  *    setState(amplitudes: Float32Array, numQubits: number): void,
  *    collapse(index: number): void,
  *    setScroll(t: number): void,
+ *    setPlace(x: number, y: number, size?: number): void,
  *    setPartners(target: number | null, qubitsShown?: number): void,
  *    setCircuit(gates: import('./backdrop.js').Gate[], numQubits: number): void,
  *    setQuiet(rects: { left: number, right: number, top: number, bottom: number }[]): void,
@@ -97,7 +98,7 @@ function program(gl, vs, fs) {
 export function createField(canvas, opts = {}) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, preserveDrawingBuffer: false });
   /** @type {Field} */
-  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPartners() {}, setCircuit() {}, setQuiet() {}, setLight() {}, pause() {}, resume() {}, dispose() {},
+  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPlace() {}, setPartners() {}, setCircuit() {}, setQuiet() {}, setLight() {}, pause() {}, resume() {}, dispose() {},
     measureFrames: async () => ({ msPerFrame: NaN, width: 0, height: 0 }) };
   const setStatus = (/** @type {FieldStatus} */ s, /** @type {string} */ r) => {
     field.status = s;
@@ -117,6 +118,7 @@ export function createField(canvas, opts = {}) {
   /** @type {{ gates: import('./backdrop.js').Gate[], n: number } | null} */ let circuit = null;
   /** @type {{ left: number, right: number, top: number, bottom: number }[]} */ let quiet = [];
   let light = 0, headT = 0, lastRipple = [-1e9, -1e9];
+  let place = { x: 0, y: 0, size: 1 };
   let n = 0, queuedN = 0, shown = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
   let yaw = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
   let running = true, dirty = true, raf = 0, last = 0, disposed = false;
@@ -225,7 +227,7 @@ export function createField(canvas, opts = {}) {
     const cur = gpu;
     const bits = axisBits(shown);
     const maxBits = Math.max(bits.bx, bits.by, bits.bz);
-    const aspect = w / h, fit = Math.min(1, aspect), dist = 3.6;
+    const aspect = w / h, fit = Math.min(1, aspect) * place.size, dist = 3.6;
     const spacingPx = (2 / 2 ** maxBits) * ((2.2 / (dist - 0.4)) * fit * (h / 2)) * 0.4;
     const pmax = pmaxA + (pmaxB - pmaxA) * ease(t);
     const cam = /** @type {[number, number, number]} */ ([yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist]);
@@ -237,7 +239,7 @@ export function createField(canvas, opts = {}) {
     if (back) {
       back.setSources(picks.slice(0, MAX_SOURCES).filter((p) => p.index < 2 ** shown).map((p) => {
         const [x, y] = projectIndex(p.index, shown, cam, fit);
-        return { x, y, phase: p.phase };
+        return { x: x + place.x * aspect, y: y + place.y, phase: p.phase };
       }));
       back.setQuiet(quiet, innerWidth, innerHeight);
       back.back(scene, frozen);
@@ -276,6 +278,7 @@ export function createField(canvas, opts = {}) {
       g.uniform1f(u('uSize'), spacingPx);
       g.uniform1f(u('uDpr'), dpr);
       g.uniform1f(u('uFit'), fit);
+      g.uniform2f(u('uShift'), place.x, place.y);
       g.uniform1f(u('uCount'), 2 ** n);
       g.uniform1i(u('uPass'), pass);
       g.uniform4i(u('uBits'), bits.bx, bits.by, bits.bz, maxBits);
@@ -385,6 +388,12 @@ export function createField(canvas, opts = {}) {
     },
     setScroll(/** @type {number} */ s) {
       scroll = Math.min(1, Math.max(0, s));
+      dirty = true;
+      schedule();
+    },
+    // where the cube's centre sits, from -1 to 1 across the canvas (y up), and its size (1 is the default)
+    setPlace(/** @type {number} */ x, /** @type {number} */ y, size = 1) {
+      place = { x, y, size };
       dirty = true;
       schedule();
     },

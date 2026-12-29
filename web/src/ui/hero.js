@@ -66,6 +66,9 @@ function updateQuiet() {
     .filter((r) => r != null && r.width > 0 && r.height > 0)
     .map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
   field.setQuiet(rects);
+  // beside the text on a wide page, above it on a phone
+  if (matchMedia('(max-width: 820px)').matches) field.setPlace(0, 0.42, 1.05);
+  else field.setPlace(0.46, 0.04, 0.8);
 }
 function scheduleQuiet() {
   if (!quietRaf) quietRaf = requestAnimationFrame(updateQuiet);
