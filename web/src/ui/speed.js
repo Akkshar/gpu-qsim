@@ -29,6 +29,22 @@ export const SERIES_STYLE = {
 const LABEL_MIN_GAP = 18;
 const LABEL_CHAR_WIDTH = 8.8;
 
+export const CHART_MIN_WIDTH = 372;
+export const CHART_MAX_WIDTH = 960;
+export const CHART_WIDE_MIN_WIDTH = 700;
+
+/** Pick the SVG drawing size and layout from the chart box width in CSS pixels.
+ *  Falls back to the wide drawing when width reads as 0 (or is not positive/finite).
+ *  @param {number} availableWidth @returns {{ width: number, height: number, compact: boolean }} */
+export function speedChartLayout(availableWidth) {
+  const rounded = Number.isFinite(availableWidth) && availableWidth > 0
+    ? Math.round(availableWidth)
+    : CHART_MAX_WIDTH;
+  const width = Math.max(CHART_MIN_WIDTH, Math.min(CHART_MAX_WIDTH, rounded));
+  const compact = width < CHART_WIDE_MIN_WIDTH;
+  return { width, height: compact ? 320 : 410, compact };
+}
+
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
   const el = document.getElementById(id);
@@ -235,10 +251,11 @@ export function layoutSeriesLabels(labels, { minY, minGap = LABEL_MIN_GAP }) {
 
 /** Render the log-scale SVG chart with CUDA `qsim` and optional WebGPU series.
  *  @param {SVGElement} svg
- *  @param {{ cuda: ChartSeries[], user: ChartSeries[], compact: boolean, adapter?: string }} opts */
-export function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
-  const width = compact ? 372 : 940;
-  const height = compact ? 320 : 410;
+ *  @param {{ cuda: ChartSeries[], user: ChartSeries[], width?: number, compact?: boolean, adapter?: string }} opts */
+export function renderSpeedChart(svg, { cuda, user, width: requestedWidth, compact: requestedCompact, adapter }) {
+  const { width, height, compact } = requestedWidth !== undefined
+    ? speedChartLayout(requestedWidth)
+    : { width: requestedCompact ? CHART_MIN_WIDTH : 940, height: requestedCompact ? 320 : 410, compact: Boolean(requestedCompact) };
   const padL = compact ? 66 : 68;
   const padR = compact ? 20 : 210;
   const padT = 22;
@@ -322,7 +339,7 @@ export function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
     const lastX = xOf(last.n);
     const estW = text.length * LABEL_CHAR_WIDTH;
     const atRightEdge = last.n === domain.xMax;
-    const fitsRight = lastX + 10 + estW <= width - 6;
+    const fitsRight = lastX + 10 + estW <= width - padR - 4;
     endLabels.push({
       x: atRightEdge ? width - padR + 14 : (fitsRight ? lastX + 10 : lastX - 10),
       y: yOf(last.ms) + 4,
@@ -428,9 +445,10 @@ export function createSpeedSection(deps) {
   const fusion = buildFusionCopy();
   const cudaSeries = cudaUnfusedSeries();
   const chartSvg = /** @type {SVGElement} */ (/** @type {unknown} */ (byId('speed-chart')));
+  const chartScrollEl = chartSvg.parentElement;
+  if (!chartScrollEl) throw new Error('Missing scroll container for #speed-chart');
   const legendEl = byId('speed-legend');
   const chartNoteEl = byId('speed-chart-note');
-  const mobileMq = matchMedia('(max-width: 820px)');
 
   byId('speed-title').textContent = copy.headline;
   byId('speed-lead').textContent = copy.lead;
@@ -443,17 +461,30 @@ export function createSpeedSection(deps) {
   let userRows = [];
   /** @type {string} */
   let currentAdapter = '';
+  let lastChartWidth = 0;
 
-  const redrawChart = () => {
+  const redrawChart = (width = speedChartLayout(chartScrollEl.clientWidth).width) => {
+    lastChartWidth = width;
     const userSeries = userUnfusedSeries(userRows);
-    renderSpeedChart(chartSvg, { cuda: cudaSeries, user: userSeries, compact: mobileMq.matches, adapter: currentAdapter });
+    renderSpeedChart(chartSvg, { cuda: cudaSeries, user: userSeries, width, adapter: currentAdapter });
     renderSpeedLegend(legendEl, cudaSeries, userSeries.length > 0);
     chartNoteEl.textContent = userSeries.length > 0
       ? `Hollow shapes show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
       : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow shapes on this chart.`;
   };
 
-  mobileMq.addEventListener('change', redrawChart);
+  const handleChartResize = () => {
+    const { width } = speedChartLayout(chartScrollEl.clientWidth);
+    if (width === lastChartWidth) return;
+    redrawChart(width);
+  };
+
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(handleChartResize);
+    ro.observe(chartScrollEl);
+  } else {
+    window.addEventListener('resize', handleChartResize);
+  }
   redrawChart();
 
   const compareView = createCompareView(
