@@ -113,7 +113,7 @@ const FULL_V = `${COMMON}out vec2 vP; void main(){vec2 c=vec2(gl_VertexID==1?3.:
 const GRID_F = `${COMMON}in vec2 vP; layout(location=0) out vec4 a; layout(location=1) out vec4 b;
 void main(){float g;vec2 w=warp(vP,g),gt,f=psi(w,gt);a=vec4(f,clamp(gt,-400.,400.));b=vec4(w.y-vP.y,g,keep(vP),1.);}`;
 /** @param {boolean} grid */
-const backF = (grid) => `${COMMON}${grid ? 'uniform sampler2D uA,uB;\n' : ''}in vec2 vP; out vec4 o; uniform vec2 uMid; uniform float uWave,uLight;
+const backF = (grid) => `${COMMON}${grid ? 'uniform sampler2D uA,uB;\n' : ''}in vec2 vP; out vec4 o; uniform vec2 uMid; uniform float uK,uKon,uWave,uLight;
 void main(){
   ${grid ? 'vec2 uv=vec2(vP.x/uAspect,vP.y)*.5+.5; vec4 A=texture(uA,uv),B=texture(uB,uv); float g=B.y,k=B.z,wy=vP.y+B.x; vec2 f=A.xy,gt=A.zw;' : 'float g; vec2 w=warp(vP,g),gt,f=psi(w,gt); float k=keep(vP),wy=w.y;'}
   float lv=length(gt)*4./TAU+1e-3,th=(dot(f,f)>1e-12?atan(f.y,f.x):0.)/TAU*4.;
@@ -124,9 +124,9 @@ void main(){
   float b=(mix(.34,.95,near)+g*1.1)*k*uWave;
   vec3 c=ground+pal(floor(th+.5)/4.)*line*b*.62+pal(th/4.)*(.045+.05*near+.10*g)*k*uWave*smoothstep(.05,.9,length(f));
   float jf=(1.-(wy-lift(f)))*.5*(uTot+1.)-1.,j=floor(jf+.5),d=abs(jf-j)/(.5*(uTot+1.))*uHalf,on=j<0.?0.:clamp(uWires-j,0.,1.);
-  float tr=vP.x<uHead?exp((vP.x-uHead)*2.2):0.;
-  float wl=(1.-smoothstep(.5*uDpr,.5*uDpr+1.,d))*on;
-  c=mix(c,mix(vec3(.30,.46,.50),vec3(.90,.93,.91),clamp(tr,0.,1.)),wl*clamp(.62+tr*.38,0.,1.)*k);
+  float tr=vP.x<uHead?exp((vP.x-uHead)*2.2):0., hit=(abs(j-uK)<.5?1.:0.)*uKon;
+  float wl=(1.-smoothstep((.5+hit*.8)*uDpr,(.5+hit*.8)*uDpr+1.,d))*on;
+  c=mix(c,mix(vec3(.30,.46,.50),vec3(.90,.93,.91),clamp(tr+hit,0.,1.)),wl*clamp((.62+tr*.38+hit)*mix(k,k*k,hit),0.,1.));
   o=vec4(c,1.);
 }`;
 // one quad per gate part (see PART)
@@ -178,8 +178,10 @@ function program(gl, vs, fs) {
   return { p, u: (/** @type {string} */ n) => (at.has(n) ? at.get(n) : (at.set(n, gl.getUniformLocation(p, n)), at.get(n))) };
 }
 
-/** @typedef {{ aspect: number, half: number, dpr: number, now: number, wires: number, yaw: number, pitch: number,
- *   head: number, gates: number, wave: number, light: number, floor: number }} Frame */
+/** `wires` is how many wires are drawn (0 to any count; the spacing stays that of at least MAX_FIELD_QUBITS wires).
+ * `k` is the wire to light up (-1 for none) and `kOn` how strongly (0..1); both are optional.
+ * @typedef {{ aspect: number, half: number, dpr: number, now: number, wires: number, yaw: number, pitch: number,
+ *   head: number, gates: number, wave: number, light: number, floor: number, k?: number, kOn?: number }} Frame */
 
 /**
  * @param {WebGL2RenderingContext} gl
@@ -349,6 +351,8 @@ export function createBackdrop(gl, opts = {}) {
         gl.uniform2f(back.u('uMid'), 0, 0);
         f('uWave', s.wave);
         f('uLight', s.light);
+        f('uK', s.k ?? -1);
+        f('uKon', s.kOn ?? 0);
         gl.bindVertexArray(empty);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (s.light) return;
