@@ -1,5 +1,5 @@
 // @ts-check
-// Speed section (#speed in web/next.html): CUDA qsim (unfused) log-scale SVG chart with the
+// Speed section (#speed in web/index.html): CUDA qsim (unfused) log-scale SVG chart with the
 // reader's GPU as a second series, short fusion explanation replacing story scene 3, and the
 // reused Compare view table and runner.
 

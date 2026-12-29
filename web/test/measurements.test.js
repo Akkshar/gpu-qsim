@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BENCH_FAMILIES, CUDA_REFERENCE, pairReference, referenceTimes } from '../src/engine/api.js';
+import { CUDA_REFERENCE } from '../src/engine/api.js';
 import {
   MAX_ADAPTER_LEN,
   MAX_DATE_LEN,
@@ -11,13 +11,6 @@ import {
   saveMeasurement,
   validateMeasurement,
 } from '../src/ui/measurements.js';
-import {
-  buildBenchmarksSceneData,
-  buildBenchmarksSteps,
-  defaultSizeForFamily,
-  logBarFraction,
-  logMsDomain,
-} from '../src/ui/story/benchmarks-scene.js';
 
 /** @param {Record<string, string>} [initial] */
 function makeStorage(initial = {}) {
@@ -90,62 +83,4 @@ test('measurements ignore malformed, tampered, and throwing storage data', () =>
   assert.deepEqual(filtered, [VALID_SAMPLE]);
   assert.equal(validateMeasurement({ ...VALID_SAMPLE, medianMs: Infinity }), null);
   assert.equal(validateMeasurement({ ...VALID_SAMPLE, medianMs: NaN }), null);
-});
-
-test('scene 4 with no measurements shows CUDA reference bars only', () => {
-  const data = buildBenchmarksSceneData([]);
-  assert.equal(data.hasMeasurements, false);
-  assert.equal(data.groups.length, BENCH_FAMILIES.length);
-  for (const group of data.groups) {
-    assert.equal(group.n, defaultSizeForFamily(group.family));
-    assert.deepEqual(group.bars.map((b) => b.kind), ['qsim', 'qsim-fused']);
-    assert.equal(group.unmatched.length, 0);
-  }
-  assert.ok(data.referenceLine.includes(CUDA_REFERENCE.meta.gpu));
-  assert.ok(data.referenceLine.includes(CUDA_REFERENCE.meta.precision));
-  assert.ok(data.referenceLine.includes(String(CUDA_REFERENCE.meta.rounds)));
-  assert.ok(data.referenceLine.includes(CUDA_REFERENCE.meta.date));
-  assert.match(data.overheadLine, /hardware, browser and API overhead/i);
-  assert.match(data.ratioNote, /above 1 means WebGPU took longer/i);
-
-  const steps = buildBenchmarksSteps(data);
-  const allCopy = steps.map((s) => `${s.title} ${s.copy}`).join(' ');
-  assert.doesNotMatch(allCopy, /\b(faster|slower)\b/i);
-});
-
-test('scene 4 pairs measurements via pairReference and keeps off-K unmatched', () => {
-  const k = CUDA_REFERENCE.meta.fuse;
-  const offK = k === 3 ? 2 : 3;
-  const qftTimes = referenceTimes('qft', 16);
-  assert.ok(qftTimes);
-
-  const measurements = [
-    { ...VALID_SAMPLE, fuse: 0, medianMs: 2.0 },
-    { ...VALID_SAMPLE, fuse: k, medianMs: 1.5 },
-    { ...VALID_SAMPLE, fuse: offK, medianMs: 1.8 },
-  ];
-  const data = buildBenchmarksSceneData(measurements);
-  assert.equal(data.hasMeasurements, true);
-  assert.equal(data.groups.length, 1);
-
-  const group = data.groups[0];
-  const webBars = group.bars.filter((b) => b.kind === 'webgpu');
-  assert.equal(webBars.length, 2);
-
-  const unfusedPair = pairReference('qft', { numQubits: 16, medianMs: 2.0, fusion: null });
-  const fusedPair = pairReference('qft', { numQubits: 16, medianMs: 1.5, fusion: { maxQubits: k } });
-  const offPair = pairReference('qft', { numQubits: 16, medianMs: 1.8, fusion: { maxQubits: offK } });
-  assert.equal(unfusedPair.backend, 'qsim');
-  assert.equal(fusedPair.backend, 'qsim-fused');
-  assert.equal(offPair.backend, null);
-
-  assert.equal(webBars.find((b) => b.fuse === null)?.ratio, unfusedPair.ratio);
-  assert.equal(webBars.find((b) => b.fuse === k)?.ratio, fusedPair.ratio);
-  assert.deepEqual(group.unmatched, [{ fuse: offK, ms: 1.8, reason: offPair.reason }]);
-
-  const domain = logMsDomain([0.2, 50]);
-  assert.equal(domain.lo, 0.1);
-  assert.equal(domain.hi, 100);
-  assert.ok(logBarFraction(0.1, domain) < logBarFraction(1, domain));
-  assert.ok(logBarFraction(1, domain) < logBarFraction(100, domain));
 });

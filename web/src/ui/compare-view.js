@@ -277,7 +277,10 @@ function buildDetailContent(info, familyLabel, result) {
   const domain = dotStripDomain(stats.sorted);
   const stripWrap = document.createElement('div');
   stripWrap.className = 'dot-strip-wrap';
-  stripWrap.appendChild(renderDotStrip(stats.sorted, stats, domain, formatMs));
+  const stripScroll = document.createElement('div');
+  stripScroll.className = 'dot-strip-scroll';
+  stripScroll.appendChild(renderDotStrip(stats.sorted, stats, domain, formatMs));
+  stripWrap.appendChild(stripScroll);
   const axisMode = domain.startsAtZero ? 'from 0' : 'zoomed; does not start at 0';
   const loText = formatMs(domain.lo).replace(/\s*ms$/, '');
   const hiText = formatMs(domain.hi);

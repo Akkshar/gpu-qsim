@@ -1,5 +1,5 @@
 // @ts-check
-// Live hero and scroll chapters for web/next.html: connects the five gate buttons, the two scroll
+// Live hero and scroll chapters for web/index.html: connects the five gate buttons, the two scroll
 // chapters, the target-qubit slider and the pale-half transition to createEngine() and web/src/field/.
 // Starts once, after the first paint. Nothing else runs on load.
 
@@ -150,6 +150,16 @@ function syncFieldStateForMode(mode) {
   }
 }
 
+/** Cube placement on a page wider than the phone layout: above the text on an upright screen, otherwise
+ * centred in the space to the right of the hero text and shrunk to fit it.
+ * @returns {[number, number, number]} x, y, size as setPlace takes them */
+function widePlace() {
+  const copy = document.querySelector('.hero-copy')?.getBoundingClientRect();
+  if (!copy || matchMedia('(orientation: portrait)').matches) return [0, 0.41, 0.78];
+  const free = 1 - copy.right / innerWidth; // half the free width, where the canvas is 2 wide
+  return [Math.max(0.46, 1 - free), 0.04, Math.min(0.8, (free * innerWidth) / innerHeight / 0.9)];
+}
+
 function applyScroll() {
   const reduced = reducedMq.matches;
   const mobile = mobileMq.matches;
@@ -212,8 +222,11 @@ function applyScroll() {
       const y = s.mode === 'pairs' ? 0.42 : s.mode === 'doubling' ? 0.36 : 0.42;
       const size = s.mode === 'pairs' ? 0.72 : s.mode === 'doubling' ? 0.88 : 1.05;
       field.setPlace(0, y, size);
+    } else if (s.mode === 'pairs') {
+      field.setPlace(0.44, 0.04, 0.72);
     } else {
-      field.setPlace(s.mode === 'pairs' ? 0.44 : 0.46, 0.04, s.mode === 'pairs' ? 0.72 : 0.8);
+      const [x, y, size] = widePlace();
+      field.setPlace(x, y, size);
     }
     updateQuiet(livePale);
   }
@@ -358,9 +371,18 @@ window.addEventListener('pagehide', () => {
   session.dispose();
 });
 
+// Old links to the Compare tab (index.html#compare) now land on the speed section.
+function followOldCompareLink() {
+  if (location.hash !== '#compare') return;
+  history.replaceState(null, '', `${location.pathname}${location.search}#speed`);
+  document.getElementById('speed')?.scrollIntoView();
+}
+window.addEventListener('hashchange', followOldCompareLink);
+
 // Populate initial readouts synchronously, create the shared engine, then run the hero state.
 updatePartnerReadout(false);
 applyScroll();
+followOldCompareLink();
 session.init().then((info) => {
   circuitRunner.init(info);
   requestAnimationFrame(() => {

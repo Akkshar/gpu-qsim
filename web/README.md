@@ -50,10 +50,11 @@ or `npm run test:gpu` inside `web/`.
 ### Page smoke test
 
 `web/test/gpu/page.test.js` opens the real page, `/index.html` and `/index.html?cpu`, and checks
-that it loads without a page error or console error, that the backend badge names the expected
+that it loads without a page error or console error, that the hero readout names the expected
 backend, that the first automatic run finishes within 30 s, and that a broken statement typed into
-the editor shows an error with a line number. Server and browser launch code is shared with the
-engine tests in `web/test/gpu/harness.js`.
+the editor shows an error with a line number. It also checks that `/story.html` forwards to
+`/index.html#how` and that `/index.html#compare` lands on the speed section. Server and browser
+launch code is shared with the engine tests in `web/test/gpu/harness.js`.
 
-The test relies on these element ids: `backend-badge`, `run-btn`, `qasm-editor`, `error-panel` and
-`telemetry`. UI changes that rename these ids need a test update from the test owner.
+The test relies on these element ids: `hero-log`, `run-btn`, `qasm-editor`, `error-panel`, `telemetry`
+and `speed`. UI changes that rename these ids need a test update from the test owner.
