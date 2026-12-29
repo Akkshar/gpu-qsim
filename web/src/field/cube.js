@@ -10,17 +10,20 @@ const MAX_PIXELS = 2.3e6;
 const MAX_DPR = 2;
 const MOVE_MS = 700;
 const COLLAPSE_MS = 900;
+const DEFAULT_SPLIT = 0.22; // how far apart the two halves of the cube open, in half-widths of the cube, when a target qubit is set
 const TEX_BITS = 9; // texture rows are 512 amplitudes wide
 const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 
 const COMMON = `#version 300 es
 precision highp float; precision highp int;
-uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit, uCount; uniform int uPass;
+uniform sampler2D uA, uB; uniform float uT, uPmax, uAspect, uSize, uDpr, uFit, uCount, uSplit; uniform int uPass;
 uniform ivec4 uBits; uniform vec2 uShift; uniform vec3 uCam; uniform vec3 uPal[4]; uniform int uTarget;
 vec2 amp(int id){ivec2 q=ivec2(id&511,id>>9);return mix(texelFetch(uA,q,0).xy,texelFetch(uB,q,0).xy,uT);}
 vec3 cell(int id){return vec3(id&((1<<uBits.x)-1),(id>>uBits.x)&((1<<uBits.y)-1),id>>(uBits.x+uBits.y));}
 vec4 project(int id,out float depth){
   float half_=float(1<<uBits.w)*.5; vec3 p=(cell(id)+.5-vec3(1<<uBits.x,1<<uBits.y,1<<uBits.z)*.5)/half_;
+  // with a target qubit the cube opens along the axis after the target's own: points with the bit set move one way, the others the other
+  if(uTarget>=0){int ax=uTarget<uBits.x?0:(uTarget<uBits.x+uBits.y?1:2); p[(ax+1)%3]+=float(((id>>uTarget)&1)*2-1)*uSplit;}
   float cy=cos(uCam.x),sy=sin(uCam.x),cp=cos(uCam.y),sp=sin(uCam.y);
   p=vec3(cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z); p=vec3(p.x,cp*p.y-sp*p.z,sp*p.y+cp*p.z);
   depth=uCam.z/(uCam.z-p.z); vec2 s=p.xy*2.2/(uCam.z-p.z)*uFit; return vec4(vec2(s.x/uAspect,s.y)+uShift,-p.z*.5,1.);
@@ -79,7 +82,9 @@ function program(gl, vs, fs) {
  *    collapse(index: number): void,
  *    setScroll(t: number): void,
  *    setPlace(x: number, y: number, size?: number): void,
- *    setPartners(target: number | null, qubitsShown?: number): void,
+ *    setPartners(target: number | null, qubitsShown?: number, split?: number): void,
+ *    setWires(count: number | null): void,
+ *    setGates(amount: number): void,
  *    setCircuit(gates: import('./backdrop.js').Gate[], numQubits: number): void,
  *    setQuiet(rects: { left: number, right: number, top: number, bottom: number }[]): void,
  *    setLight(t: number): void,
@@ -98,7 +103,7 @@ function program(gl, vs, fs) {
 export function createField(canvas, opts = {}) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, preserveDrawingBuffer: false });
   /** @type {Field} */
-  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPlace() {}, setPartners() {}, setCircuit() {}, setQuiet() {}, setLight() {}, pause() {}, resume() {}, dispose() {},
+  const field = { status: 'unsupported', reason: '', setState() {}, collapse() {}, setScroll() {}, setPlace() {}, setPartners() {}, setWires() {}, setGates() {}, setCircuit() {}, setQuiet() {}, setLight() {}, pause() {}, resume() {}, dispose() {},
     measureFrames: async () => ({ msPerFrame: NaN, width: 0, height: 0 }) };
   const setStatus = (/** @type {FieldStatus} */ s, /** @type {string} */ r) => {
     field.status = s;
@@ -118,6 +123,8 @@ export function createField(canvas, opts = {}) {
   /** @type {{ gates: import('./backdrop.js').Gate[], n: number } | null} */ let circuit = null;
   /** @type {{ left: number, right: number, top: number, bottom: number }[]} */ let quiet = [];
   let light = 0, headT = 0, lastRipple = [-1e9, -1e9];
+  /** @type {number | null} */ let wiresOverride = null; // null: draw one wire per qubit shown
+  let gatesAmount = 1, splitSize = DEFAULT_SPLIT;
   let place = { x: 0, y: 0, size: 1 };
   let n = 0, queuedN = 0, shown = 0, target = -1, scroll = 0, pmaxA = 1, pmaxB = 1, t = 1;
   let yaw = 0, px = 0, py = 0, w = 1, h = 1, dpr = 1;
@@ -233,8 +240,12 @@ export function createField(canvas, opts = {}) {
     const cam = /** @type {[number, number, number]} */ ([yaw + scroll * Math.PI * 0.5 + px * 0.12, 0.45 + py * 0.08 - scroll * 0.2, dist]);
     const now = performance.now();
     const frozen = still() || light > 0;
-    const scene = { aspect, half: h / 2, dpr, now: frozen ? 0 : now, wires: shown, yaw: cam[0], pitch: cam[1], gates: light > 0 ? 0 : 1, wave: 1, light,
-      head: frozen ? 99 : -aspect + (((now - headT) / 1000) * aspect * 2) / 1.35, floor: light > 0 ? 0 : 0.1 };
+    const paired = target >= 0 && target < shown;
+    // the halves breathe a little; with reduced motion they stay open by a fixed amount
+    const split = paired ? splitSize * (still() ? 1 : 0.8 + 0.2 * Math.sin(now * 0.0015)) : 0;
+    const scene = { aspect, half: h / 2, dpr, now: frozen ? 0 : now, wires: wiresOverride ?? shown, yaw: cam[0], pitch: cam[1], gates: light > 0 ? 0 : gatesAmount, wave: 1, light,
+      head: frozen ? 99 : -aspect + (((now - headT) / 1000) * aspect * 2) / 1.35, floor: light > 0 ? 0 : 0.1,
+      k: paired ? target : -1, kOn: paired ? 1 : 0 };
     const back = cur.back;
     if (back) {
       back.setSources(picks.slice(0, MAX_SOURCES).filter((p) => p.index < 2 ** shown).map((p) => {
@@ -244,12 +255,13 @@ export function createField(canvas, opts = {}) {
       back.setQuiet(quiet, innerWidth, innerHeight);
       back.back(scene, frozen);
     }
+    if (light > 0) return; // the pale half shows only the still contours
     g.enable(g.BLEND);
     g.blendFuncSeparate(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA, g.ONE, g.ONE_MINUS_SRC_ALPHA);
     for (const [prog, count, mode, pass] of /** @type {const} */ ([
       [gpu.points, 2 ** shown, g.POINTS, 0],
       [gpu.points, 2 ** shown, g.POINTS, 1],
-      [gpu.links, target >= 0 && target < shown ? 2 ** shown : 0, g.LINES, 0],
+      [gpu.links, paired ? 2 ** shown : 0, g.LINES, 0],
     ])) {
       if (!count) continue;
       // links go on top, without touching depth; points are depth-tested so near ones cover far ones.
@@ -285,6 +297,7 @@ export function createField(canvas, opts = {}) {
       g.uniform3f(u('uCam'), cam[0], cam[1], dist);
       g.uniform3fv(u('uPal'), PALETTE);
       g.uniform1i(u('uTarget'), target);
+      g.uniform1f(u('uSplit'), split);
       g.drawArrays(mode, 0, count);
     }
     back?.front(scene);
@@ -397,9 +410,24 @@ export function createField(canvas, opts = {}) {
       dirty = true;
       schedule();
     },
-    setPartners(/** @type {number | null} */ q, /** @type {number | undefined} */ qubitsShown) {
-      if (qubitsShown !== undefined) shown = Math.min(n || qubitsShown, Math.max(1, Math.round(qubitsShown)));
+    // target: the qubit whose partners are linked, or null for none. qubitsShown: how many qubits the cube shows (0 draws the single
+    // amplitude of no qubits). split: how far the two halves open, in half-widths of the cube; the default is kept when it is left out.
+    setPartners(/** @type {number | null} */ q, /** @type {number | undefined} */ qubitsShown, /** @type {number | undefined} */ split) {
+      if (qubitsShown !== undefined) shown = Math.min(n || qubitsShown, Math.max(0, Math.round(qubitsShown)));
       target = q === null || q < 0 || q >= shown ? -1 : Math.floor(q);
+      splitSize = split === undefined || !(split >= 0) ? DEFAULT_SPLIT : Math.min(1, split);
+      dirty = true;
+      schedule();
+    },
+    // how many wires the background draws, 0 to 28; null follows the qubits the cube shows
+    setWires(/** @type {number | null} */ count) {
+      wiresOverride = count === null || !(count >= 0) ? null : Math.min(28, Math.round(count));
+      dirty = true;
+      schedule();
+    },
+    // how strongly the gates of the last run show, 0..1 (1 by default)
+    setGates(/** @type {number} */ amount) {
+      gatesAmount = Math.min(1, Math.max(0, amount));
       dirty = true;
       schedule();
     },
