@@ -151,7 +151,7 @@ test('/index.html?cpu starts on the CPU engine, runs, and reports a bad statemen
   await smoke('/index.html?cpu', /CPU \(\?cpu\)/);
 });
 
-test('speed chart distinguishes all four visitor series, names legend figure, and keeps phone SVG text >= 11 px', async () => {
+test('speed chart keeps text 11 to 14 px across widths, distinguishes all four visitor series, and avoids overlap', async () => {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   try {
     const problems = await watch(page);
@@ -163,123 +163,178 @@ test('speed chart distinguishes all four visitor series, names legend figure, an
       return text !== '' && text !== 'Starting…' && btn && !btn.disabled;
     }, null, { timeout: FIRST_RUN_MS });
 
-    const desktop = await page.evaluate(async () => {
-      const fig = document.querySelector('figure.legend');
-      const labelledBy = fig?.getAttribute('aria-labelledby');
-      const labelEl = labelledBy ? document.getElementById(labelledBy) : null;
-      const legendName = (fig?.getAttribute('aria-label') || labelEl?.textContent || '').trim();
+    // Check every requested window width with the live ResizeObserver-driven chart.
+    for (const vw of [390, 540, 700, 820, 860, 900, 1024, 1366]) {
+      await page.setViewportSize({ width: vw, height: vw < 700 ? 844 : 768 });
+      await page.waitForFunction(() => {
+        const svg = /** @type {SVGSVGElement | null} */ (document.getElementById('speed-chart'));
+        const box = svg?.parentElement;
+        if (!svg || !box) return false;
+        const raw = Math.round(box.clientWidth);
+        const expected = raw > 0 ? Math.max(372, Math.min(960, raw)) : 960;
+        return svg.viewBox.baseVal.width === expected;
+      }, null, { timeout: 5000 });
 
-      const { cudaUnfusedSeries, userUnfusedSeries, renderSpeedChart, renderSpeedLegend } = await import('/src/ui/speed.js');
-      const svg = /** @type {SVGElement} */ (/** @type {unknown} */ (document.getElementById('speed-chart')));
-      const legend = /** @type {HTMLElement} */ (document.getElementById('speed-legend'));
-      const note = document.getElementById('speed-chart-note')?.textContent ?? '';
-
-      const cuda = cudaUnfusedSeries();
-      const user = userUnfusedSeries([
-        { family: 'layered', n: 16, fuse: 0, medianMs: 1.5, reps: 3 },
-        { family: 'layered', n: 20, fuse: 0, medianMs: 12, reps: 3 },
-        { family: 'layered', n: 24, fuse: 0, medianMs: 140, reps: 3 },
-        { family: 'qft', n: 16, fuse: 0, medianMs: 1.1, reps: 3 },
-        { family: 'qft', n: 20, fuse: 0, medianMs: 10, reps: 3 },
-        { family: 'qft', n: 24, fuse: 0, medianMs: 130, reps: 3 },
-        { family: 'qaoa', n: 16, fuse: 0, medianMs: 0.9, reps: 3 },
-        { family: 'qaoa', n: 20, fuse: 0, medianMs: 9, reps: 3 },
-        { family: 'qaoa', n: 24, fuse: 0, medianMs: 125, reps: 3 },
-        { family: 'ghz', n: 16, fuse: 0, medianMs: 0.5, reps: 3 },
-        { family: 'ghz', n: 20, fuse: 0, medianMs: 5, reps: 3 },
-        { family: 'ghz', n: 24, fuse: 0, medianMs: 80, reps: 3 },
-      ]);
-      renderSpeedChart(svg, { cuda, user, compact: false, adapter: 'Test GPU' });
-      renderSpeedLegend(legend, cuda, true);
-
-      const geomOf = (/** @type {Element} */ el) => {
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'polygon') {
-          const pts = (el.getAttribute('points') ?? '').trim().split(/\s+/).filter(Boolean).length;
-          return `polygon:${pts}`;
-        }
-        return tag;
-      };
-      const userShapes = new Map();
-      const cudaShapes = new Map();
-      for (const el of svg.querySelectorAll('[data-series="user"][data-family]')) {
-        if (el.tagName.toLowerCase() === 'polyline' || el.tagName.toLowerCase() === 'text') continue;
-        userShapes.set(el.getAttribute('data-family'), { shape: el.getAttribute('data-shape'), geom: geomOf(el) });
-      }
-      for (const el of svg.querySelectorAll('[data-series="cuda"][data-family]')) {
-        if (el.tagName.toLowerCase() === 'polyline' || el.tagName.toLowerCase() === 'text') continue;
-        cudaShapes.set(el.getAttribute('data-family'), { shape: el.getAttribute('data-shape'), geom: geomOf(el) });
-      }
-      const userLabels = [...svg.querySelectorAll('.speed-series-label-user')].map((el) => {
-        const cs = getComputedStyle(el);
-        return { text: el.textContent ?? '', paintOrder: cs.paintOrder, stroke: cs.stroke, rect: el.getBoundingClientRect() };
+      const metrics = await page.evaluate(() => {
+        const measure = (/** @type {string} */ sel) => {
+          const svg = /** @type {SVGSVGElement | null} */ (document.querySelector(sel));
+          if (!svg) return { minPx: 0, maxPx: 0, count: 0, vbWidth: 0, renderedWidth: 0 };
+          const renderedWidth = svg.getBoundingClientRect().width;
+          const vbWidth = svg.viewBox.baseVal.width;
+          const scale = renderedWidth / vbWidth;
+          const sizes = [...svg.querySelectorAll('text')].map((t) => parseFloat(getComputedStyle(t).fontSize) * scale);
+          return {
+            minPx: sizes.length ? Math.min(...sizes) : 0,
+            maxPx: sizes.length ? Math.max(...sizes) : 0,
+            count: sizes.length,
+            vbWidth,
+            renderedWidth,
+          };
+        };
+        return {
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+          labels: document.querySelectorAll('#speed-chart .speed-series-label').length,
+          fusion: measure('.fusion-strip-svg'),
+          chart: measure('#speed-chart'),
+        };
       });
-      const allLabelRects = [...svg.querySelectorAll('.speed-series-label')].map((el) => ({
-        text: el.textContent ?? '',
-        r: el.getBoundingClientRect(),
-      }));
-      /** @type {string[]} */
-      const overlaps = [];
-      for (let i = 0; i < allLabelRects.length; i++) {
-        for (let j = i + 1; j < allLabelRects.length; j++) {
-          const a = allLabelRects[i];
-          const b = allLabelRects[j];
-          const hitX = a.r.left < b.r.right && b.r.left < a.r.right;
-          const hitY = a.r.top < b.r.bottom && b.r.top < a.r.bottom;
-          if (hitX && hitY) overlaps.push(`${a.text} overlaps ${b.text}`);
-        }
+
+      assert.ok(metrics.scrollW <= metrics.innerW, `window ${vw} px scrolled sideways: ${metrics.scrollW} > ${metrics.innerW}`);
+      assert.ok(metrics.chart.vbWidth >= 372 && metrics.chart.vbWidth <= 960,
+        `window ${vw} px chart viewBox width ${metrics.chart.vbWidth} outside 372..960`);
+      assert.ok(Math.abs(metrics.chart.renderedWidth - metrics.chart.vbWidth) <= 2,
+        `window ${vw} px chart stretched: rendered ${metrics.chart.renderedWidth} vs viewBox ${metrics.chart.vbWidth}`);
+      assert.ok(metrics.chart.count > 0 && metrics.chart.minPx >= 11 && metrics.chart.maxPx <= 14,
+        `window ${vw} px chart text out of range: ${metrics.chart.minPx.toFixed(2)}..${metrics.chart.maxPx.toFixed(2)} px`);
+      if (metrics.chart.vbWidth < 700) {
+        assert.equal(metrics.labels, 0, `window ${vw} px compact chart should omit inline series labels`);
+      } else {
+        assert.ok(metrics.labels > 0, `window ${vw} px wide chart should show inline series labels`);
       }
-      return {
-        legendName,
-        note,
-        legendText: legend.textContent ?? '',
-        userShapes: Object.fromEntries(userShapes),
-        cudaShapes: Object.fromEntries(cudaShapes),
-        userLabels: userLabels.map(({ text, paintOrder, stroke }) => ({ text, paintOrder, stroke })),
-        overlaps,
-      };
-    });
-
-    assert.ok(desktop.legendName.length > 0, 'figure.legend should have an accessible name');
-    assert.deepEqual(Object.keys(desktop.userShapes).sort(), ['ghz', 'layered', 'qaoa', 'qft']);
-    assert.equal(new Set(Object.values(desktop.userShapes).map((v) => v.shape)).size, 4, 'four visitor series need four marker shapes');
-    assert.equal(new Set(Object.values(desktop.userShapes).map((v) => v.geom)).size, 4, 'four visitor markers need four distinct SVG geometries');
-    for (const fam of ['ghz', 'layered', 'qaoa', 'qft']) {
-      assert.equal(desktop.userShapes[fam].geom, desktop.cudaShapes[fam].geom, `${fam} visitor marker should match CUDA shape`);
+      if (vw === 390) {
+        assert.ok(metrics.fusion.count > 0 && metrics.fusion.minPx >= 11,
+          `fusion strip phone text too small: ${metrics.fusion.minPx} px`);
+      }
     }
-    assert.deepEqual(desktop.userLabels.map((l) => l.text).sort(), ['Yours: GHZ', 'Yours: Layered random', 'Yours: QAOA ring', 'Yours: QFT']);
-    for (const lbl of desktop.userLabels) {
-      assert.match(lbl.paintOrder, /stroke/, `${lbl.text} should use paint-order stroke for ground outline`);
-      assert.notEqual(lbl.stroke, 'none', `${lbl.text} should have a ground-coloured stroke outline`);
-    }
-    assert.deepEqual(desktop.overlaps, [], 'wide-screen series labels should not overlap');
-    assert.doesNotMatch(desktop.legendText, /hollow diamond/i);
-    assert.match(desktop.legendText, /hollow shapes/i);
-    assert.doesNotMatch(desktop.note, /hollow diamond/i);
-    assert.match(desktop.note, /hollow shapes/i);
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.getElementById('speed-chart')?.getAttribute('viewBox') === '0 0 372 320', null, { timeout: 5000 });
-    const phone = await page.evaluate(() => {
-      const measure = (/** @type {string} */ sel) => {
-        const svg = /** @type {SVGSVGElement | null} */ (document.querySelector(sel));
-        if (!svg) return { minPx: 0, count: 0 };
-        const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
-        const sizes = [...svg.querySelectorAll('text')].map((t) => parseFloat(getComputedStyle(t).fontSize) * scale);
-        return { minPx: sizes.length ? Math.min(...sizes) : 0, count: sizes.length };
-      };
-      return {
-        scrollW: document.documentElement.scrollWidth,
-        innerW: window.innerWidth,
-        labels: document.querySelectorAll('#speed-chart .speed-series-label').length,
-        fusion: measure('.fusion-strip-svg'),
-        chart: measure('#speed-chart'),
-      };
-    });
-    assert.ok(phone.scrollW <= phone.innerW, `phone page scrolled sideways: ${phone.scrollW} > ${phone.innerW}`);
-    assert.equal(phone.labels, 0, 'phone speed chart should omit inline series labels');
-    assert.ok(phone.fusion.count > 0 && phone.fusion.minPx >= 11, `fusion strip phone text too small: ${phone.fusion.minPx} px`);
-    assert.ok(phone.chart.count > 0 && phone.chart.minPx >= 11, `speed chart phone text too small: ${phone.chart.minPx} px`);
+    // Check all four visitor series, label spacing, and clipping at 820, 860, and 1366 px.
+    for (const vw of [820, 860, 1366]) {
+      await page.setViewportSize({ width: vw, height: vw <= 820 ? 1180 : 768 });
+      await page.waitForFunction(() => {
+        const svg = /** @type {SVGSVGElement | null} */ (document.getElementById('speed-chart'));
+        const box = svg?.parentElement;
+        if (!svg || !box) return false;
+        const raw = Math.round(box.clientWidth);
+        const expected = raw > 0 ? Math.max(372, Math.min(960, raw)) : 960;
+        return svg.viewBox.baseVal.width === expected;
+      }, null, { timeout: 5000 });
+
+      const result = await page.evaluate(async () => {
+        const fig = document.querySelector('figure.legend');
+        const labelledBy = fig?.getAttribute('aria-labelledby');
+        const labelEl = labelledBy ? document.getElementById(labelledBy) : null;
+        const legendName = (fig?.getAttribute('aria-label') || labelEl?.textContent || '').trim();
+
+        const { cudaUnfusedSeries, userUnfusedSeries, renderSpeedChart, renderSpeedLegend } = await import('/src/ui/speed.js');
+        const svg = /** @type {SVGSVGElement} */ (/** @type {unknown} */ (document.getElementById('speed-chart')));
+        const box = svg.parentElement;
+        const legend = /** @type {HTMLElement} */ (document.getElementById('speed-legend'));
+        const note = document.getElementById('speed-chart-note')?.textContent ?? '';
+
+        const cuda = cudaUnfusedSeries();
+        const user = userUnfusedSeries([
+          { family: 'layered', n: 16, fuse: 0, medianMs: 1.5, reps: 3 },
+          { family: 'layered', n: 20, fuse: 0, medianMs: 12, reps: 3 },
+          { family: 'layered', n: 24, fuse: 0, medianMs: 140, reps: 3 },
+          { family: 'qft', n: 16, fuse: 0, medianMs: 1.1, reps: 3 },
+          { family: 'qft', n: 20, fuse: 0, medianMs: 10, reps: 3 },
+          { family: 'qft', n: 24, fuse: 0, medianMs: 130, reps: 3 },
+          { family: 'qaoa', n: 16, fuse: 0, medianMs: 0.9, reps: 3 },
+          { family: 'qaoa', n: 20, fuse: 0, medianMs: 9, reps: 3 },
+          { family: 'qaoa', n: 24, fuse: 0, medianMs: 125, reps: 3 },
+          { family: 'ghz', n: 16, fuse: 0, medianMs: 0.5, reps: 3 },
+          { family: 'ghz', n: 20, fuse: 0, medianMs: 5, reps: 3 },
+          { family: 'ghz', n: 24, fuse: 0, medianMs: 80, reps: 3 },
+        ]);
+        renderSpeedChart(svg, { cuda, user, width: box?.clientWidth ?? 0, adapter: 'Test GPU' });
+        renderSpeedLegend(legend, cuda, true);
+
+        const geomOf = (/** @type {Element} */ el) => {
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'polygon') {
+            const pts = (el.getAttribute('points') ?? '').trim().split(/\s+/).filter(Boolean).length;
+            return `polygon:${pts}`;
+          }
+          return tag;
+        };
+        const userShapes = new Map();
+        const cudaShapes = new Map();
+        for (const el of svg.querySelectorAll('[data-series="user"][data-family]')) {
+          if (el.tagName.toLowerCase() === 'polyline' || el.tagName.toLowerCase() === 'text') continue;
+          userShapes.set(el.getAttribute('data-family'), { shape: el.getAttribute('data-shape'), geom: geomOf(el) });
+        }
+        for (const el of svg.querySelectorAll('[data-series="cuda"][data-family]')) {
+          if (el.tagName.toLowerCase() === 'polyline' || el.tagName.toLowerCase() === 'text') continue;
+          cudaShapes.set(el.getAttribute('data-family'), { shape: el.getAttribute('data-shape'), geom: geomOf(el) });
+        }
+        const userLabels = [...svg.querySelectorAll('.speed-series-label-user')].map((el) => {
+          const cs = getComputedStyle(el);
+          return { text: el.textContent ?? '', paintOrder: cs.paintOrder, stroke: cs.stroke };
+        });
+        const svgRect = svg.getBoundingClientRect();
+        const allLabelRects = [...svg.querySelectorAll('.speed-series-label')].map((el) => ({
+          text: el.textContent ?? '',
+          r: el.getBoundingClientRect(),
+        }));
+        /** @type {string[]} */
+        const overlaps = [];
+        /** @type {string[]} */
+        const clipped = [];
+        for (let i = 0; i < allLabelRects.length; i++) {
+          const a = allLabelRects[i];
+          if (a.r.left < svgRect.left - 0.5 || a.r.right > svgRect.right + 0.5
+            || a.r.top < svgRect.top - 0.5 || a.r.bottom > svgRect.bottom + 0.5) {
+            clipped.push(`${a.text} clipped`);
+          }
+          for (let j = i + 1; j < allLabelRects.length; j++) {
+            const b = allLabelRects[j];
+            const hitX = a.r.left < b.r.right && b.r.left < a.r.right;
+            const hitY = a.r.top < b.r.bottom && b.r.top < a.r.bottom;
+            if (hitX && hitY) overlaps.push(`${a.text} overlaps ${b.text}`);
+          }
+        }
+        return {
+          legendName,
+          note,
+          legendText: legend.textContent ?? '',
+          userShapes: Object.fromEntries(userShapes),
+          cudaShapes: Object.fromEntries(cudaShapes),
+          userLabels,
+          overlaps,
+          clipped,
+        };
+      });
+
+      assert.ok(result.legendName.length > 0, 'figure.legend should have an accessible name');
+      assert.deepEqual(Object.keys(result.userShapes).sort(), ['ghz', 'layered', 'qaoa', 'qft']);
+      assert.equal(new Set(Object.values(result.userShapes).map((v) => v.shape)).size, 4, 'four visitor series need four marker shapes');
+      assert.equal(new Set(Object.values(result.userShapes).map((v) => v.geom)).size, 4, 'four visitor markers need four distinct SVG geometries');
+      for (const fam of ['ghz', 'layered', 'qaoa', 'qft']) {
+        assert.equal(result.userShapes[fam].geom, result.cudaShapes[fam].geom, `${fam} visitor marker should match CUDA shape`);
+      }
+      assert.deepEqual(result.userLabels.map((l) => l.text).sort(), ['Yours: GHZ', 'Yours: Layered random', 'Yours: QAOA ring', 'Yours: QFT']);
+      for (const lbl of result.userLabels) {
+        assert.match(lbl.paintOrder, /stroke/, `${lbl.text} should use paint-order stroke for ground outline`);
+        assert.notEqual(lbl.stroke, 'none', `${lbl.text} should have a ground-coloured stroke outline`);
+      }
+      assert.deepEqual(result.overlaps, [], `window ${vw} px series labels should not overlap`);
+      assert.deepEqual(result.clipped, [], `window ${vw} px series labels should not be cut off`);
+      assert.doesNotMatch(result.legendText, /hollow diamond/i);
+      assert.match(result.legendText, /hollow shapes/i);
+      assert.doesNotMatch(result.note, /hollow diamond/i);
+      assert.match(result.note, /hollow shapes/i);
+    }
 
     assert.deepEqual(problems, []);
     assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],

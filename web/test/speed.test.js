@@ -7,13 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { BENCH_FAMILIES, CUDA_REFERENCE, referenceTimes } from '../src/engine/api.js';
 import { buildFusionSceneData, formatFusionCounts } from '../src/ui/story/fusion-scene.js';
 import {
+  CHART_MAX_WIDTH,
+  CHART_MIN_WIDTH,
+  CHART_WIDE_MIN_WIDTH,
   SERIES_STYLE,
   buildFusionCopy,
   buildSpeedCopy,
   cudaUnfusedSeries,
   formatGrowth,
   layoutSeriesLabels,
+  renderSpeedChart,
   speedChartDomain,
+  speedChartLayout,
   speedGrowthStats,
   userUnfusedSeries,
 } from '../src/ui/speed.js';
@@ -114,6 +119,111 @@ test('layoutSeriesLabels spaces overlapping labels within bounds without shiftin
   }
   const cuda = placed.find((l) => !l.isUser);
   assert.equal(cuda?.y, 152);
+});
+
+test('speedChartLayout clamps width, picks compact below 700 px, and falls back to wide on 0', () => {
+  assert.deepEqual(speedChartLayout(0), { width: CHART_MAX_WIDTH, height: 410, compact: false });
+  assert.deepEqual(speedChartLayout(-50), { width: CHART_MAX_WIDTH, height: 410, compact: false });
+  assert.deepEqual(speedChartLayout(NaN), { width: CHART_MAX_WIDTH, height: 410, compact: false });
+  assert.deepEqual(speedChartLayout(320), { width: CHART_MIN_WIDTH, height: 320, compact: true });
+  assert.deepEqual(speedChartLayout(461.4), { width: 461, height: 320, compact: true });
+  assert.deepEqual(speedChartLayout(CHART_WIDE_MIN_WIDTH - 1), { width: 699, height: 320, compact: true });
+  assert.deepEqual(speedChartLayout(CHART_WIDE_MIN_WIDTH), { width: 700, height: 410, compact: false });
+  assert.deepEqual(speedChartLayout(737.2), { width: 737, height: 410, compact: false });
+  assert.deepEqual(speedChartLayout(1197), { width: CHART_MAX_WIDTH, height: 410, compact: false });
+});
+
+test('renderSpeedChart draws end labels inside the viewBox without overlap across wide widths', () => {
+  const prevDoc = globalThis.document;
+  const makeNode = (/** @type {string} */ tag) => {
+    /** @type {Map<string, string>} */
+    const attrs = new Map();
+    /** @type {any[]} */
+    const children = [];
+    return {
+      tag,
+      attrs,
+      children,
+      textContent: '',
+      setAttribute(/** @type {string} */ k, /** @type {string} */ v) { attrs.set(k, v); },
+      getAttribute(/** @type {string} */ k) { return attrs.get(k) ?? null; },
+      appendChild(/** @type {any} */ c) { children.push(c); return c; },
+      replaceChildren() { children.length = 0; },
+    };
+  };
+  /** @type {any} */ (globalThis).document = { createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => makeNode(tag) };
+  try {
+    const cuda = cudaUnfusedSeries();
+    const userSets = [
+      userUnfusedSeries([
+        { family: 'layered', n: 16, fuse: 0, medianMs: 1.5, reps: 3 },
+        { family: 'layered', n: 20, fuse: 0, medianMs: 12, reps: 3 },
+        { family: 'layered', n: 24, fuse: 0, medianMs: 140, reps: 3 },
+        { family: 'qft', n: 16, fuse: 0, medianMs: 1.1, reps: 3 },
+        { family: 'qft', n: 20, fuse: 0, medianMs: 10, reps: 3 },
+        { family: 'qft', n: 24, fuse: 0, medianMs: 130, reps: 3 },
+        { family: 'qaoa', n: 16, fuse: 0, medianMs: 0.9, reps: 3 },
+        { family: 'qaoa', n: 20, fuse: 0, medianMs: 9, reps: 3 },
+        { family: 'qaoa', n: 24, fuse: 0, medianMs: 125, reps: 3 },
+        { family: 'ghz', n: 16, fuse: 0, medianMs: 0.5, reps: 3 },
+        { family: 'ghz', n: 20, fuse: 0, medianMs: 5, reps: 3 },
+        { family: 'ghz', n: 24, fuse: 0, medianMs: 80, reps: 3 },
+      ]),
+      userUnfusedSeries([
+        { family: 'layered', n: 24, fuse: 0, medianMs: 400, reps: 3 },
+        { family: 'layered', n: 28, fuse: 0, medianMs: 7000, reps: 3 },
+        { family: 'qft', n: 24, fuse: 0, medianMs: 120, reps: 3 },
+        { family: 'qft', n: 28, fuse: 0, medianMs: 2600, reps: 3 },
+        { family: 'qaoa', n: 24, fuse: 0, medianMs: 115, reps: 3 },
+        { family: 'qaoa', n: 28, fuse: 0, medianMs: 2300, reps: 3 },
+        { family: 'ghz', n: 24, fuse: 0, medianMs: 10, reps: 3 },
+        { family: 'ghz', n: 28, fuse: 0, medianMs: 180, reps: 3 },
+      ]),
+    ];
+
+    for (const width of [700, 716, 737, 773, 886, 960]) {
+      for (const user of userSets) {
+        const svg = makeNode('svg');
+        renderSpeedChart(/** @type {any} */ (svg), { cuda, user, width, adapter: 'Test GPU' });
+        assert.equal(svg.getAttribute('viewBox'), `0 0 ${width} 410`);
+        const labels = svg.children
+          .filter((c) => c.tag === 'text' && (c.getAttribute('class') ?? '').includes('speed-series-label'))
+          .map((c) => {
+            const x = Number(c.getAttribute('x'));
+            const y = Number(c.getAttribute('y'));
+            const estW = c.textContent.length * 8.8;
+            const anchor = c.getAttribute('text-anchor');
+            const x0 = anchor === 'end' ? x - estW : x;
+            const x1 = anchor === 'end' ? x : x + estW;
+            return { text: c.textContent, x0, x1, y };
+          });
+        assert.equal(labels.length, 8);
+        for (const l of labels) {
+          assert.ok(l.x0 >= 0 && l.x1 <= width, `width ${width}: "${l.text}" [${l.x0.toFixed(1)}, ${l.x1.toFixed(1)}] outside [0, ${width}]`);
+          assert.ok(l.y >= 12 && l.y <= 406, `width ${width}: "${l.text}" y=${l.y} outside vertical bounds`);
+        }
+        for (let i = 0; i < labels.length; i++) {
+          for (let j = i + 1; j < labels.length; j++) {
+            const a = labels[i];
+            const b = labels[j];
+            const hitX = a.x0 < b.x1 && b.x0 < a.x1;
+            const hitY = Math.abs(a.y - b.y) < 18;
+            assert.ok(!(hitX && hitY), `width ${width}: "${a.text}" overlaps "${b.text}"`);
+          }
+        }
+      }
+    }
+
+    const compactSvg = makeNode('svg');
+    renderSpeedChart(/** @type {any} */ (compactSvg), { cuda, user: userSets[0], width: 607, adapter: 'Test GPU' });
+    assert.equal(compactSvg.getAttribute('viewBox'), '0 0 607 320');
+    assert.equal(
+      compactSvg.children.filter((c) => c.tag === 'text' && (c.getAttribute('class') ?? '').includes('speed-series-label')).length,
+      0,
+    );
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
 
 test('legend figure is named, hollow diamond copy is gone, and phone SVG min-widths keep text >= 11 px', () => {
