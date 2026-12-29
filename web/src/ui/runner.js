@@ -1,5 +1,5 @@
 // @ts-check
-// Wires the v5 circuit runner (#run in web/next.html) on top of the existing Simulator modules
+// Wires the v5 circuit runner (#run in web/index.html) on top of the existing Simulator modules
 // (session, store, rail, editor, capture-header, timing-view, results-view, measurements).
 
 import { BENCH_FAMILIES, benchmarkQasm, stateBytes } from '../engine/api.js';

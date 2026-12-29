@@ -1,12 +1,12 @@
 // @ts-check
-// Static security scan of the pages: web/index.html, web/story.html, web/style.css and everything under web/src,
-// plus web/next.html and web/next.css, the v5 page, once #104 adds them.
+// Static security scan of the pages: web/index.html, web/story.html (a redirect), web/style.css and everything
+// under web/src.
 // It keeps out the patterns the page's Content-Security-Policy (see index.html) would block or that
 // get around it. The browser side is checked in gpu/page.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,10 +18,7 @@ function walk(dir) {
     e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
 }
 
-/** The v5 page is built beside the live one (docs/dev-notes/UI.md) and doesn't exist until #104. */
-const nextFiles = ['next.html', 'next.css'].map((name) => join(webDir, name)).filter((path) => existsSync(path));
-
-const files = [join(webDir, 'index.html'), join(webDir, 'story.html'), join(webDir, 'style.css'), ...nextFiles, ...walk(join(webDir, 'src'))]
+const files = [join(webDir, 'index.html'), join(webDir, 'story.html'), join(webDir, 'style.css'), ...walk(join(webDir, 'src'))]
   .map((path) => ({ name: relative(webDir, path).split(sep).join('/'), text: readFileSync(path, 'utf8') }));
 
 const isCode = (/** @type {string} */ name) => name.endsWith('.js');

@@ -4,11 +4,12 @@
 // Server and browser launch, and the environment variables, are in harness.js.
 //
 // Element ids this test relies on (UI changes that rename them need a test update from the test owner):
-//   backend-badge  names the backend: "WebGPU", or "CPU (?cpu)" / "CPU fallback"
+//   hero-log       "Starting…" until the first hero circuit has run, then a readout that names the backend:
+//                  "WebGPU", or "CPU (?cpu)" / "CPU fallback"
 //   run-btn        disabled while a run is in progress
 //   qasm-editor    the OpenQASM source textarea
 //   error-panel    hidden unless there is an error; shows "Line <n>, Col <m>: ..." for a parse error
-//   telemetry      the engine and run info; not empty once the page has started
+//   speed          the speed section, where the old #compare link lands
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,57 +35,68 @@ after(async () => {
   server.close();
 });
 
-/** @param {string} path @param {RegExp} badge */
-async function smoke(path, badge) {
+/** Collects page errors, console errors, requests to other origins and CSP violations for one page.
+ * @param {import('playwright').Page} page @returns {Promise<string[]>} the live list of problems */
+async function watch(page) {
+  /** @type {string[]} */
+  const problems = [];
+  page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
+  page.on('request', (req) => {
+    const { protocol, origin: reqOrigin } = new URL(req.url());
+    if ((protocol === 'http:' || protocol === 'https:') && reqOrigin !== origin) {
+      problems.push(`request to another origin: ${req.url()}`);
+    }
+  });
+  // Collect CSP violations from before the page's own scripts run.
+  await page.addInitScript(() => {
+    /** @type {any} */ (window).__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      /** @type {any} */ (window).__cspViolations.push(`${e.violatedDirective} blocked ${e.blockedURI}`);
+    });
+  });
+  return problems;
+}
+
+/** @param {import('playwright').Page} page */
+async function cspMeta(page) {
+  // The CSP meta is the element right after <meta charset>, so it applies before anything is loaded.
+  return page.evaluate(() => {
+    const charset = document.head.querySelector('meta[charset]');
+    const next = charset?.nextElementSibling;
+    return next?.getAttribute('http-equiv') === 'Content-Security-Policy' ? next.getAttribute('content') : null;
+  });
+}
+
+/** @param {string} path @param {RegExp} backend */
+async function smoke(path, backend) {
   const page = await browser.newPage();
   try {
-    /** @type {string[]} */
-    const problems = [];
-    page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
-    page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
-    page.on('request', (req) => {
-      const { protocol, origin: reqOrigin } = new URL(req.url());
-      if ((protocol === 'http:' || protocol === 'https:') && reqOrigin !== origin) {
-        problems.push(`request to another origin: ${req.url()}`);
-      }
-    });
-    // Collect CSP violations from before the page's own scripts run.
-    await page.addInitScript(() => {
-      /** @type {any} */ (window).__cspViolations = [];
-      document.addEventListener('securitypolicyviolation', (e) => {
-        /** @type {any} */ (window).__cspViolations.push(`${e.violatedDirective} blocked ${e.blockedURI}`);
-      });
-    });
-
+    const problems = await watch(page);
     await page.goto(`${origin}${path}`);
 
-    // The first run starts right after the badge is set, with no await in between, so once the badge
-    // has changed an enabled run button means that run has finished.
+    // The hero runs its first circuit once the engine is up and writes the readout into #hero-log. The
+    // runner's button is enabled when it is not busy, so an enabled button after the readout means idle.
     try {
       await page.waitForFunction(() => {
-        const el = document.getElementById('backend-badge');
+        const log = document.getElementById('hero-log');
         const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('run-btn'));
-        return el && el.textContent !== 'Initializing…' && btn && !btn.disabled;
+        const text = log?.textContent ?? '';
+        return text !== '' && text !== 'Starting…' && btn && !btn.disabled;
       }, null, { timeout: FIRST_RUN_MS });
     } catch (err) {
-      const panel = await page.textContent('#error-panel');
-      assert.fail(`the first run did not finish in ${FIRST_RUN_MS} ms; error panel: ${JSON.stringify(panel)}; `
+      const log = await page.textContent('#hero-log');
+      assert.fail(`the first run did not finish in ${FIRST_RUN_MS} ms; hero log: ${JSON.stringify(log)}; `
         + `page problems: ${JSON.stringify(problems)}`);
     }
     assert.deepEqual(problems, []);
     assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
       'securitypolicyviolation events');
+    assert.equal(await cspMeta(page), CSP, 'the CSP meta is not right after <meta charset>, or its directives changed');
 
-    // The CSP meta is the element right after <meta charset>, so it applies before anything is loaded.
-    const csp = await page.evaluate(() => {
-      const charset = document.head.querySelector('meta[charset]');
-      const next = charset?.nextElementSibling;
-      return next?.getAttribute('http-equiv') === 'Content-Security-Policy' ? next.getAttribute('content') : null;
-    });
-    assert.equal(csp, CSP, 'the CSP meta is not right after <meta charset>, or its directives changed');
-
-    assert.match((await page.textContent('#backend-badge')) ?? '', badge);
-    assert.ok(((await page.textContent('#telemetry')) ?? '').trim().length > 0, 'telemetry is empty');
+    const log = (await page.textContent('#hero-log')) ?? '';
+    assert.doesNotMatch(log, /failed/i, 'the hero run failed');
+    assert.match(log, backend);
     assert.equal(await page.isHidden('#error-panel'), true, 'error panel is visible after the first run');
 
     await page.fill('#qasm-editor', 'OPENQASM 2.0;\nqreg q[2];\nfoo q[0];\n');
@@ -99,72 +111,42 @@ async function smoke(path, badge) {
   }
 }
 
-// The story page never touches the GPU: it loads, scrolls to the end, and stays clean.
-test('/story.html scrolls to the end with no CSP violations, errors, other origins or WebGPU use', async () => {
+// story.html is a stub that forwards to the "How it works" chapters.
+test('/story.html forwards to /index.html#how with no CSP violations or errors', async () => {
   const page = await browser.newPage();
   try {
-    /** @type {string[]} */
-    const problems = [];
-    page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
-    page.on('console', (msg) => { if (msg.type() === 'error') problems.push(`console.error: ${msg.text()}`); });
-    page.on('request', (req) => {
-      const { protocol, origin: reqOrigin } = new URL(req.url());
-      if ((protocol === 'http:' || protocol === 'https:') && reqOrigin !== origin) {
-        problems.push(`request to another origin: ${req.url()}`);
-      }
-    });
-    await page.addInitScript(() => {
-      const w = /** @type {any} */ (window);
-      w.__cspViolations = [];
-      w.__gpuCalls = [];
-      document.addEventListener('securitypolicyviolation', (e) => {
-        w.__cspViolations.push(`${e.violatedDirective} blocked ${e.blockedURI}`);
-      });
-      // Record any request for an adapter or a device, whichever path the page takes.
-      const gpu = navigator.gpu;
-      if (gpu) {
-        const requestAdapter = gpu.requestAdapter.bind(gpu);
-        gpu.requestAdapter = (...args) => { w.__gpuCalls.push('requestAdapter'); return requestAdapter(...args); };
-      }
-      if (typeof GPUAdapter !== 'undefined') {
-        const requestDevice = GPUAdapter.prototype.requestDevice;
-        GPUAdapter.prototype.requestDevice = function (...args) {
-          w.__gpuCalls.push('requestDevice');
-          return requestDevice.apply(this, args);
-        };
-      }
-    });
-
+    const problems = await watch(page);
     await page.goto(`${origin}/story.html`);
-    await page.evaluate(async () => {
-      // Scroll in steps until the bottom stops moving, so scroll-driven code runs at each position.
-      let last = -1;
-      while (window.scrollY !== last) {
-        last = window.scrollY;
-        window.scrollTo(0, document.documentElement.scrollHeight);
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }
-    });
-
+    await page.waitForURL(`${origin}/index.html#how`, { timeout: 10_000 });
     assert.deepEqual(problems, []);
     assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
       'securitypolicyviolation events');
-    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__gpuCalls), [],
-      'the story page requested a WebGPU adapter or device');
-    const csp = await page.evaluate(() => {
-      const next = document.head.querySelector('meta[charset]')?.nextElementSibling;
-      return next?.getAttribute('http-equiv') === 'Content-Security-Policy' ? next.getAttribute('content') : null;
-    });
-    assert.equal(csp, CSP, 'the CSP meta is not right after <meta charset>, or its directives changed');
+  } finally {
+    await page.close();
+  }
+});
+
+test('/index.html#compare lands on the speed section', async () => {
+  const page = await browser.newPage();
+  try {
+    const problems = await watch(page);
+    await page.goto(`${origin}/index.html#compare`);
+    await page.waitForFunction(() => location.hash === '#speed', null, { timeout: 10_000 });
+    const top = await page.evaluate(() => document.getElementById('speed')?.getBoundingClientRect().top ?? Infinity);
+    // The top edge may sit under the bar; within 400 px of the top of the window counts as landed.
+    assert.ok(Math.abs(top) < 400, `the speed section is ${top} px from the top of the window`);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
   } finally {
     await page.close();
   }
 });
 
 test('/index.html starts on WebGPU, runs, and reports a bad statement', async () => {
-  await smoke('/index.html', /^WebGPU$/);
+  await smoke('/index.html', /WebGPU/);
 });
 
 test('/index.html?cpu starts on the CPU engine, runs, and reports a bad statement', async () => {
-  await smoke('/index.html?cpu', /^CPU \(\?cpu\)$/);
+  await smoke('/index.html?cpu', /CPU \(\?cpu\)/);
 });

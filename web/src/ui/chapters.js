@@ -1,5 +1,5 @@
 // @ts-check
-// Pure scroll-chapter calculations and copy for web/next.html (#doubling, #pairs, #open).
+// Pure scroll-chapter calculations and copy for web/index.html (#doubling, #pairs, #open).
 // No DOM and no WebGL, so `node --test` can check every rule directly.
 
 import { stateBytes } from '../engine/api.js';
@@ -86,7 +86,7 @@ export function partnerCopy(k, fieldQubits) {
 /** @typedef {{ top: number, h: number }} SectionBox */
 /** @typedef {'hero' | 'doubling' | 'pairs' | 'open' | 'pale'} SceneMode */
 
-/** Pure mapping from scrollY to every visual state on web/next.html.
+/** Pure mapping from scrollY to every visual state on web/index.html.
  * @param {{
  *   scrollY: number,
  *   viewH: number,
