@@ -2,13 +2,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { BENCH_FAMILIES, CUDA_REFERENCE, referenceTimes } from '../src/engine/api.js';
 import { buildFusionSceneData, formatFusionCounts } from '../src/ui/story/fusion-scene.js';
 import {
+  SERIES_STYLE,
   buildFusionCopy,
   buildSpeedCopy,
   cudaUnfusedSeries,
   formatGrowth,
+  layoutSeriesLabels,
   speedChartDomain,
   speedGrowthStats,
   userUnfusedSeries,
@@ -84,4 +88,52 @@ test('fusion copy matches previewFusion data and stays neutral', () => {
   assert.ok(got.copy.includes(String(expected.opsOut)));
   assert.ok(got.copy.includes(`${expected.reductionPct}%`));
   assert.doesNotMatch(`${got.headline} ${got.copy}`, /\b(faster|slower|speedup)\b/i);
+});
+
+test('SERIES_STYLE assigns four distinct shapes and replaces plus with diamond for GHZ', () => {
+  const shapes = BENCH_FAMILIES.map((f) => SERIES_STYLE[f.id].shape);
+  assert.equal(new Set(shapes).size, 4);
+  assert.equal(SERIES_STYLE.ghz.shape, 'diamond');
+  assert.equal(SERIES_STYLE.layered.shape, 'circle');
+  assert.equal(SERIES_STYLE.qft.shape, 'square');
+  assert.equal(SERIES_STYLE.qaoa.shape, 'triangle');
+});
+
+test('layoutSeriesLabels spaces overlapping labels within bounds without shifting separate columns', () => {
+  const placed = layoutSeriesLabels([
+    { x: 520, y: 150, text: 'Yours: Layered', anchor: 'start', isUser: true, family: 'layered', maxY: 358 },
+    { x: 520, y: 152, text: 'Yours: QFT', anchor: 'start', isUser: true, family: 'qft', maxY: 358 },
+    { x: 520, y: 154, text: 'Yours: QAOA', anchor: 'start', isUser: true, family: 'qaoa', maxY: 358 },
+    { x: 520, y: 156, text: 'Yours: GHZ', anchor: 'start', isUser: true, family: 'ghz', maxY: 358 },
+    { x: 744, y: 152, text: 'Layered 10 s', anchor: 'start', isUser: false, family: 'layered', maxY: 402 },
+  ], { minY: 32, minGap: 18 });
+
+  const user = placed.filter((l) => l.isUser).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < user.length; i++) {
+    assert.ok(user[i].y - user[i - 1].y >= 18, `labels too close: ${user[i - 1].y} vs ${user[i].y}`);
+  }
+  const cuda = placed.find((l) => !l.isUser);
+  assert.equal(cuda?.y, 152);
+});
+
+test('legend figure is named, hollow diamond copy is gone, and phone SVG min-widths keep text >= 11 px', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../style.css', import.meta.url)), 'utf8');
+  const js = readFileSync(fileURLToPath(new URL('../src/ui/speed.js', import.meta.url)), 'utf8');
+
+  assert.match(html, /<figure class="legend" aria-labelledby="legend-caption">/);
+  assert.match(html, /<figcaption id="legend-caption">[^<]+<\/figcaption>/);
+  assert.match(html, /class="speed-chart-scroll"/);
+
+  assert.doesNotMatch(js, /hollow diamond/i);
+  assert.match(js, /hollow shapes/i);
+  assert.match(css, /\.speed-series-label-user\s*\{[^}]*paint-order:\s*stroke/);
+
+  // Fusion strip: 590-unit viewBox, 12 px SVG font, min-width >= 541 px guarantees >= 11 px on screen.
+  const fusionMin = Number(css.match(/\.fusion-strip-svg\s*\{[^}]*min-width:\s*(\d+)px/)?.[1]);
+  assert.ok(fusionMin >= 541 && 12 * (fusionMin / 590) >= 11, `fusion-strip-svg min-width ${fusionMin} too small`);
+
+  // Compact speed chart: 372-unit viewBox, 12 px SVG font, min-width >= 341 px guarantees >= 11 px on screen.
+  const chartMin = Number(css.match(/\.speed-chart\s*\{\s*min-width:\s*(\d+)px/)?.[1]);
+  assert.ok(chartMin >= 341 && 12 * (chartMin / 372) >= 11, `speed-chart min-width ${chartMin} too small`);
 });

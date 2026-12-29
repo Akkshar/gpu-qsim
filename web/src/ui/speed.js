@@ -16,14 +16,18 @@ import { buildFusionSceneData, formatFusionCounts } from './story/fusion-scene.j
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/** @typedef {'circle' | 'square' | 'triangle' | 'diamond'} SeriesShape */
 /** Visual encoding per family using stroke width, dash pattern, and shape (never colour alone).
- *  @type {Record<BenchFamily, { width: number, dash: string, shape: 'circle' | 'square' | 'triangle' | 'plus' }>} */
-const SERIES_STYLE = {
+ *  @type {Record<BenchFamily, { width: number, dash: string, shape: SeriesShape }>} */
+export const SERIES_STYLE = {
   layered: { width: 2.6, dash: '', shape: 'circle' },
   qft: { width: 2, dash: '', shape: 'square' },
   qaoa: { width: 2, dash: '6 4', shape: 'triangle' },
-  ghz: { width: 1.8, dash: '2 4', shape: 'plus' },
+  ghz: { width: 1.8, dash: '2 4', shape: 'diamond' },
 };
+
+const LABEL_MIN_GAP = 18;
+const LABEL_CHAR_WIDTH = 8.8;
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -161,36 +165,78 @@ export function speedChartDomain(cuda, user) {
   return { minExp, maxExp, yTicks, xTicks: qs, xMin: qs[0] ?? 16, xMax: qs[qs.length - 1] ?? 28 };
 }
 
-/** Append one marker glyph to an SVG chart. Hollow diamond marks the reader's GPU series.
- *  @param {SVGElement} svg @param {string} shape @param {number} cx @param {number} cy @param {boolean} isUser @param {string} label */
-function addMarker(svg, shape, cx, cy, isUser, label) {
+/** Append one marker glyph to an SVG chart. Hollow shapes mark the reader's GPU series.
+ *  @param {SVGElement} svg @param {SeriesShape} shape @param {number} cx @param {number} cy
+ *  @param {boolean} isUser @param {string} label @param {string} [family] */
+function addMarker(svg, shape, cx, cy, isUser, label, family) {
   const x = Number(cx.toFixed(1));
   const y = Number(cy.toFixed(1));
+  const cls = isUser ? 'speed-marker-user' : 'speed-marker';
   /** @type {SVGElement} */
   let el;
-  if (isUser) {
-    const r = 6;
-    el = svgEl('polygon', {
-      class: 'speed-marker-user',
-      points: `${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}`,
-    });
-  } else if (shape === 'square') {
-    el = svgEl('rect', { class: 'speed-marker', x: x - 4, y: y - 4, width: 8, height: 8 });
+  if (shape === 'square') {
+    const half = isUser ? 4.5 : 4;
+    el = svgEl('rect', { class: cls, x: x - half, y: y - half, width: half * 2, height: half * 2 });
   } else if (shape === 'triangle') {
-    el = svgEl('polygon', { class: 'speed-marker', points: `${x},${y - 5.2} ${x + 5},${y + 4} ${x - 5},${y + 4}` });
-  } else if (shape === 'plus') {
-    el = svgEl('path', { class: 'speed-marker-plus', d: `M${x - 4.5},${y}L${x + 4.5},${y}M${x},${y - 4.5}L${x},${y + 4.5}` });
+    const top = isUser ? 6 : 5.2;
+    const side = isUser ? 5.5 : 5;
+    const bot = isUser ? 4.5 : 4;
+    el = svgEl('polygon', { class: cls, points: `${x},${y - top} ${x + side},${y + bot} ${x - side},${y + bot}` });
+  } else if (shape === 'diamond') {
+    const r = isUser ? 6 : 5.5;
+    el = svgEl('polygon', { class: cls, points: `${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}` });
   } else {
-    el = svgEl('circle', { class: 'speed-marker', cx: x, cy: y, r: 4.5 });
+    el = svgEl('circle', { class: cls, cx: x, cy: y, r: isUser ? 5 : 4.5 });
   }
+  el.setAttribute('data-series', isUser ? 'user' : 'cuda');
+  el.setAttribute('data-shape', shape);
+  if (family) el.setAttribute('data-family', family);
   el.appendChild(svgEl('title', {}, label));
   svg.appendChild(el);
+}
+
+/** @typedef {{ x: number, y: number, text: string, anchor: 'start' | 'end', isUser: boolean, family: BenchFamily, maxY: number }} EndLabel */
+
+/** Space SVG end labels vertically so labels whose horizontal spans overlap keep at least `minGap` px apart.
+ *  @param {EndLabel[]} labels @param {{ minY: number, minGap?: number }} opts
+ *  @returns {EndLabel[]} */
+export function layoutSeriesLabels(labels, { minY, minGap = LABEL_MIN_GAP }) {
+  const placed = labels
+    .map((lbl) => {
+      const estW = lbl.text.length * LABEL_CHAR_WIDTH;
+      const x0 = lbl.anchor === 'end' ? lbl.x - estW : lbl.x;
+      const x1 = lbl.anchor === 'end' ? lbl.x : lbl.x + estW;
+      return { ...lbl, x0, x1, y: Math.max(minY, Math.min(lbl.maxY, lbl.y)) };
+    })
+    .sort((a, b) => a.y - b.y);
+
+  const overlapsX = (/** @type {typeof placed[number]} */ a, /** @type {typeof placed[number]} */ b) =>
+    a.x0 < b.x1 + 4 && b.x0 < a.x1 + 4;
+
+  // Forward pass: push overlapping labels down.
+  for (let i = 1; i < placed.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (overlapsX(placed[j], placed[i]) && placed[i].y - placed[j].y < minGap) {
+        placed[i].y = placed[j].y + minGap;
+      }
+    }
+  }
+  // Reverse pass: pull back inside maxY without overlapping earlier labels.
+  for (let i = placed.length - 1; i >= 0; i--) {
+    if (placed[i].y > placed[i].maxY) placed[i].y = placed[i].maxY;
+    for (let j = i + 1; j < placed.length; j++) {
+      if (overlapsX(placed[i], placed[j]) && placed[j].y - placed[i].y < minGap) {
+        placed[i].y = Math.max(minY, placed[j].y - minGap);
+      }
+    }
+  }
+  return placed.map(({ x, y, text, anchor, isUser, family, maxY }) => ({ x, y, text, anchor, isUser, family, maxY }));
 }
 
 /** Render the log-scale SVG chart with CUDA `qsim` and optional WebGPU series.
  *  @param {SVGElement} svg
  *  @param {{ cuda: ChartSeries[], user: ChartSeries[], compact: boolean, adapter?: string }} opts */
-function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
+export function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
   const width = compact ? 372 : 940;
   const height = compact ? 320 : 410;
   const padL = compact ? 66 : 68;
@@ -227,8 +273,8 @@ function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
   }
   svg.appendChild(svgEl('line', { class: 'svg-axis-line', x1: padL, x2: width - padR, y1: padT + plotH, y2: padT + plotH }));
 
-  // Plot CUDA qsim series (solid markers, family dashes) and avoid overlapping right-edge labels.
-  /** @type {{ y: number, text: string }[]} */
+  // Plot CUDA qsim series (solid markers, family dashes) and collect wide-screen end labels.
+  /** @type {EndLabel[]} */
   const endLabels = [];
   for (const s of cuda) {
     const st = SERIES_STYLE[s.id];
@@ -238,56 +284,95 @@ function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
       points: pts,
       'stroke-width': st.width,
       'stroke-dasharray': st.dash,
+      'data-series': 'cuda',
+      'data-family': s.id,
     }));
     for (const p of s.points) {
-      addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), false, `${s.label} ${p.n}q · CUDA qsim: ${formatMs(p.ms)}`);
+      addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), false, `${s.label} ${p.n}q · CUDA qsim: ${formatMs(p.ms)}`, s.id);
     }
     const last = s.points[s.points.length - 1];
-    endLabels.push({ y: yOf(last.ms) + 4, text: `${s.label} ${formatAxisMs(last.ms)}` });
-  }
-  if (!compact) {
-    endLabels.sort((a, b) => a.y - b.y);
-    for (let i = 1; i < endLabels.length; i++) {
-      if (endLabels[i].y - endLabels[i - 1].y < 16) endLabels[i].y = endLabels[i - 1].y + 16;
-    }
-    for (const lbl of endLabels) {
-      svg.appendChild(svgEl('text', { class: 'speed-series-label', x: width - padR + 14, y: lbl.y.toFixed(1) }, lbl.text));
-    }
+    endLabels.push({
+      x: width - padR + 14,
+      y: yOf(last.ms) + 4,
+      text: `${s.label} ${formatAxisMs(last.ms)}`,
+      anchor: 'start',
+      isUser: false,
+      family: s.id,
+      maxY: height - 8,
+    });
   }
 
-  // Plot the reader's GPU unfused medians (hollow diamonds + dashed line).
+  // Plot the reader's GPU unfused medians (hollow version of each family's marker + dashed line).
   for (const s of user) {
+    const st = SERIES_STYLE[s.id];
     if (s.points.length >= 2) {
       const pts = s.points.map((p) => `${xOf(p.n).toFixed(1)},${yOf(p.ms).toFixed(1)}`).join(' ');
-      svg.appendChild(svgEl('polyline', { class: 'speed-line-user', points: pts }));
+      svg.appendChild(svgEl('polyline', {
+        class: 'speed-line-user',
+        points: pts,
+        'data-series': 'user',
+        'data-family': s.id,
+      }));
     }
     for (const p of s.points) {
-      addMarker(svg, 'diamond', xOf(p.n), yOf(p.ms), true, `${s.label} ${p.n}q · Your GPU (unfused): ${formatMs(p.ms)}`);
+      addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), true, `${s.label} ${p.n}q · Your GPU (unfused): ${formatMs(p.ms)}`, s.id);
+    }
+    const last = s.points[s.points.length - 1];
+    const text = `Yours: ${s.label}`;
+    const lastX = xOf(last.n);
+    const estW = text.length * LABEL_CHAR_WIDTH;
+    const atRightEdge = last.n === domain.xMax;
+    const fitsRight = lastX + 10 + estW <= width - 6;
+    endLabels.push({
+      x: atRightEdge ? width - padR + 14 : (fitsRight ? lastX + 10 : lastX - 10),
+      y: yOf(last.ms) + 4,
+      text,
+      anchor: atRightEdge || fitsRight ? 'start' : 'end',
+      isUser: true,
+      family: s.id,
+      maxY: atRightEdge ? height - 8 : padT + plotH - 6,
+    });
+  }
+
+  if (!compact) {
+    for (const lbl of layoutSeriesLabels(endLabels, { minY: padT + 10 })) {
+      const attrs = {
+        class: lbl.isUser ? 'speed-series-label speed-series-label-user' : 'speed-series-label',
+        x: lbl.x.toFixed(1),
+        y: lbl.y.toFixed(1),
+        'text-anchor': lbl.anchor,
+        'data-series': lbl.isUser ? 'user' : 'cuda',
+        'data-family': lbl.family,
+      };
+      svg.appendChild(svgEl('text', attrs, lbl.text));
     }
   }
 }
 
 /** Render the compact shape/dash legend below the chart so series never rely on colour alone.
  *  @param {HTMLElement} list @param {ChartSeries[]} cuda @param {boolean} hasUser */
-function renderSpeedLegend(list, cuda, hasUser) {
+export function renderSpeedLegend(list, cuda, hasUser) {
   const frag = document.createDocumentFragment();
   for (const s of cuda) {
     const st = SERIES_STYLE[s.id];
     const li = document.createElement('li');
     const swatch = svgEl('svg', { class: 'speed-legend-swatch', viewBox: '0 0 32 14', 'aria-hidden': 'true' });
     swatch.appendChild(svgEl('line', { class: 'speed-line', x1: 1, x2: 31, y1: 7, y2: 7, 'stroke-width': st.width, 'stroke-dasharray': st.dash }));
-    addMarker(swatch, st.shape, 16, 7, false, s.label);
+    addMarker(swatch, st.shape, 16, 7, false, s.label, s.id);
     const text = document.createElement('span');
     text.textContent = `${s.label} (CUDA qsim)`;
     li.append(swatch, text);
     frag.appendChild(li);
   }
   const userLi = document.createElement('li');
-  const userSwatch = svgEl('svg', { class: 'speed-legend-swatch', viewBox: '0 0 32 14', 'aria-hidden': 'true' });
-  userSwatch.appendChild(svgEl('line', { class: 'speed-line-user', x1: 1, x2: 31, y1: 7, y2: 7 }));
-  addMarker(userSwatch, 'diamond', 16, 7, true, 'Your GPU');
+  const userSwatch = svgEl('svg', { class: 'speed-legend-swatch speed-legend-swatch-user', viewBox: '0 0 56 14', 'aria-hidden': 'true' });
+  userSwatch.appendChild(svgEl('line', { class: 'speed-line-user', x1: 1, x2: 55, y1: 7, y2: 7 }));
+  userSwatch.appendChild(svgEl('circle', { class: 'speed-marker-user', cx: 8, cy: 7, r: 4 }));
+  userSwatch.appendChild(svgEl('rect', { class: 'speed-marker-user', x: 18, y: 3, width: 8, height: 8 }));
+  userSwatch.appendChild(svgEl('polygon', { class: 'speed-marker-user', points: '36,2.5 40.5,10.5 31.5,10.5' }));
+  userSwatch.appendChild(svgEl('polygon', { class: 'speed-marker-user', points: '48,2.5 52.5,7 48,11.5 43.5,7' }));
   const userText = document.createElement('span');
-  userText.textContent = hasUser ? 'Your GPU (unfused)' : 'Your GPU (after suite runs)';
+  userText.textContent = hasUser ? 'Your GPU (unfused, hollow shapes)' : 'Your GPU (hollow shapes, after suite runs)';
   userLi.append(userSwatch, userText);
   frag.appendChild(userLi);
   list.replaceChildren(frag);
@@ -364,8 +449,8 @@ export function createSpeedSection(deps) {
     renderSpeedChart(chartSvg, { cuda: cudaSeries, user: userSeries, compact: mobileMq.matches, adapter: currentAdapter });
     renderSpeedLegend(legendEl, cudaSeries, userSeries.length > 0);
     chartNoteEl.textContent = userSeries.length > 0
-      ? `Hollow diamonds show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
-      : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow diamonds on this chart.`;
+      ? `Hollow shapes show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
+      : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow shapes on this chart.`;
   };
 
   mobileMq.addEventListener('change', redrawChart);
