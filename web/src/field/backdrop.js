@@ -118,7 +118,7 @@ void main(){
   ${grid ? 'vec2 uv=vec2(vP.x/uAspect,vP.y)*.5+.5; vec4 A=texture(uA,uv),B=texture(uB,uv); float g=B.y,k=B.z,wy=vP.y+B.x; vec2 f=A.xy,gt=A.zw;' : 'float g; vec2 w=warp(vP,g),gt,f=psi(w,gt); float k=keep(vP),wy=w.y;'}
   float lv=length(gt)*4./TAU+1e-3,th=(dot(f,f)>1e-12?atan(f.y,f.x):0.)/TAU*4.;
   float px=abs(fract(th+.5)-.5)/lv*uHalf, gap=uHalf/lv/uDpr;
-  float line=(1.-smoothstep(.6*uDpr,.6*uDpr+1.,px))*smoothstep(6.,18.,gap);
+  float line=(1.-smoothstep(.6*uDpr,.6*uDpr+1.,px))*smoothstep(6.,18.,gap)*step(1e-12,dot(f,f))*step(1e-6,length(gt));
   if(uLight>0.){o=vec4(mix(vec3(.863,.906,.890),vec3(.655,.757,.722),line*k*uLight),1.);return;}
   vec3 ground=vec3(.0235,.0863,.1098); vec2 md=vP-uMid; float near=exp(-dot(md,md)*.8);
   float b=(mix(.34,.95,near)+g*1.1)*k*uWave;
@@ -334,9 +334,10 @@ export function createBackdrop(gl, opts = {}) {
     back(/** @type {Frame} */ s, still = false) {
       stepRipples(s.now, still);
       // a ripple where the head reaches each column of gates
+      // (columns the head passes while the gates are hidden are skipped without a ripple)
       while (!still && colsDone < circuit.cols && s.head >= -s.aspect + 2 * s.aspect * (0.02 + circuit.columnX[colsDone] * 0.96)) {
         const x = -s.aspect + 2 * s.aspect * (0.02 + circuit.columnX[colsDone] * 0.96);
-        api.ripple(x, 1 - (2 * (circuit.wireOf[colsDone] + 1)) / (Math.max(MAX_FIELD_QUBITS, s.wires) + 1), false, s.now);
+        if (s.gates > 0.01) api.ripple(x, 1 - (2 * (circuit.wireOf[colsDone] + 1)) / (Math.max(MAX_FIELD_QUBITS, s.wires) + 1), false, s.now);
         colsDone++;
       }
       flat(() => {

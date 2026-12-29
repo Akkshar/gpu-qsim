@@ -11,6 +11,7 @@ const MAX_DPR = 2;
 const MOVE_MS = 700;
 const COLLAPSE_MS = 900;
 const DEFAULT_SPLIT = 0.22; // how far apart the two halves of the cube open, in half-widths of the cube, when a target qubit is set
+const LINK_BUDGET = 1024; // most partner lines drawn, so a dense state at 17 qubits does not turn into a white block
 const TEX_BITS = 9; // texture rows are 512 amplitudes wide
 const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 
@@ -50,10 +51,11 @@ const POINT_F = `#version 300 es
 precision highp float; in vec3 vC; in float vA; out vec4 o;
 void main(){float r=length(gl_PointCoord-.5);float a=vA*(1.-smoothstep(.4,.5,r));if(r>.5||a<.05)discard;o=vec4(vC,a);}`;
 const LINK_V = `${COMMON}
-out float vA;
+out float vA; uniform int uStride;
 void main(){
-  int k=gl_VertexID>>1, lo=((k>>uTarget)<<(uTarget+1))|(k&((1<<uTarget)-1)), id=(gl_VertexID&1)==0?lo:lo|(1<<uTarget); float d;
-  gl_Position=project(id,d); vec2 a=amp(lo),b=amp(lo|(1<<uTarget)); vA=.7*min(1.,sqrt(min(dot(a,a),dot(b,b))/uPmax)*2.);
+  // only about LINK_BUDGET of the partner lines are drawn: line j stands for a scattered pick among the next uStride pairs
+  int j=gl_VertexID>>1, k=j*uStride+int((uint(j)*2654435761u>>8)%uint(uStride)), lo=((k>>uTarget)<<(uTarget+1))|(k&((1<<uTarget)-1)), id=(gl_VertexID&1)==0?lo:lo|(1<<uTarget); float d;
+  gl_Position=project(id,d); vec2 a=amp(lo),b=amp(lo|(1<<uTarget)); vA=.5*min(1.,sqrt(min(dot(a,a),dot(b,b))/uPmax)*2.);
 }`;
 const LINK_F = `#version 300 es
 precision highp float; in float vA; out vec4 o; void main(){o=vec4(.9,.93,.91,vA);}`;
@@ -261,7 +263,7 @@ export function createField(canvas, opts = {}) {
     for (const [prog, count, mode, pass] of /** @type {const} */ ([
       [gpu.points, 2 ** shown, g.POINTS, 0],
       [gpu.points, 2 ** shown, g.POINTS, 1],
-      [gpu.links, paired ? 2 ** shown : 0, g.LINES, 0],
+      [gpu.links, paired ? 2 * Math.min(LINK_BUDGET, 2 ** (shown - 1)) : 0, g.LINES, 0],
     ])) {
       if (!count) continue;
       // links go on top, without touching depth; points are depth-tested so near ones cover far ones.
@@ -298,6 +300,7 @@ export function createField(canvas, opts = {}) {
       g.uniform3fv(u('uPal'), PALETTE);
       g.uniform1i(u('uTarget'), target);
       g.uniform1f(u('uSplit'), split);
+      if (mode === g.LINES) g.uniform1i(u('uStride'), Math.max(1, 2 ** (shown - 1) / LINK_BUDGET));
       g.drawArrays(mode, 0, count);
     }
     back?.front(scene);
