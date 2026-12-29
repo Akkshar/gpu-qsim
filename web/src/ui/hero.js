@@ -222,9 +222,18 @@ function applyScroll() {
       field.setPartners(s.target, s.cubeQubits);
     }
     if (mobile) {
-      const y = s.mode === 'pairs' ? 0.42 : s.mode === 'doubling' ? 0.36 : 0.42;
-      const size = s.mode === 'pairs' ? 0.72 : s.mode === 'doubling' ? 0.88 : 1.05;
-      field.setPlace(0, y, size);
+      if (s.mode === 'hero') {
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        // Phones (aspect ~0.46) keep size 1.05 at y 0.42; cap fit on wider upright tablets (e.g. 820x1180)
+        // so the cube stays above the headline at 47svh.
+        const size = Math.min(1.05, 0.5 / Math.min(1, aspect));
+        const y = size < 0.9 ? 0.46 : 0.42;
+        field.setPlace(0, y, size);
+      } else {
+        const y = s.mode === 'pairs' ? 0.42 : 0.36;
+        const size = s.mode === 'pairs' ? 0.72 : 0.88;
+        field.setPlace(0, y, size);
+      }
     } else if (s.mode === 'pairs') {
       field.setPlace(0.44, 0.04, 0.72);
     } else {
