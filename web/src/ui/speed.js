@@ -1,0 +1,432 @@
+// @ts-check
+// Speed section (#speed in web/next.html): CUDA qsim (unfused) log-scale SVG chart with the
+// reader's GPU as a second series, short fusion explanation replacing story scene 3, and the
+// reused Compare view table and runner.
+
+import { BENCH_FAMILIES, CUDA_REFERENCE, referenceTimes } from '../engine/api.js';
+import { createCompareView, m4SizesForFamily } from './compare-view.js';
+import { formatMs } from './format.js';
+import { buildFusionSceneData, formatFusionCounts } from './story/fusion-scene.js';
+
+/** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
+/** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
+/** @typedef {import('./session.js').Session} Session */
+/** @typedef {{ family: BenchFamily, n: number, fuse: number, medianMs: number, reps: number }} MeasuredRow */
+/** @typedef {{ id: BenchFamily, label: string, points: { n: number, ms: number }[] }} ChartSeries */
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Visual encoding per family using stroke width, dash pattern, and shape (never colour alone).
+ *  @type {Record<BenchFamily, { width: number, dash: string, shape: 'circle' | 'square' | 'triangle' | 'plus' }>} */
+const SERIES_STYLE = {
+  layered: { width: 2.6, dash: '', shape: 'circle' },
+  qft: { width: 2, dash: '', shape: 'square' },
+  qaoa: { width: 2, dash: '6 4', shape: 'triangle' },
+  ghz: { width: 1.8, dash: '2 4', shape: 'plus' },
+};
+
+/** @param {string} id @returns {HTMLElement} */
+function byId(id) {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing required element #${id}`);
+  return el;
+}
+
+/** @param {string} tag @param {Record<string, string | number>} attrs @param {string} [text] */
+function svgEl(tag, attrs, text) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== '') el.setAttribute(k, String(v));
+  }
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/** Format a growth factor to one decimal place. @param {number} v */
+export function formatGrowth(v) {
+  return `${v.toFixed(1)}×`;
+}
+
+/** Format a time axis tick label cleanly in ms or s. @param {number} ms */
+function formatAxisMs(ms) {
+  if (ms >= 1000) return `${ms >= 10000 ? Math.round(ms / 1000) : +(ms / 1000).toFixed(1)} s`;
+  return `${ms < 1 ? ms.toFixed(1) : Math.round(ms)} ms`;
+}
+
+/** Build unfused `qsim` CUDA series directly from `m4-reference.js`. @returns {ChartSeries[]} */
+export function cudaUnfusedSeries() {
+  return BENCH_FAMILIES.map((fam) => ({
+    id: fam.id,
+    label: fam.label,
+    points: m4SizesForFamily(fam.id)
+      .map((n) => ({ n, ms: referenceTimes(fam.id, n)?.qsim }))
+      .filter((p) => typeof p.ms === 'number' && Number.isFinite(p.ms) && p.ms > 0)
+      .map((p) => ({ n: p.n, ms: /** @type {number} */ (p.ms) })),
+  })).filter((s) => s.points.length > 0);
+}
+
+/** Filter completed Compare rows down to unfused (`fuse === 0`) medians grouped by family.
+ *  @param {MeasuredRow[]} rows @returns {ChartSeries[]} */
+export function userUnfusedSeries(rows) {
+  /** @type {Map<BenchFamily, { n: number, ms: number }[]>} */
+  const byFam = new Map();
+  for (const r of rows) {
+    if (r.fuse !== 0 || !Number.isFinite(r.medianMs) || r.medianMs <= 0) continue;
+    const list = byFam.get(r.family) ?? [];
+    list.push({ n: r.n, ms: r.medianMs });
+    byFam.set(r.family, list);
+  }
+  return BENCH_FAMILIES
+    .filter((f) => byFam.has(f.id))
+    .map((f) => ({
+      id: f.id,
+      label: f.label,
+      points: (byFam.get(f.id) ?? []).sort((a, b) => a.n - b.n),
+    }));
+}
+
+/** Compute exact 4-qubit step growth ratios from the unfused CUDA `qsim` series.
+ *  @param {ChartSeries[]} [series] */
+export function speedGrowthStats(series = cudaUnfusedSeries()) {
+  /** @type {number[]} */
+  const below20 = [];
+  /** @type {number[]} */
+  const above20 = [];
+  for (const s of series) {
+    const byN = new Map(s.points.map((p) => [p.n, p.ms]));
+    for (const [n, ms] of byN) {
+      const next = byN.get(n + 4);
+      if (next === undefined || !(ms > 0)) continue;
+      if (n < 20) below20.push(next / ms);
+      else above20.push(next / ms);
+    }
+  }
+  const range = (/** @type {number[]} */ xs) => ({ min: Math.min(...xs), max: Math.max(...xs) });
+  return {
+    below20: range(below20),
+    above20: range(above20),
+    allQubits: [...new Set(series.flatMap((s) => s.points.map((p) => p.n)))].sort((a, b) => a - b),
+  };
+}
+
+/** Build verified, neutral heading and provenance copy from `m4-reference.js`.
+ *  @param {typeof CUDA_REFERENCE.meta} [meta] */
+export function buildSpeedCopy(meta = CUDA_REFERENCE.meta) {
+  const { below20, above20 } = speedGrowthStats();
+  const hiRange = `${formatGrowth(above20.min)} to ${formatGrowth(above20.max)}`;
+  const loRange = `${formatGrowth(below20.min)} to ${formatGrowth(below20.max)}`;
+  return {
+    headline: `Past 20 qubits, four more take ${hiRange} as long`,
+    lead:
+      `From 16 to 20 qubits, four more take ${loRange} as long while launch overhead still matters. `
+      + `Past 20 qubits, four more take ${hiRange} as long: sixteen times the amplitudes, plus more gates.`,
+    provenance:
+      `CUDA qsim (unfused) · ${meta.gpu} · ${meta.precision} · median of ${meta.rounds} rounds · measured ${meta.date}`,
+    below20,
+    above20,
+  };
+}
+
+/** Build the concise fusion explanation from QFT 16 `previewFusion` (replaces story scene 3). */
+export function buildFusionCopy() {
+  const data = buildFusionSceneData();
+  const counts = formatFusionCounts(data);
+  return {
+    data,
+    headline: `Gate fusion: ${counts} on ${data.family.toUpperCase()} ${data.numQubits}`,
+    copy:
+      `With fusion K=${data.maxQubits} (${data.strategy}), ${data.family.toUpperCase()} ${data.numQubits} drops from `
+      + `${data.opsIn} to ${data.opsOut} ops (${data.reductionPct}% fewer state-vector passes) by merging nearby gates `
+      + `into multi-qubit matrices. Fusion runs once on the host before timing and does not always reduce wall time on small circuits; `
+      + `the table below compares unfused and fused rows side by side.`,
+  };
+}
+
+/** Compute power-of-10 y-axis bounds covering CUDA and any measured WebGPU series.
+ *  @param {ChartSeries[]} cuda @param {ChartSeries[]} user */
+export function speedChartDomain(cuda, user) {
+  const all = [...cuda, ...user].flatMap((s) => s.points);
+  let minExp = -1;
+  let maxExp = 4;
+  for (const p of all) {
+    if (!(p.ms > 0) || !Number.isFinite(p.ms)) continue;
+    const e = Math.log10(p.ms);
+    if (e < minExp) minExp = Math.floor(e);
+    if (e > maxExp) maxExp = Math.ceil(e);
+  }
+  /** @type {number[]} */
+  const yTicks = [];
+  for (let e = minExp; e <= maxExp; e++) yTicks.push(10 ** e);
+  const qs = [...new Set(all.map((p) => p.n))].sort((a, b) => a - b);
+  return { minExp, maxExp, yTicks, xTicks: qs, xMin: qs[0] ?? 16, xMax: qs[qs.length - 1] ?? 28 };
+}
+
+/** Append one marker glyph to an SVG chart. Hollow diamond marks the reader's GPU series.
+ *  @param {SVGElement} svg @param {string} shape @param {number} cx @param {number} cy @param {boolean} isUser @param {string} label */
+function addMarker(svg, shape, cx, cy, isUser, label) {
+  const x = Number(cx.toFixed(1));
+  const y = Number(cy.toFixed(1));
+  /** @type {SVGElement} */
+  let el;
+  if (isUser) {
+    const r = 6;
+    el = svgEl('polygon', {
+      class: 'speed-marker-user',
+      points: `${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}`,
+    });
+  } else if (shape === 'square') {
+    el = svgEl('rect', { class: 'speed-marker', x: x - 4, y: y - 4, width: 8, height: 8 });
+  } else if (shape === 'triangle') {
+    el = svgEl('polygon', { class: 'speed-marker', points: `${x},${y - 5.2} ${x + 5},${y + 4} ${x - 5},${y + 4}` });
+  } else if (shape === 'plus') {
+    el = svgEl('path', { class: 'speed-marker-plus', d: `M${x - 4.5},${y}L${x + 4.5},${y}M${x},${y - 4.5}L${x},${y + 4.5}` });
+  } else {
+    el = svgEl('circle', { class: 'speed-marker', cx: x, cy: y, r: 4.5 });
+  }
+  el.appendChild(svgEl('title', {}, label));
+  svg.appendChild(el);
+}
+
+/** Render the log-scale SVG chart with CUDA `qsim` and optional WebGPU series.
+ *  @param {SVGElement} svg
+ *  @param {{ cuda: ChartSeries[], user: ChartSeries[], compact: boolean, adapter?: string }} opts */
+function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
+  const width = compact ? 372 : 940;
+  const height = compact ? 320 : 410;
+  const padL = compact ? 66 : 68;
+  const padR = compact ? 20 : 210;
+  const padT = 22;
+  const padB = compact ? 44 : 46;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const domain = speedChartDomain(cuda, user);
+  const xSpan = Math.max(1, domain.xMax - domain.xMin);
+  const ySpan = Math.max(1, domain.maxExp - domain.minExp);
+  const xOf = (/** @type {number} */ n) => padL + ((n - domain.xMin) / xSpan) * plotW;
+  const yOf = (/** @type {number} */ ms) => padT + (1 - (Math.log10(ms) - domain.minExp) / ySpan) * plotH;
+
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  const meta = CUDA_REFERENCE.meta;
+  svg.setAttribute(
+    'aria-label',
+    `Run time in milliseconds against qubits on a log scale for unfused CUDA qsim (${meta.gpu}, ${meta.precision}, ${meta.date})`
+    + (user.length > 0 ? ` and your GPU (${adapter || 'WebGPU'}, unfused)` : ''),
+  );
+  svg.replaceChildren();
+
+  for (const ms of domain.yTicks) {
+    const y = yOf(ms).toFixed(1);
+    svg.appendChild(svgEl('line', { class: 'speed-grid-line', x1: padL, x2: width - padR, y1: y, y2: y }));
+    svg.appendChild(svgEl('text', { class: 'speed-axis-label', x: padL - 10, y: Number(y) + 4, 'text-anchor': 'end' }, formatAxisMs(ms)));
+  }
+  for (const n of domain.xTicks) {
+    const x = xOf(n).toFixed(1);
+    svg.appendChild(svgEl('line', { class: 'svg-tick-line', x1: x, x2: x, y1: padT + plotH, y2: padT + plotH + 5 }));
+    const label = !compact && n === domain.xTicks[0] ? `${n} qubits` : String(n);
+    svg.appendChild(svgEl('text', { class: 'speed-axis-label', x, y: padT + plotH + 22, 'text-anchor': 'middle' }, label));
+  }
+  svg.appendChild(svgEl('line', { class: 'svg-axis-line', x1: padL, x2: width - padR, y1: padT + plotH, y2: padT + plotH }));
+
+  // Plot CUDA qsim series (solid markers, family dashes) and avoid overlapping right-edge labels.
+  /** @type {{ y: number, text: string }[]} */
+  const endLabels = [];
+  for (const s of cuda) {
+    const st = SERIES_STYLE[s.id];
+    const pts = s.points.map((p) => `${xOf(p.n).toFixed(1)},${yOf(p.ms).toFixed(1)}`).join(' ');
+    svg.appendChild(svgEl('polyline', {
+      class: 'speed-line',
+      points: pts,
+      'stroke-width': st.width,
+      'stroke-dasharray': st.dash,
+    }));
+    for (const p of s.points) {
+      addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), false, `${s.label} ${p.n}q · CUDA qsim: ${formatMs(p.ms)}`);
+    }
+    const last = s.points[s.points.length - 1];
+    endLabels.push({ y: yOf(last.ms) + 4, text: `${s.label} ${formatAxisMs(last.ms)}` });
+  }
+  if (!compact) {
+    endLabels.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < 16) endLabels[i].y = endLabels[i - 1].y + 16;
+    }
+    for (const lbl of endLabels) {
+      svg.appendChild(svgEl('text', { class: 'speed-series-label', x: width - padR + 14, y: lbl.y.toFixed(1) }, lbl.text));
+    }
+  }
+
+  // Plot the reader's GPU unfused medians (hollow diamonds + dashed line).
+  for (const s of user) {
+    if (s.points.length >= 2) {
+      const pts = s.points.map((p) => `${xOf(p.n).toFixed(1)},${yOf(p.ms).toFixed(1)}`).join(' ');
+      svg.appendChild(svgEl('polyline', { class: 'speed-line-user', points: pts }));
+    }
+    for (const p of s.points) {
+      addMarker(svg, 'diamond', xOf(p.n), yOf(p.ms), true, `${s.label} ${p.n}q · Your GPU (unfused): ${formatMs(p.ms)}`);
+    }
+  }
+}
+
+/** Render the compact shape/dash legend below the chart so series never rely on colour alone.
+ *  @param {HTMLElement} list @param {ChartSeries[]} cuda @param {boolean} hasUser */
+function renderSpeedLegend(list, cuda, hasUser) {
+  const frag = document.createDocumentFragment();
+  for (const s of cuda) {
+    const st = SERIES_STYLE[s.id];
+    const li = document.createElement('li');
+    const swatch = svgEl('svg', { class: 'speed-legend-swatch', viewBox: '0 0 32 14', 'aria-hidden': 'true' });
+    swatch.appendChild(svgEl('line', { class: 'speed-line', x1: 1, x2: 31, y1: 7, y2: 7, 'stroke-width': st.width, 'stroke-dasharray': st.dash }));
+    addMarker(swatch, st.shape, 16, 7, false, s.label);
+    const text = document.createElement('span');
+    text.textContent = `${s.label} (CUDA qsim)`;
+    li.append(swatch, text);
+    frag.appendChild(li);
+  }
+  const userLi = document.createElement('li');
+  const userSwatch = svgEl('svg', { class: 'speed-legend-swatch', viewBox: '0 0 32 14', 'aria-hidden': 'true' });
+  userSwatch.appendChild(svgEl('line', { class: 'speed-line-user', x1: 1, x2: 31, y1: 7, y2: 7 }));
+  addMarker(userSwatch, 'diamond', 16, 7, true, 'Your GPU');
+  const userText = document.createElement('span');
+  userText.textContent = hasUser ? 'Your GPU (unfused)' : 'Your GPU (after suite runs)';
+  userLi.append(userSwatch, userText);
+  frag.appendChild(userLi);
+  list.replaceChildren(frag);
+}
+
+/** Render a compact two-row SVG tick strip showing unfused vs fused op counts for QFT 16.
+ *  @param {HTMLElement} container @param {ReturnType<typeof buildFusionSceneData>} data */
+function renderFusionStrip(container, data) {
+  const width = 590;
+  const height = 84;
+  const padL = 94;
+  const trackW = width - padL - 84;
+  const maxOps = Math.max(data.opsIn, data.opsOut, 1);
+  const svg = svgEl('svg', {
+    class: 'fusion-strip-svg',
+    viewBox: `0 0 ${width} ${height}`,
+    role: 'img',
+    'aria-label': `Gate fusion tick strip: ${data.opsIn} unfused ops merged into ${data.opsOut} fused ops at K=${data.maxQubits}`,
+  });
+
+  const drawRow = (/** @type {string} */ label, /** @type {{ width: number }[]} */ ops, /** @type {number} */ y) => {
+    svg.appendChild(svgEl('text', { class: 'speed-axis-label', x: 0, y: y + 14 }, label));
+    svg.appendChild(svgEl('rect', { class: 'fusion-track', x: padL, y, width: trackW, height: 18, rx: 2 }));
+    const step = trackW / maxOps;
+    ops.forEach((op, idx) => {
+      const w = Math.max(1.2, Math.min(step * 0.82, op.width > 1 ? step * 0.9 : 1.5));
+      svg.appendChild(svgEl('rect', {
+        class: op.width > 2 ? 'fusion-tick-wide' : 'fusion-tick',
+        x: (padL + idx * step).toFixed(2),
+        y: y + 2,
+        width: w.toFixed(2),
+        height: 14,
+      }));
+    });
+    svg.appendChild(svgEl('text', { class: 'speed-series-label', x: padL + trackW + 10, y: y + 14 }, `${ops.length} ops`));
+  };
+
+  drawRow('Unfused', data.unfusedOps, 10);
+  drawRow(`Fused K=${data.maxQubits}`, data.fusedOps, 46);
+  container.replaceChildren(svg);
+}
+
+/** Initialize the v5 `#speed` section: chart, fusion block, and reused Compare view.
+ *  @param {{
+ *    forceCpu: boolean,
+ *    session: Session,
+ *    onRestartEngine: (maxQubits?: number) => Promise<EngineInfo>,
+ *    onSuiteRunningChange?: (running: boolean) => void,
+ *    onLayoutChange?: () => void,
+ *  }} deps */
+export function createSpeedSection(deps) {
+  const copy = buildSpeedCopy();
+  const fusion = buildFusionCopy();
+  const cudaSeries = cudaUnfusedSeries();
+  const chartSvg = /** @type {SVGElement} */ (/** @type {unknown} */ (byId('speed-chart')));
+  const legendEl = byId('speed-legend');
+  const chartNoteEl = byId('speed-chart-note');
+  const mobileMq = matchMedia('(max-width: 820px)');
+
+  byId('speed-title').textContent = copy.headline;
+  byId('speed-lead').textContent = copy.lead;
+  byId('speed-provenance').textContent = copy.provenance;
+  byId('fusion-title').textContent = fusion.headline;
+  byId('fusion-copy').textContent = fusion.copy;
+  renderFusionStrip(byId('fusion-strip'), fusion.data);
+
+  /** @type {MeasuredRow[]} */
+  let userRows = [];
+  /** @type {string} */
+  let currentAdapter = '';
+
+  const redrawChart = () => {
+    const userSeries = userUnfusedSeries(userRows);
+    renderSpeedChart(chartSvg, { cuda: cudaSeries, user: userSeries, compact: mobileMq.matches, adapter: currentAdapter });
+    renderSpeedLegend(legendEl, cudaSeries, userSeries.length > 0);
+    chartNoteEl.textContent = userSeries.length > 0
+      ? `Hollow diamonds show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
+      : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow diamonds on this chart.`;
+  };
+
+  mobileMq.addEventListener('change', redrawChart);
+  redrawChart();
+
+  const compareView = createCompareView(
+    {
+      lcdScreen: byId('compare-lcd-screen'),
+      captureHeader: byId('compare-capture-header'),
+      cpuNotice: byId('compare-cpu-notice'),
+      cpuNoticeText: byId('compare-cpu-notice-text'),
+      lostNotice: byId('compare-lost-notice'),
+      lostText: byId('compare-lost-text'),
+      restartBtn: /** @type {HTMLButtonElement} */ (byId('compare-restart-btn')),
+      runBtn: /** @type {HTMLButtonElement} */ (byId('compare-run-btn')),
+      cancelBtn: /** @type {HTMLButtonElement} */ (byId('compare-cancel-btn')),
+      status: byId('compare-status'),
+      progressStrip: byId('compare-progress-strip'),
+      progressText: byId('compare-progress-text'),
+      progressMeta: byId('compare-progress-meta'),
+      progressFill: byId('compare-progress-fill'),
+      refLine: byId('compare-ref-line'),
+      refMethod: byId('compare-ref-method'),
+      refNote: byId('compare-ref-note'),
+      familiesRoot: byId('compare-families'),
+      optInDialog: /** @type {HTMLDialogElement} */ (byId('compare-optin-dialog')),
+      optInTitle: byId('compare-optin-title'),
+      optInBody: byId('compare-optin-body'),
+      optInConfirmBtn: /** @type {HTMLButtonElement} */ (byId('compare-optin-confirm-btn')),
+      optInCancelBtn: /** @type {HTMLButtonElement} */ (byId('compare-optin-cancel-btn')),
+    },
+    {
+      forceCpu: deps.forceCpu,
+      session: deps.session,
+      onRestartEngine: deps.onRestartEngine,
+      onSuiteRunningChange: deps.onSuiteRunningChange,
+      onResultsChange(rows) {
+        userRows = rows;
+        redrawChart();
+        deps.onLayoutChange?.();
+      },
+    },
+  );
+
+  return {
+    /** @param {EngineInfo} info */
+    bindInfo(info) {
+      currentAdapter = info.adapter;
+      compareView.bindInfo(info);
+      compareView.onViewActivated();
+      redrawChart();
+      deps.onLayoutChange?.();
+    },
+    /** @param {string} detail */
+    handleDeviceLost(detail) {
+      compareView.handleDeviceLost(detail);
+      deps.onLayoutChange?.();
+    },
+    /** @param {boolean} busy */
+    setExternalBusy(busy) {
+      compareView.setExternalBusy(busy);
+    },
+  };
+}
