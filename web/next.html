@@ -287,23 +287,82 @@
         <section id="speed" class="pale-section" aria-labelledby="speed-title">
           <div class="section-head">
             <p class="kicker mono">Benchmarks</p>
-            <h2 id="speed-title">Speed on your GPU</h2>
+            <h2 id="speed-title">Speed next to CUDA</h2>
+            <p id="speed-lead" class="speed-lead"></p>
+            <p id="speed-provenance" class="speed-provenance mono"></p>
           </div>
-          <div class="section-grid">
-            <p>
-              Reference CUDA medians—both unfused and with gate fusion—sit beside your browser's WebGPU measurements on the same circuits. Ratios compare
-              like-for-like fusion settings and include hardware, browser, and API overhead.
-            </p>
-            <div class="section-action">
-              <p>Run the comparison suite in your browser against the measured CUDA reference dataset.</p>
-              <a class="button-link" href="./index.html#compare">Compare your GPU</a>
+
+          <figure class="speed-chart-wrap" aria-labelledby="speed-chart-note">
+            <svg id="speed-chart" class="speed-chart" viewBox="0 0 940 410" role="img" aria-label="Run time against qubits on a log scale"></svg>
+            <ul id="speed-legend" class="speed-legend mono" aria-label="Chart series legend"></ul>
+            <figcaption id="speed-chart-note" class="speed-chart-note"></figcaption>
+          </figure>
+
+          <section class="speed-fusion" aria-labelledby="fusion-title">
+            <h3 id="fusion-title" class="speed-subhead">Gate fusion</h3>
+            <p id="fusion-copy" class="speed-fusion-copy"></p>
+            <div id="fusion-strip" class="fusion-strip"></div>
+          </section>
+
+          <section class="speed-compare" aria-labelledby="compare-title">
+            <div class="compare-head">
+              <h3 id="compare-title" class="speed-subhead">Compare your GPU</h3>
+              <div class="compare-actions">
+                <button id="compare-run-btn" type="button" class="btn-solid">Run suite</button>
+                <button id="compare-cancel-btn" type="button" class="btn-outline" disabled>Cancel</button>
+              </div>
             </div>
-          </div>
+
+            <div id="compare-lcd-screen" class="compare-summary" aria-label="Compare suite summary"></div>
+
+            <p class="capture-header mono"><span id="compare-capture-header">Initializing…</span></p>
+
+            <div id="compare-cpu-notice" class="runner-notice" role="status" hidden>
+              <p>
+                <span id="compare-cpu-notice-text"></span>
+                <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility" target="_blank" rel="noopener noreferrer">WebGPU browser support</a>
+              </p>
+            </div>
+
+            <div id="compare-lost-notice" class="runner-notice is-alert" role="alert" hidden>
+              <div class="notice-row">
+                <p id="compare-lost-text"></p>
+                <button id="compare-restart-btn" type="button" class="btn-outline">Restart engine</button>
+              </div>
+            </div>
+
+            <p id="compare-status" class="run-status mono" role="status" aria-live="polite">Initializing…</p>
+
+            <div id="compare-progress-strip" class="progress-strip" role="status" aria-live="polite" hidden>
+              <div class="progress-head mono">
+                <span id="compare-progress-text"></span>
+                <span id="compare-progress-meta" class="field-sub"></span>
+              </div>
+              <div class="progress-track"><div id="compare-progress-fill" class="progress-fill"></div></div>
+            </div>
+
+            <div class="compare-ref">
+              <span id="compare-ref-line" class="mono"></span>
+              <span id="compare-ref-method" class="timing-note"></span>
+              <span id="compare-ref-note" class="timing-note"></span>
+            </div>
+
+            <div id="compare-families" class="compare-families"></div>
+          </section>
+
+          <dialog id="compare-optin-dialog" class="confirm-dialog" aria-labelledby="compare-optin-title" aria-describedby="compare-optin-body">
+            <h3 id="compare-optin-title"></h3>
+            <p id="compare-optin-body"></p>
+            <div class="confirm-actions">
+              <button id="compare-optin-cancel-btn" type="button" class="btn-outline">Cancel</button>
+              <button id="compare-optin-confirm-btn" type="button" class="btn-solid">Enable &amp; run</button>
+            </div>
+          </dialog>
         </section>
 
         <footer class="footer">
           <a href="https://github.com/Akkshar/gpu-qsim">Read the source</a>
-          <a href="./index.html#compare">Compare your GPU</a>
+          <a href="#run">Run a circuit</a>
           <a href="#top">Back to the top</a>
         </footer>
       </div>

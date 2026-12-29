@@ -16,6 +16,7 @@ import { doublingCopy, mix, partnerCopy, sceneForScroll, smoothstep } from './ch
 import { createSession, isDeviceLostError } from './session.js';
 import { createStore } from './store.js';
 import { createRunner } from './runner.js';
+import { createSpeedSection } from './speed.js';
 
 /** @typedef {import('./hero-circuits.js').CircuitId} CircuitId */
 
@@ -105,7 +106,7 @@ const field = canvas
   : null;
 
 const darkQuiet = ['.bar', '.hero-copy', '.legend', '#doubling .count', '#doubling .note', '#pairs .note'];
-const paleQuiet = ['.bar', '#run .section-head', '#run .runner-grid', '#speed .section-head', '#speed .section-grid', '.footer'];
+const paleQuiet = ['.bar', '#run .section-head', '#run .runner-grid', '#speed .section-head', '#speed .speed-chart-wrap', '#speed .speed-fusion', '#speed .speed-compare', '.footer'];
 
 /** Measure bounding boxes of page sections relative to document top. */
 function measureSections() {
@@ -225,6 +226,9 @@ function scheduleScroll() {
 
 /** @type {ReturnType<typeof createRunner>} */
 let circuitRunner;
+/** @type {ReturnType<typeof createSpeedSection>} */
+let speedSection;
+let compareSuiteRunning = false;
 
 const session = createSession({
   forceCpu,
@@ -232,13 +236,16 @@ const session = createSession({
   onInfo(info) {
     syncHeroCounts(Math.min(MAX_FIELD_QUBITS, info.maxReadbackQubits));
     circuitRunner?.bindInfo(info);
+    speedSection?.bindInfo(info);
     applyScroll();
   },
   onLost(message) {
     circuitRunner?.handleDeviceLost(message);
+    speedSection?.handleDeviceLost(message);
   },
   onFlightChange(busy, mode) {
-    circuitRunner?.setFlightState(busy, mode);
+    circuitRunner?.setFlightState(busy || compareSuiteRunning, mode);
+    speedSection?.setExternalBusy(busy && !compareSuiteRunning);
   },
 });
 
@@ -247,6 +254,21 @@ circuitRunner = createRunner({
   store,
   field,
   forceCpu,
+  onLayoutChange: scheduleScroll,
+});
+
+speedSection = createSpeedSection({
+  forceCpu,
+  session,
+  onRestartEngine: (maxQubits) => session.restart(maxQubits),
+  onSuiteRunningChange(running) {
+    compareSuiteRunning = running;
+    if (running) field?.pause();
+    else field?.resume();
+    circuitRunner?.setFlightState(running || session.isBusy(), 'benchmark');
+    for (const btn of buttons) btn.disabled = running;
+    scheduleScroll();
+  },
   onLayoutChange: scheduleScroll,
 });
 
@@ -310,6 +332,7 @@ const runner = createHeroRunner({
 
 for (const btn of buttons) {
   btn.addEventListener('click', () => {
+    if (compareSuiteRunning) return;
     const op = btn.dataset.op;
     if (op === 'measure') runner.enqueue({ kind: 'measure' });
     else if (op === 'qft' || op === 'super' || op === 'ghz' || op === 'random') runner.enqueue({ kind: 'circuit', id: op });

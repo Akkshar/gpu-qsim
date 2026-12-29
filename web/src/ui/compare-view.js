@@ -345,6 +345,7 @@ function buildDetailContent(info, familyLabel, result) {
  *    session: Session,
  *    onRestartEngine: (maxQubits?: number) => Promise<EngineInfo>,
  *    onSuiteRunningChange?: (running: boolean) => void,
+ *    onResultsChange?: (rows: { family: BenchFamily, n: number, fuse: number, medianMs: number, reps: number }[]) => void,
  *  }} deps */
 export function createCompareView(els, deps) {
   /** @type {EngineInfo | null} */
@@ -379,6 +380,24 @@ export function createCompareView(els, deps) {
   els.refLine.textContent = ref.line;
   els.refMethod.textContent = ref.method;
   els.refNote.textContent = ref.note;
+
+  const notifyResults = () => {
+    if (!deps.onResultsChange) return;
+    /** @type {{ family: BenchFamily, n: number, fuse: number, medianMs: number, reps: number }[]} */
+    const rows = [];
+    for (const [key, outcome] of results) {
+      if (outcome.kind !== 'ok') continue;
+      const [family, nStr, fuseStr] = key.split(':');
+      rows.push({
+        family: /** @type {BenchFamily} */ (family),
+        n: Number(nStr),
+        fuse: Number(fuseStr),
+        medianMs: outcome.result.medianMs,
+        reps: outcome.result.reps,
+      });
+    }
+    deps.onResultsChange(rows);
+  };
 
   const ensureOpsLoaded = () => {
     if (opsLoaded) return;
@@ -974,6 +993,7 @@ export function createCompareView(els, deps) {
           });
           completed++;
           lastRunCompleted = completed;
+          notifyResults();
           renderFamilies();
         } catch (err) {
           if (isDeviceLostError(err) || deps.session.getInfo().lost) {
@@ -1096,6 +1116,7 @@ export function createCompareView(els, deps) {
         lastRunCompleted = 0;
         lastRunTotal = 0;
         lastRunCancelled = false;
+        notifyResults();
       }
       if (!selectionInitialized) {
         selectionInitialized = true;
