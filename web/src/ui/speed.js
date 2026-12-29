@@ -16,14 +16,20 @@ import { buildFusionSceneData, formatFusionCounts } from './story/fusion-scene.j
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/** @typedef {'circle' | 'square' | 'triangle' | 'diamond'} SeriesShape */
 /** Visual encoding per family using stroke width, dash pattern, and shape (never colour alone).
- *  @type {Record<BenchFamily, { width: number, dash: string, shape: 'circle' | 'square' | 'triangle' | 'plus' }>} */
-const SERIES_STYLE = {
+ *  Filled shapes mark CUDA qsim; hollow versions mark the reader's GPU.
+ *  @type {Record<BenchFamily, { width: number, dash: string, shape: SeriesShape }>} */
+export const SERIES_STYLE = {
   layered: { width: 2.6, dash: '', shape: 'circle' },
   qft: { width: 2, dash: '', shape: 'square' },
   qaoa: { width: 2, dash: '6 4', shape: 'triangle' },
-  ghz: { width: 1.8, dash: '2 4', shape: 'plus' },
+  ghz: { width: 1.8, dash: '2 4', shape: 'diamond' },
 };
+
+/** Chart SVG viewBox widths shared with the minimum rendered sizes in web/style.css. */
+export const SPEED_CHART_WIDTH = { wide: 940, compact: 320 };
+export const FUSION_STRIP_WIDTH = 590;
 
 /** @param {string} id @returns {HTMLElement} */
 function byId(id) {
@@ -161,28 +167,58 @@ export function speedChartDomain(cuda, user) {
   return { minExp, maxExp, yTicks, xTicks: qs, xMin: qs[0] ?? 16, xMax: qs[qs.length - 1] ?? 28 };
 }
 
-/** Append one marker glyph to an SVG chart. Hollow diamond marks the reader's GPU series.
- *  @param {SVGElement} svg @param {string} shape @param {number} cx @param {number} cy @param {boolean} isUser @param {string} label */
+/** Space endpoint labels vertically so labels whose horizontal spans overlap stay separated by minGap.
+ *  @param {{ x: number, y: number, text: string, isUser: boolean }[]} labels
+ *  @param {{ minGap?: number, minY: number, maxY: number }} opts */
+export function placeEndLabels(labels, { minGap = 16, minY, maxY }) {
+  const placed = labels.map((l) => ({ ...l }));
+  // Conservative width estimate for 12px Martian Mono at wdth 87 (~7.4px per char).
+  const spanOf = (/** @type {{ x: number, text: string }} */ l) => [l.x, l.x + l.text.length * 7.4];
+  placed.sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < placed.length; i++) {
+    const [a0, a1] = spanOf(placed[i]);
+    for (let j = 0; j < i; j++) {
+      const [b0, b1] = spanOf(placed[j]);
+      if (a0 < b1 + 6 && b0 < a1 + 6 && placed[i].y - placed[j].y < minGap) {
+        placed[i].y = placed[j].y + minGap;
+      }
+    }
+  }
+  for (let i = placed.length - 1; i >= 0; i--) {
+    if (placed[i].y > maxY) placed[i].y = maxY;
+    const [a0, a1] = spanOf(placed[i]);
+    for (let j = placed.length - 1; j > i; j--) {
+      const [b0, b1] = spanOf(placed[j]);
+      if (a0 < b1 + 6 && b0 < a1 + 6 && placed[j].y - placed[i].y < minGap) {
+        placed[i].y = Math.max(minY, placed[j].y - minGap);
+      }
+    }
+  }
+  return placed;
+}
+
+/** Append one marker glyph to an SVG chart. Filled shapes mark CUDA qsim; hollow versions mark the reader's GPU.
+ *  @param {SVGElement} svg @param {SeriesShape} shape @param {number} cx @param {number} cy @param {boolean} isUser @param {string} label */
 function addMarker(svg, shape, cx, cy, isUser, label) {
   const x = Number(cx.toFixed(1));
   const y = Number(cy.toFixed(1));
+  const cls = isUser ? 'speed-marker-user' : 'speed-marker';
   /** @type {SVGElement} */
   let el;
-  if (isUser) {
-    const r = 6;
-    el = svgEl('polygon', {
-      class: 'speed-marker-user',
-      points: `${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}`,
-    });
-  } else if (shape === 'square') {
-    el = svgEl('rect', { class: 'speed-marker', x: x - 4, y: y - 4, width: 8, height: 8 });
+  if (shape === 'square') {
+    const half = isUser ? 4.5 : 4;
+    el = svgEl('rect', { class: cls, x: x - half, y: y - half, width: half * 2, height: half * 2 });
   } else if (shape === 'triangle') {
-    el = svgEl('polygon', { class: 'speed-marker', points: `${x},${y - 5.2} ${x + 5},${y + 4} ${x - 5},${y + 4}` });
-  } else if (shape === 'plus') {
-    el = svgEl('path', { class: 'speed-marker-plus', d: `M${x - 4.5},${y}L${x + 4.5},${y}M${x},${y - 4.5}L${x},${y + 4.5}` });
+    el = isUser
+      ? svgEl('polygon', { class: cls, points: `${x},${y - 5.8} ${x + 5.6},${y + 4.4} ${x - 5.6},${y + 4.4}` })
+      : svgEl('polygon', { class: cls, points: `${x},${y - 5.2} ${x + 5},${y + 4} ${x - 5},${y + 4}` });
+  } else if (shape === 'diamond') {
+    const r = isUser ? 6 : 5.4;
+    el = svgEl('polygon', { class: cls, points: `${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}` });
   } else {
-    el = svgEl('circle', { class: 'speed-marker', cx: x, cy: y, r: 4.5 });
+    el = svgEl('circle', { class: cls, cx: x, cy: y, r: isUser ? 5 : 4.5 });
   }
+  el.setAttribute('data-shape', shape);
   el.appendChild(svgEl('title', {}, label));
   svg.appendChild(el);
 }
@@ -190,13 +226,13 @@ function addMarker(svg, shape, cx, cy, isUser, label) {
 /** Render the log-scale SVG chart with CUDA `qsim` and optional WebGPU series.
  *  @param {SVGElement} svg
  *  @param {{ cuda: ChartSeries[], user: ChartSeries[], compact: boolean, adapter?: string }} opts */
-function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
-  const width = compact ? 372 : 940;
-  const height = compact ? 320 : 410;
-  const padL = compact ? 66 : 68;
-  const padR = compact ? 20 : 210;
+export function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
+  const width = compact ? SPEED_CHART_WIDTH.compact : SPEED_CHART_WIDTH.wide;
+  const height = compact ? 300 : 410;
+  const padL = compact ? 64 : 68;
+  const padR = compact ? 16 : 210;
   const padT = 22;
-  const padB = compact ? 44 : 46;
+  const padB = compact ? 42 : 46;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const domain = speedChartDomain(cuda, user);
@@ -217,7 +253,7 @@ function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
   for (const ms of domain.yTicks) {
     const y = yOf(ms).toFixed(1);
     svg.appendChild(svgEl('line', { class: 'speed-grid-line', x1: padL, x2: width - padR, y1: y, y2: y }));
-    svg.appendChild(svgEl('text', { class: 'speed-axis-label', x: padL - 10, y: Number(y) + 4, 'text-anchor': 'end' }, formatAxisMs(ms)));
+    svg.appendChild(svgEl('text', { class: 'speed-axis-label', x: padL - 8, y: Number(y) + 4, 'text-anchor': 'end' }, formatAxisMs(ms)));
   }
   for (const n of domain.xTicks) {
     const x = xOf(n).toFixed(1);
@@ -227,9 +263,10 @@ function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
   }
   svg.appendChild(svgEl('line', { class: 'svg-axis-line', x1: padL, x2: width - padR, y1: padT + plotH, y2: padT + plotH }));
 
-  // Plot CUDA qsim series (solid markers, family dashes) and avoid overlapping right-edge labels.
-  /** @type {{ y: number, text: string }[]} */
+  /** @type {{ x: number, y: number, text: string, isUser: boolean }[]} */
   const endLabels = [];
+
+  // Plot CUDA qsim series (filled markers, family dashes).
   for (const s of cuda) {
     const st = SERIES_STYLE[s.id];
     const pts = s.points.map((p) => `${xOf(p.n).toFixed(1)},${yOf(p.ms).toFixed(1)}`).join(' ');
@@ -243,26 +280,42 @@ function renderSpeedChart(svg, { cuda, user, compact, adapter }) {
       addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), false, `${s.label} ${p.n}q · CUDA qsim: ${formatMs(p.ms)}`);
     }
     const last = s.points[s.points.length - 1];
-    endLabels.push({ y: yOf(last.ms) + 4, text: `${s.label} ${formatAxisMs(last.ms)}` });
-  }
-  if (!compact) {
-    endLabels.sort((a, b) => a.y - b.y);
-    for (let i = 1; i < endLabels.length; i++) {
-      if (endLabels[i].y - endLabels[i - 1].y < 16) endLabels[i].y = endLabels[i - 1].y + 16;
-    }
-    for (const lbl of endLabels) {
-      svg.appendChild(svgEl('text', { class: 'speed-series-label', x: width - padR + 14, y: lbl.y.toFixed(1) }, lbl.text));
-    }
+    endLabels.push({
+      x: last.n === domain.xMax ? width - padR + 14 : xOf(last.n) + 10,
+      y: yOf(last.ms) + 4,
+      text: `${s.label} ${formatAxisMs(last.ms)}`,
+      isUser: false,
+    });
   }
 
-  // Plot the reader's GPU unfused medians (hollow diamonds + dashed line).
+  // Plot the reader's GPU unfused medians (hollow version of each circuit's marker + dashed line).
   for (const s of user) {
+    const st = SERIES_STYLE[s.id];
     if (s.points.length >= 2) {
       const pts = s.points.map((p) => `${xOf(p.n).toFixed(1)},${yOf(p.ms).toFixed(1)}`).join(' ');
       svg.appendChild(svgEl('polyline', { class: 'speed-line-user', points: pts }));
     }
     for (const p of s.points) {
-      addMarker(svg, 'diamond', xOf(p.n), yOf(p.ms), true, `${s.label} ${p.n}q · Your GPU (unfused): ${formatMs(p.ms)}`);
+      addMarker(svg, st.shape, xOf(p.n), yOf(p.ms), true, `${s.label} ${p.n}q · Your GPU (unfused): ${formatMs(p.ms)}`);
+    }
+    const last = s.points[s.points.length - 1];
+    endLabels.push({
+      x: last.n === domain.xMax ? width - padR + 14 : xOf(last.n) + 10,
+      y: yOf(last.ms) + 4,
+      text: `Yours: ${s.label}`,
+      isUser: true,
+    });
+  }
+
+  // Phones have no room for endpoint labels; wide screens show all spaced labels with a ground-coloured outline.
+  if (!compact) {
+    const placed = placeEndLabels(endLabels, { minGap: 16, minY: padT + 10, maxY: padT + plotH + 4 });
+    for (const lbl of placed) {
+      svg.appendChild(svgEl('text', {
+        class: lbl.isUser ? 'speed-series-label speed-series-label-user' : 'speed-series-label',
+        x: lbl.x.toFixed(1),
+        y: lbl.y.toFixed(1),
+      }, lbl.text));
     }
   }
 }
@@ -283,11 +336,14 @@ function renderSpeedLegend(list, cuda, hasUser) {
     frag.appendChild(li);
   }
   const userLi = document.createElement('li');
-  const userSwatch = svgEl('svg', { class: 'speed-legend-swatch', viewBox: '0 0 32 14', 'aria-hidden': 'true' });
-  userSwatch.appendChild(svgEl('line', { class: 'speed-line-user', x1: 1, x2: 31, y1: 7, y2: 7 }));
-  addMarker(userSwatch, 'diamond', 16, 7, true, 'Your GPU');
+  const userSwatch = svgEl('svg', { class: 'speed-legend-swatch speed-legend-swatch-user', viewBox: '0 0 56 14', 'aria-hidden': 'true' });
+  userSwatch.appendChild(svgEl('line', { class: 'speed-line-user', x1: 1, x2: 55, y1: 7, y2: 7 }));
+  addMarker(userSwatch, 'circle', 9, 7, true, 'Your GPU: Layered');
+  addMarker(userSwatch, 'square', 21, 7, true, 'Your GPU: QFT');
+  addMarker(userSwatch, 'triangle', 33, 7, true, 'Your GPU: QAOA');
+  addMarker(userSwatch, 'diamond', 46, 7, true, 'Your GPU: GHZ');
   const userText = document.createElement('span');
-  userText.textContent = hasUser ? 'Your GPU (unfused)' : 'Your GPU (after suite runs)';
+  userText.textContent = hasUser ? 'Your GPU (hollow shapes, unfused)' : 'Your GPU (hollow shapes, after suite runs)';
   userLi.append(userSwatch, userText);
   frag.appendChild(userLi);
   list.replaceChildren(frag);
@@ -296,7 +352,7 @@ function renderSpeedLegend(list, cuda, hasUser) {
 /** Render a compact two-row SVG tick strip showing unfused vs fused op counts for QFT 16.
  *  @param {HTMLElement} container @param {ReturnType<typeof buildFusionSceneData>} data */
 function renderFusionStrip(container, data) {
-  const width = 590;
+  const width = FUSION_STRIP_WIDTH;
   const height = 84;
   const padL = 94;
   const trackW = width - padL - 84;
@@ -364,8 +420,8 @@ export function createSpeedSection(deps) {
     renderSpeedChart(chartSvg, { cuda: cudaSeries, user: userSeries, compact: mobileMq.matches, adapter: currentAdapter });
     renderSpeedLegend(legendEl, cudaSeries, userSeries.length > 0);
     chartNoteEl.textContent = userSeries.length > 0
-      ? `Hollow diamonds show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
-      : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow diamonds on this chart.`;
+      ? `Hollow shapes show your GPU (${currentAdapter || 'WebGPU'}, unfused medians). Filled shapes show CUDA qsim (${CUDA_REFERENCE.meta.gpu}).`
+      : `Run the suite below on WebGPU to plot your GPU's unfused medians as hollow shapes on this chart.`;
   };
 
   mobileMq.addEventListener('change', redrawChart);

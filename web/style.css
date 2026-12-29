@@ -587,21 +587,24 @@ input[type='range'] { width: 100%; height: 32px; accent-color: var(--text-dark);
   gap: var(--space-2);
   min-width: 0;
 }
-.speed-chart { display: block; width: 100%; max-width: 960px; height: auto; }
+.speed-chart-scroll { overflow-x: auto; min-width: 0; max-width: 100%; }
+/* Wide chart is 940 units wide, so 862px min-width keeps its 12px labels at least 11px; narrower screens scroll it. */
+.speed-chart { display: block; width: 100%; max-width: 960px; min-width: 862px; height: auto; }
 .speed-grid-line { stroke: var(--decor-pale); stroke-width: 1; }
 .speed-line { fill: none; stroke: var(--text-pale); stroke-linecap: round; stroke-linejoin: round; }
 .speed-line-user { fill: none; stroke: var(--text-pale); stroke-width: 2; stroke-dasharray: 5 4; }
 .speed-marker { fill: var(--text-pale); stroke: var(--ground-pale); stroke-width: 1; }
-.speed-marker-plus { fill: none; stroke: var(--text-pale); stroke-width: 2.2; stroke-linecap: square; }
-.speed-marker-user { fill: var(--ground-pale); stroke: var(--text-pale); stroke-width: 2.4; }
-.speed-axis-label { font-family: var(--font-mono); font-size: 12px; fill: var(--quiet-pale); }
-.speed-series-label { font-family: var(--font-mono); font-size: 12px; font-weight: 600; fill: var(--text-pale); }
+.speed-marker-user { fill: var(--ground-pale); stroke: var(--text-pale); stroke-width: 2.2; }
+.speed-axis-label { font-family: var(--font-mono); font-variation-settings: 'wdth' 87; font-size: 12px; fill: var(--quiet-pale); }
+.speed-series-label { font-family: var(--font-mono); font-variation-settings: 'wdth' 87; font-size: 12px; font-weight: 600; fill: var(--text-pale); paint-order: stroke fill; stroke: var(--ground-pale); stroke-width: 4px; stroke-linejoin: round; }
 .speed-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: var(--text-xs); color: var(--text-pale); }
 .speed-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .speed-legend-swatch { width: 32px; height: 14px; flex: none; overflow: visible; }
+.speed-legend-swatch-user { width: 56px; }
 .speed-chart-note, .speed-fusion-copy { max-width: 68ch; font-size: var(--text-sm); color: var(--quiet-pale); }
-.fusion-strip { overflow-x: auto; }
-.fusion-strip-svg { display: block; width: 100%; max-width: 620px; min-width: 300px; height: auto; }
+.fusion-strip { overflow-x: auto; min-width: 0; max-width: 100%; }
+/* The drawing is 590 units wide, so 590px min-width keeps its 12px labels at 12px; narrower screens scroll it. */
+.fusion-strip-svg { display: block; width: 100%; max-width: 620px; min-width: 590px; height: auto; }
 .fusion-track { fill: var(--surface-pale); stroke: var(--decor-pale); stroke-width: 1; }
 .fusion-tick { fill: var(--quiet-pale); }
 .fusion-tick-wide { fill: var(--text-pale); }
@@ -713,6 +716,8 @@ input[type='range'] { width: 100%; height: 32px; accent-color: var(--text-dark);
 
 @media (max-width: 820px) {
   .runner-grid, .speed-chart-wrap, .speed-fusion, .speed-compare { padding: var(--space-2); }
+  /* Compact chart is 320 units wide, so 320px min-width keeps its 12px labels at 12px at 390px wide without scrolling. */
+  .speed-chart { min-width: 320px; }
   .compare-table-scroll { --cmp-family-w: 84px; --cmp-size-w: 64px; }
   .ann-right { margin-left: 0; }
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

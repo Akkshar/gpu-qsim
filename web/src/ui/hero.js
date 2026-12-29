@@ -222,8 +222,10 @@ function applyScroll() {
       field.setPartners(s.target, s.cubeQubits);
     }
     if (mobile) {
-      const y = s.mode === 'pairs' ? 0.42 : s.mode === 'doubling' ? 0.36 : 0.42;
-      const size = s.mode === 'pairs' ? 0.72 : s.mode === 'doubling' ? 0.88 : 1.05;
+      // On wider upright viewports (e.g. 820x1180 tablets), cap fit and lift slightly so the cube stays above the 47svh hero text.
+      const heroTablet = s.mode === 'hero' && innerHeight > innerWidth && innerWidth / innerHeight > 0.52;
+      const y = s.mode === 'pairs' ? 0.42 : s.mode === 'doubling' ? 0.36 : heroTablet ? 0.46 : 0.42;
+      const size = s.mode === 'pairs' ? 0.72 : s.mode === 'doubling' ? 0.88 : heroTablet ? Math.min(1.05, 0.485 / (innerWidth / innerHeight)) : 1.05;
       field.setPlace(0, y, size);
     } else if (s.mode === 'pairs') {
       field.setPlace(0.44, 0.04, 0.72);

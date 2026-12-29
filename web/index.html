@@ -43,9 +43,9 @@
           <output id="hero-log" class="hero-log mono" aria-live="polite">Starting…</output>
         </div>
 
-        <figure class="legend">
+        <figure class="legend" aria-labelledby="legend-caption">
           <i class="wheel big" aria-hidden="true"></i>
-          <figcaption>Colour is phase, 0 to 2π. Size is probability.</figcaption>
+          <figcaption id="legend-caption">Colour is phase, 0 to 2π. Size is probability.</figcaption>
           <ul class="phase-stops mono" aria-label="Cardinal phase colours">
             <li><i class="swatch swatch-p0" aria-hidden="true"></i>0</li>
             <li><i class="swatch swatch-p1" aria-hidden="true"></i>π/2</li>
@@ -294,7 +294,9 @@
           </div>
 
           <figure class="speed-chart-wrap" aria-labelledby="speed-chart-note">
-            <svg id="speed-chart" class="speed-chart" viewBox="0 0 940 410" role="img" aria-label="Run time against qubits on a log scale"></svg>
+            <div class="speed-chart-scroll">
+              <svg id="speed-chart" class="speed-chart" viewBox="0 0 940 410" role="img" aria-label="Run time against qubits on a log scale"></svg>
+            </div>
             <ul id="speed-legend" class="speed-legend mono" aria-label="Chart series legend"></ul>
             <figcaption id="speed-chart-note" class="speed-chart-note"></figcaption>
           </figure>

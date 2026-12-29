@@ -150,3 +150,76 @@ test('/index.html starts on WebGPU, runs, and reports a bad statement', async ()
 test('/index.html?cpu starts on the CPU engine, runs, and reports a bad statement', async () => {
   await smoke('/index.html?cpu', /CPU \(\?cpu\)/);
 });
+
+test('speed chart visitor markers are distinct, figure.legend is named, and phone text is at least 11 px', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const problems = await watch(page);
+    await page.goto(`${origin}/index.html?cpu`);
+    await page.waitForFunction(() => (
+      Boolean(document.querySelector('#speed-chart .speed-axis-label'))
+      && Boolean(document.querySelector('#fusion-strip svg .speed-axis-label'))
+    ), null, { timeout: FIRST_RUN_MS });
+
+    const phone = await page.evaluate(() => {
+      const fig = document.querySelector('figure.legend');
+      const labelledBy = fig?.getAttribute('aria-labelledby');
+      const legendName = fig?.getAttribute('aria-label')
+        || (labelledBy ? document.getElementById(labelledBy)?.textContent?.trim() : '')
+        || '';
+
+      const axisTextPx = (/** @type {Element | null} */ svg) => {
+        if (!svg) return 0;
+        const vb = (svg.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+        const vbW = vb[2] || 0;
+        const text = svg.querySelector('.speed-axis-label');
+        if (!vbW || !text) return 0;
+        return parseFloat(getComputedStyle(text).fontSize) * (svg.getBoundingClientRect().width / vbW);
+      };
+
+      return {
+        legendName,
+        chartAxisPx: axisTextPx(document.getElementById('speed-chart')),
+        fusionAxisPx: axisTextPx(document.querySelector('#fusion-strip svg')),
+        pageOverflowsX: document.documentElement.scrollWidth > window.innerWidth + 1,
+      };
+    });
+
+    assert.ok(phone.legendName.length > 0, 'figure.legend has no accessible name');
+    assert.ok(phone.chartAxisPx >= 11, `speed chart axis text ${phone.chartAxisPx.toFixed(2)} px is below 11 px`);
+    assert.ok(phone.fusionAxisPx >= 11, `fusion strip text ${phone.fusionAxisPx.toFixed(2)} px is below 11 px`);
+    assert.equal(phone.pageOverflowsX, false, 'page scrolls sideways at 390 px wide');
+
+    const chart = await page.evaluate(async () => {
+      const { cudaUnfusedSeries, renderSpeedChart } = await import('/src/ui/speed.js');
+      const svg = /** @type {SVGElement} */ (/** @type {unknown} */ (document.getElementById('speed-chart')));
+      const cuda = cudaUnfusedSeries();
+      const user = cuda.map((s) => ({
+        id: s.id,
+        label: s.label,
+        points: s.points.slice(0, 2).map((p) => ({ n: p.n, ms: p.ms * 2 })),
+      }));
+      renderSpeedChart(svg, { cuda, user, compact: false, adapter: 'Test GPU' });
+      const userMarkers = [...svg.querySelectorAll('.speed-marker-user')];
+      const sig = (/** @type {Element} */ el) => (
+        el.tagName === 'polygon'
+          ? `polygon:${(el.getAttribute('points') || '').trim().split(/\s+/).length}`
+          : el.tagName
+      );
+      const wideShapes = [...new Set(userMarkers.map(sig))];
+      const wideLabels = [...svg.querySelectorAll('.speed-series-label-user')].map((el) => el.textContent || '');
+      renderSpeedChart(svg, { cuda, user, compact: true, adapter: 'Test GPU' });
+      const compactLabels = svg.querySelectorAll('.speed-series-label-user').length;
+      return { wideShapes, wideLabels, compactLabels };
+    });
+
+    assert.equal(chart.wideShapes.length, 4, `expected 4 distinct visitor marker shapes, got ${chart.wideShapes.join(', ')}`);
+    assert.equal(chart.wideLabels.length, 4, 'expected 4 visitor end labels on wide chart');
+    assert.equal(chart.compactLabels, 0, 'compact chart should omit visitor end labels');
+    assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
+  } finally {
+    await page.close();
+  }
+});
