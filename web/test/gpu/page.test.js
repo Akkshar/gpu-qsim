@@ -9,7 +9,6 @@
 //   run-btn        disabled while a run is in progress
 //   qasm-editor    the OpenQASM source textarea
 //   error-panel    hidden unless there is an error; shows "Line <n>, Col <m>: ..." for a parse error
-//   telemetry      the engine and run info; not empty once the page has started
 //   speed          the speed section, where the old #compare link lands
 
 import { test, before, after } from 'node:test';
@@ -137,6 +136,8 @@ test('/index.html#compare lands on the speed section', async () => {
     // The top edge may sit under the bar; within 400 px of the top of the window counts as landed.
     assert.ok(Math.abs(top) < 400, `the speed section is ${top} px from the top of the window`);
     assert.deepEqual(problems, []);
+    assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__cspViolations), [],
+      'securitypolicyviolation events');
   } finally {
     await page.close();
   }

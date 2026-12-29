@@ -56,5 +56,4 @@ the editor shows an error with a line number. It also checks that `/story.html` 
 `/index.html#how` and that `/index.html#compare` lands on the speed section. Server and browser
 launch code is shared with the engine tests in `web/test/gpu/harness.js`.
 
-The test relies on these element ids: `hero-log`, `run-btn`, `qasm-editor`, `error-panel`, `telemetry`
-and `speed`. UI changes that rename these ids need a test update from the test owner.
+The test relies on these element ids: `hero-log`, `run-btn`, `qasm-editor`, `error-panel` and `speed`. UI changes that rename these ids need a test update from the test owner.

@@ -150,10 +150,13 @@ function syncFieldStateForMode(mode) {
   }
 }
 
-/** Cube placement on a page wider than the phone layout: above the text on an upright screen, otherwise
- * centred in the space to the right of the hero text and shrunk to fit it.
+/** Cube placement on a page wider than the phone layout. On the first screen it is above the text on an
+ * upright screen, otherwise centred in the space to the right of the hero text and shrunk to fit it. The
+ * chapters keep the usual place, because their panels don't follow the hero's layout.
+ * @param {import('./chapters.js').SceneMode} mode
  * @returns {[number, number, number]} x, y, size as setPlace takes them */
-function widePlace() {
+function widePlace(mode) {
+  if (mode !== 'hero') return [0.46, 0.04, 0.8];
   const copy = document.querySelector('.hero-copy')?.getBoundingClientRect();
   if (!copy || matchMedia('(orientation: portrait)').matches) return [0, 0.41, 0.78];
   const free = 1 - copy.right / innerWidth; // half the free width, where the canvas is 2 wide
@@ -225,7 +228,7 @@ function applyScroll() {
     } else if (s.mode === 'pairs') {
       field.setPlace(0.44, 0.04, 0.72);
     } else {
-      const [x, y, size] = widePlace();
+      const [x, y, size] = widePlace(s.mode);
       field.setPlace(x, y, size);
     }
     updateQuiet(livePale);

@@ -162,7 +162,7 @@ export function setTimingDimmed(containerEl, isPrevious, lcdEls) {
   if (lcdEls) lcdEls.bezel.classList.toggle('is-previous', isPrevious);
 }
 
-/** Format milliseconds into DSEG7-safe digits plus unit so `< 1 ms` to minutes fit in <= 6 chars.
+/** Format milliseconds into short digits plus unit so `< 1 ms` to minutes fit in <= 6 chars.
  *  @param {number} ms @returns {{ value: string, unit: string }} */
 export function formatLcdTime(ms) {
   if (!Number.isFinite(ms) || ms < 0) return { value: '----', unit: '' };
