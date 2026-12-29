@@ -10,8 +10,8 @@ const MAX_PIXELS = 2.3e6;
 const MAX_DPR = 2;
 const MOVE_MS = 700;
 const COLLAPSE_MS = 900;
-const DEFAULT_SPLIT = 0.22; // how far apart the two halves of the cube open, in half-widths of the cube, when a target qubit is set
-const LINK_BUDGET = 1024; // most partner lines drawn, so a dense state at 17 qubits does not turn into a white block
+const DEFAULT_SPLIT = 0.4; // how far apart the two halves of the cube open, in half-widths of the cube, when a target qubit is set
+const LINK_BUDGET = 128; // most partner lines drawn, so a dense state at 17 qubits does not turn into a white block
 const TEX_BITS = 9; // texture rows are 512 amplitudes wide
 const PALETTE = new Float32Array(PHASE_STOPS.flat().map((v) => v / 255));
 
