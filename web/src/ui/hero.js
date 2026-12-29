@@ -3,7 +3,7 @@
 // chapters, the target-qubit slider and the pale-half transition to createEngine() and web/src/field/.
 // Starts once, after the first paint. Nothing else runs on load.
 
-import { createEngine, DeviceLostError, OPT_IN_QUBITS } from '../engine/api.js';
+import { OPT_IN_QUBITS } from '../engine/api.js';
 import { MAX_FIELD_QUBITS } from '../field/layout.js';
 import { createField } from '../field/cube.js';
 import {
@@ -13,8 +13,10 @@ import {
   formatMeasureReadout,
 } from './hero-circuits.js';
 import { doublingCopy, mix, partnerCopy, sceneForScroll, smoothstep } from './chapters.js';
+import { createSession, isDeviceLostError } from './session.js';
+import { createStore } from './store.js';
+import { createRunner } from './runner.js';
 
-/** @typedef {import('../engine/api.js').Engine} Engine */
 /** @typedef {import('./hero-circuits.js').CircuitId} CircuitId */
 
 const MAX_DOUBLING_QUBITS = OPT_IN_QUBITS[OPT_IN_QUBITS.length - 1];
@@ -42,8 +44,7 @@ const kAnnounceEl = document.getElementById('k-announce');
 const plateEl = document.getElementById('plate');
 
 const forceCpu = new URLSearchParams(location.search).has('cpu');
-/** @type {Engine | null} */
-let engine = null;
+const store = createStore();
 /** @type {string} */
 let fieldNote = '';
 let fieldQubits = MAX_FIELD_QUBITS;
@@ -104,7 +105,7 @@ const field = canvas
   : null;
 
 const darkQuiet = ['.bar', '.hero-copy', '.legend', '#doubling .count', '#doubling .note', '#pairs .note'];
-const paleQuiet = ['.bar', '.pale-section .section-head', '.pale-section .section-grid', '.footer'];
+const paleQuiet = ['.bar', '#run .section-head', '#run .runner-grid', '#speed .section-head', '#speed .section-grid', '.footer'];
 
 /** Measure bounding boxes of page sections relative to document top. */
 function measureSections() {
@@ -222,26 +223,40 @@ function scheduleScroll() {
   if (!scrollRaf) scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; applyScroll(); });
 }
 
-/** Ensure we have a live engine (re-creating automatically after device loss). @returns {Promise<Engine>} */
-async function ensureEngine() {
-  if (!engine || engine.info.lost) {
-    engine?.dispose();
-    engine = await createEngine(forceCpu ? { prefer: 'cpu' } : undefined);
-    syncHeroCounts(Math.min(MAX_FIELD_QUBITS, engine.info.maxReadbackQubits));
+/** @type {ReturnType<typeof createRunner>} */
+let circuitRunner;
+
+const session = createSession({
+  forceCpu,
+  store,
+  onInfo(info) {
+    syncHeroCounts(Math.min(MAX_FIELD_QUBITS, info.maxReadbackQubits));
+    circuitRunner?.bindInfo(info);
     applyScroll();
-  }
-  return engine;
-}
+  },
+  onLost(message) {
+    circuitRunner?.handleDeviceLost(message);
+  },
+  onFlightChange(busy, mode) {
+    circuitRunner?.setFlightState(busy, mode);
+  },
+});
+
+circuitRunner = createRunner({
+  session,
+  store,
+  field,
+  forceCpu,
+  onLayoutChange: scheduleScroll,
+});
 
 const runner = createHeroRunner({
   async runCircuit(circuit, opts) {
-    const eng = await ensureEngine();
-    const result = await eng.run(circuit, opts);
-    return { result, info: eng.info };
+    const result = await session.run(circuit, opts);
+    return { result, info: session.getInfo() };
   },
-  async getNumQubits() {
-    const eng = await ensureEngine();
-    return Math.min(MAX_FIELD_QUBITS, eng.info.maxReadbackQubits);
+  getNumQubits() {
+    return Math.min(MAX_FIELD_QUBITS, session.getInfo().maxReadbackQubits);
   },
   onCommit(commit) {
     if (commit.kind === 'circuit') {
@@ -285,8 +300,8 @@ const runner = createHeroRunner({
     applyScroll();
   },
   onError(err) {
-    if (err instanceof DeviceLostError || (err instanceof Error && err.name === 'DeviceLostError')) {
-      engine = null;
+    if (isDeviceLostError(err)) {
+      circuitRunner.handleDeviceLost(err instanceof Error ? err.message : String(err));
     }
     const msg = err instanceof Error ? err.message : String(err);
     setLog(`Run failed: ${msg}`, true);
@@ -311,17 +326,26 @@ reducedMq.addEventListener('change', applyScroll);
 window.addEventListener('resize', scheduleScroll, { passive: true });
 window.addEventListener('scroll', () => applyScroll(), { passive: true });
 window.addEventListener('hashchange', () => applyScroll(), { passive: true });
+window.addEventListener('focus', () => session.checkLostOnResume());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) session.checkLostOnResume();
+});
 window.addEventListener('pagehide', () => {
   field?.dispose();
-  engine?.dispose();
+  session.dispose();
 });
 
-// Populate initial readouts synchronously from api.js, then start the first hero run after paint.
+// Populate initial readouts synchronously, create the shared engine, then run the hero state.
 updatePartnerReadout(false);
 applyScroll();
-requestAnimationFrame(() => {
+session.init().then((info) => {
+  circuitRunner.init(info);
   requestAnimationFrame(() => {
-    applyScroll();
-    runner.enqueue({ kind: 'circuit', id: 'qft' });
+    requestAnimationFrame(() => {
+      applyScroll();
+      void runner.enqueue({ kind: 'circuit', id: 'qft' });
+    });
   });
+}).catch((err) => {
+  setLog(`Engine failed to start: ${err instanceof Error ? err.message : String(err)}`, true);
 });

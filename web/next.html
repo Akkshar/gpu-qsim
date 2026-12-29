@@ -117,14 +117,169 @@
             <p class="kicker mono">Simulator</p>
             <h2 id="run-title">Run a circuit</h2>
           </div>
-          <div class="section-grid">
-            <p>
-              Run benchmark families or your own OpenQASM 2.0 circuits directly in the browser on WebGPU, with an automatic CPU fallback when WebGPU is not
-              available. Limits for qubits, top states, and shot sampling come from the active engine at runtime.
-            </p>
-            <div class="section-action">
-              <p>Open the live simulator to edit QASM, run shots, and inspect amplitudes and timings.</p>
-              <a class="button-link" href="./index.html">Open simulator</a>
+
+          <div class="runner-grid">
+            <form class="runner-form" aria-label="Circuit controls">
+              <fieldset class="runner-group">
+                <legend>Source</legend>
+                <div class="runner-radios">
+                  <label class="radio-row"><input id="source-benchmark" type="radio" name="circuit-source" value="benchmark" /><span>Benchmark</span></label>
+                  <label class="radio-row"><input id="source-qasm" type="radio" name="circuit-source" value="qasm" checked /><span>QASM</span></label>
+                </div>
+                <div id="bench-family-wrap" class="runner-sub" hidden>
+                  <label for="bench-family-select" class="field-label">Family</label>
+                  <select id="bench-family-select"></select>
+                  <p id="bench-family-desc" class="field-sub"></p>
+                </div>
+                <div id="example-wrap" class="runner-sub">
+                  <label for="example-select" class="field-label">Example</label>
+                  <select id="example-select"></select>
+                  <p id="example-description" class="field-sub"></p>
+                </div>
+              </fieldset>
+
+              <fieldset class="runner-group">
+                <legend>Settings</legend>
+                <div class="settings-grid">
+                  <div class="field-row">
+                    <label for="qubit-input" class="field-label">Qubits</label>
+                    <input id="qubit-input" type="number" step="1" inputmode="numeric" aria-describedby="qubit-memory qubit-estimate qubit-error" />
+                    <span id="qubit-memory" class="field-sub mono"></span>
+                    <span id="qubit-estimate" class="field-sub mono" hidden></span>
+                    <span id="qubit-error" class="field-error-msg" role="alert" hidden></span>
+                  </div>
+
+                  <div class="field-row">
+                    <label for="shots-input" class="field-label">Shots</label>
+                    <input id="shots-input" type="number" min="0" step="1" value="0" inputmode="numeric" aria-describedby="shots-error shots-limit-note" />
+                    <span id="shots-error" class="field-error-msg" role="alert" hidden></span>
+                  </div>
+
+                  <div class="field-row">
+                    <label for="seed-input" class="field-label">Seed</label>
+                    <input id="seed-input" type="number" step="1" value="7" inputmode="numeric" aria-describedby="seed-error" />
+                    <span id="seed-error" class="field-error-msg" role="alert" hidden></span>
+                  </div>
+
+                  <div class="field-row">
+                    <label for="reps-input" class="field-label">Reps</label>
+                    <input id="reps-input" type="number" step="1" inputmode="numeric" aria-describedby="reps-error" />
+                    <span id="reps-error" class="field-error-msg" role="alert" hidden></span>
+                  </div>
+
+                  <div class="field-row">
+                    <label for="warmup-input" class="field-label">Warm-up</label>
+                    <input id="warmup-input" type="number" step="1" inputmode="numeric" aria-describedby="warmup-error" />
+                    <span id="warmup-error" class="field-error-msg" role="alert" hidden></span>
+                  </div>
+
+                  <div class="field-row">
+                    <label for="fusion-select" class="field-label">Fusion</label>
+                    <select id="fusion-select" aria-describedby="fusion-note"></select>
+                    <span id="fusion-note" class="field-sub" hidden></span>
+                  </div>
+                </div>
+                <span id="shots-limit-note" class="field-sub" role="status" hidden></span>
+              </fieldset>
+
+              <div class="runner-actions">
+                <button id="run-btn" type="button" class="btn-solid">Run</button>
+                <button id="bench-btn" type="button" class="btn-outline">Benchmark</button>
+                <button id="cancel-btn" type="button" class="btn-outline" disabled>Cancel</button>
+                <p id="run-status" class="run-status mono" role="status" aria-live="polite" hidden></p>
+              </div>
+
+              <div id="large-qubit-confirm" class="runner-notice" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body" hidden>
+                <strong id="confirm-title"></strong>
+                <p id="confirm-body"></p>
+                <div class="confirm-actions">
+                  <button id="confirm-large-btn" type="button" class="btn-solid">Enable &amp; run</button>
+                  <button id="cancel-large-btn" type="button" class="btn-outline">Cancel</button>
+                </div>
+              </div>
+            </form>
+
+            <div class="runner-main">
+              <p id="capture-header" class="capture-header mono">
+                <span id="capture-header-text">Initializing…</span>
+              </p>
+
+              <div id="cpu-notice" class="runner-notice" role="status" hidden>
+                <p>
+                  <span id="cpu-notice-text"></span>
+                  <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#browser_compatibility" target="_blank" rel="noopener noreferrer">WebGPU browser support</a>
+                </p>
+              </div>
+
+              <div id="device-lost-notice" class="runner-notice is-alert" role="alert" hidden>
+                <div class="notice-row">
+                  <p id="device-lost-text"></p>
+                  <button id="restart-engine-btn" type="button" class="btn-outline">Restart engine</button>
+                </div>
+              </div>
+
+              <section id="editor-panel" class="runner-block" aria-label="QASM editor">
+                <div class="block-head">
+                  <label for="qasm-editor" class="block-title">OpenQASM 2.0</label>
+                  <span class="field-sub mono">Ctrl/⌘ + Enter to run · q(n−1)…q0</span>
+                </div>
+                <div class="editor-shell">
+                  <div id="line-numbers" class="line-numbers mono" aria-hidden="true"></div>
+                  <textarea id="qasm-editor" class="qasm-editor mono" rows="12" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+                </div>
+              </section>
+
+              <div id="error-panel" class="error-panel" role="alert" hidden></div>
+
+              <section id="timing-section" class="runner-block" aria-labelledby="telemetry-heading">
+                <div class="block-head">
+                  <h3 id="telemetry-heading" class="block-title">Timing</h3>
+                  <span id="timing-meta" class="field-sub mono"></span>
+                </div>
+                <div id="telemetry" class="timing-view"></div>
+              </section>
+
+              <section id="benchmark-only-panel" class="runner-block runner-notice" role="status" hidden>
+                <div class="block-head">
+                  <h3 class="block-title">Timings only</h3>
+                  <span id="benchmark-only-meta" class="field-sub mono"></span>
+                </div>
+                <p id="benchmark-only-text"></p>
+              </section>
+
+              <section id="results-panel" class="runner-block results-panel" aria-labelledby="results-heading">
+                <div class="block-head">
+                  <h3 id="results-heading" class="block-title">Results</h3>
+                  <span id="results-meta" class="field-sub mono"></span>
+                </div>
+                <p id="results-previous-note" class="timing-note" hidden></p>
+                <p id="results-limit-notice" class="runner-notice" role="status" hidden></p>
+
+                <div id="results-split" class="results-split">
+                  <div id="histogram-section" class="results-sub">
+                    <div class="block-head">
+                      <h4 class="sub-title">Top states</h4>
+                      <span id="histogram-meta" class="field-sub mono"></span>
+                    </div>
+                    <div id="histogram" class="histogram"></div>
+                  </div>
+
+                  <div id="amplitudes-section" class="results-sub">
+                    <div class="block-head">
+                      <h4 id="amplitudes-heading" class="sub-title">Amplitudes</h4>
+                    </div>
+                    <div id="amplitudes-view" class="vtable-root"></div>
+                  </div>
+                </div>
+
+                <div id="counts-section" class="results-sub counts-subpanel" hidden>
+                  <div class="block-head">
+                    <h4 class="sub-title">Sampled counts</h4>
+                    <span id="counts-meta" class="field-sub mono"></span>
+                  </div>
+                  <div id="counts-body" class="histogram"></div>
+                </div>
+              </section>
             </div>
           </div>
         </section>
