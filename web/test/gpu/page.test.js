@@ -247,7 +247,7 @@ test('speed chart distinguishes all four visitor series, names legend figure, an
     for (const fam of ['ghz', 'layered', 'qaoa', 'qft']) {
       assert.equal(desktop.userShapes[fam].geom, desktop.cudaShapes[fam].geom, `${fam} visitor marker should match CUDA shape`);
     }
-    assert.deepEqual(desktop.userLabels.map((l) => l.text).sort(), ['Yours: GHZ', 'Yours: Layered', 'Yours: QAOA', 'Yours: QFT']);
+    assert.deepEqual(desktop.userLabels.map((l) => l.text).sort(), ['Yours: GHZ', 'Yours: Layered random', 'Yours: QAOA ring', 'Yours: QFT']);
     for (const lbl of desktop.userLabels) {
       assert.match(lbl.paintOrder, /stroke/, `${lbl.text} should use paint-order stroke for ground outline`);
       assert.notEqual(lbl.stroke, 'none', `${lbl.text} should have a ground-coloured stroke outline`);
