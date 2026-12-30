@@ -60,7 +60,12 @@ function applyOp(state, m, op) {
 export function simulate(circuit) {
   const state = new Float64Array(2 * 2 ** circuit.numQubits);
   state[0] = 1;
-  for (const op of circuit.ops) applyOp(state, gateMatrix(op.gate, op.params), op);
+  for (const op of circuit.ops) {
+    for (const q of [...op.targets, ...op.controls])
+      if (!Number.isInteger(q) || q < 0 || q >= circuit.numQubits)
+        throw new Error(`${op.gate}: qubit ${q} is out of range for ${circuit.numQubits} qubits`);
+    applyOp(state, gateMatrix(op.gate, op.params), op);
+  }
   return state;
 }
 

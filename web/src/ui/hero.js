@@ -254,6 +254,8 @@ let circuitRunner;
 /** @type {ReturnType<typeof createSpeedSection>} */
 let speedSection;
 let compareSuiteRunning = false;
+/** A run the hero buttons started is in flight; they stay enabled, since the hero queues its clicks. */
+let heroRunInFlight = false;
 
 const session = createSession({
   forceCpu,
@@ -271,6 +273,7 @@ const session = createSession({
   onFlightChange(busy, mode) {
     circuitRunner?.setFlightState(busy || compareSuiteRunning, mode);
     speedSection?.setExternalBusy(busy && !compareSuiteRunning);
+    for (const btn of buttons) btn.disabled = compareSuiteRunning || (busy && !heroRunInFlight);
   },
 });
 
@@ -299,8 +302,13 @@ speedSection = createSpeedSection({
 
 const runner = createHeroRunner({
   async runCircuit(circuit, opts) {
-    const result = await session.run(circuit, opts);
-    return { result, info: session.getInfo() };
+    heroRunInFlight = true;
+    try {
+      const result = await session.run(circuit, opts);
+      return { result, info: session.getInfo() };
+    } finally {
+      heroRunInFlight = false;
+    }
   },
   getNumQubits() {
     return Math.min(MAX_FIELD_QUBITS, session.getInfo().maxReadbackQubits);
@@ -378,7 +386,8 @@ window.addEventListener('focus', () => session.checkLostOnResume());
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) session.checkLostOnResume();
 });
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', (e) => {
+  if (e.persisted) return; // kept in the back/forward cache: Back must find a live page
   field?.dispose();
   session.dispose();
 });

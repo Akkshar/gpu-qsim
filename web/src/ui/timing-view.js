@@ -2,7 +2,7 @@
 
 import { BENCH_FAMILIES, CUDA_REFERENCE, pairReference } from '../engine/api.js';
 import { dotStripDomain, renderDotStrip } from './charts.js';
-import { formatMs } from './format.js';
+import { formatFusionSkipped, formatMs } from './format.js';
 
 /** @typedef {import('../engine/api.js').BenchFamily} BenchFamily */
 /** @typedef {import('../engine/api.js').BenchmarkResult} BenchmarkResult */
@@ -105,8 +105,20 @@ export function estimateScaledTime(history, query) {
  *  @param {FusionInfo | null} fusion @returns {string | null} */
 export function formatFusionSummary(fusion) {
   if (!fusion) return null;
+  if (fusion.skippedAbove !== undefined) {
+    const text = formatFusionSkipped(fusion.skippedAbove);
+    return text[0].toUpperCase() + text.slice(1);
+  }
   return `Fusion K=${fusion.maxQubits} (${CUDA_REFERENCE.meta.fuseMode}): `
     + `${fusion.opsIn} → ${fusion.opsOut} ops, fused in ${formatMs(fusion.ms)}`;
+}
+
+/** The fusion part of the timing section's meta line; empty when fusion is off.
+ *  @param {FusionInfo | null} fusion @returns {string} */
+function fusionMetaText(fusion) {
+  if (!fusion) return '';
+  if (fusion.skippedAbove !== undefined) return ` · ${formatFusionSkipped(fusion.skippedAbove)}`;
+  return ` · fusion K=${fusion.maxQubits}: ${fusion.opsIn} → ${fusion.opsOut} ops`;
 }
 
 /** Build the reference comparison line and method note for a benchmark result.
@@ -385,9 +397,7 @@ export function renderTimingView(containerEl, metaEl, state, lcdEls) {
 
   if (state.kind === 'run') {
     const { info, circuit, result } = state;
-    const fusionText = result.fusion
-      ? ` · fusion K=${result.fusion.maxQubits}: ${result.fusion.opsIn} → ${result.fusion.opsOut} ops`
-      : '';
+    const fusionText = fusionMetaText(result.fusion);
     metaEl.textContent = `${circuit.numQubits}q · ${circuit.ops.length} ops${fusionText}`;
 
     const totalText = `total ${formatMs(result.timings.totalMs)} · single cold run (allocation, upload, gate pass, readback)`;
@@ -407,9 +417,7 @@ export function renderTimingView(containerEl, metaEl, state, lcdEls) {
   // Warm benchmark() result
   const { info, family, result, warmup } = state;
   const famLabel = family ? (BENCH_FAMILIES.find((f) => f.id === family)?.label ?? family) : 'Custom QASM';
-  const fusionMeta = result.fusion
-    ? ` · fusion K=${result.fusion.maxQubits}: ${result.fusion.opsIn} → ${result.fusion.opsOut} ops`
-    : '';
+  const fusionMeta = fusionMetaText(result.fusion);
   metaEl.textContent = `${famLabel} ${result.numQubits}q · ${result.opsRun} ops${fusionMeta} · ${warmupPhrase(warmup)}`;
 
   const stats = summarizeSamples(result.wallMs);

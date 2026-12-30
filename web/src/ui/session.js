@@ -71,7 +71,8 @@ export function createSession({ forceCpu, store, onInfo, onLost, onFlightChange 
     return engine;
   };
 
-  const onPageHide = () => {
+  const onPageHide = (/** @type {PageTransitionEvent} */ e) => {
+    if (e.persisted) return; // kept in the back/forward cache: Back must find a live engine
     engine?.dispose();
   };
 

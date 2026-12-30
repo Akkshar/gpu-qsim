@@ -1,9 +1,9 @@
 # Fixtures
 
-## `fusion-cpp.json` (not generated yet)
+## `fusion-cpp.json`
 
-Expected `qsim_cli --fuse 5` results for `test/fusion.test.js`. The cross-check test is skipped until
-this file exists.
+Expected `qsim_cli --fuse 5` results for `test/fusion.test.js`. The cross-check test fails without
+this file. Regenerate it when `src/fusion/`, the benchmark circuits or `examples/` change.
 
 Shape: `{ "<case>": { "opsIn": n, "opsOut": m, "cost": c } }`, taken from the line
 `fusion N ops -> M ops (blocks of <= 5 qubits, ..., cost C passes)`. Cases:

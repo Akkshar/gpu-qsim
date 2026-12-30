@@ -5,9 +5,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
-import { fuseCircuit, passCost } from '../src/engine/fusion.js';
+import { fuseCircuit, passCost, MAX_FUSE_OPS } from '../src/engine/fusion.js';
 import { simulate, createCpuEngine } from '../src/engine/cpu.js';
 import { parse } from '../src/engine/qasm.js';
 import { benchmarkQasm } from '../src/engine/bench.js';
@@ -213,15 +213,24 @@ test('fuse option: off by default, validated, reported in run() and benchmark()'
   await assert.rejects(engine.benchmark(c, { fuse: 9 }), /fuse must be/);
 });
 
+test('fusion is skipped above MAX_FUSE_OPS, and the result is still right', async () => {
+  const engine = createCpuEngine();
+  const ops = randomCircuit(6, MAX_FUSE_OPS + 1, 7, 3).ops;
+  const over = { numQubits: 6, ops };
+  const got = await engine.run(over, { fuse: 5 });
+  assert.deepEqual(got.fusion, { maxQubits: 5, opsIn: ops.length, opsOut: ops.length, ms: 0, skippedAbove: MAX_FUSE_OPS });
+  assert.deepEqual(got.probabilities, (await engine.run(over)).probabilities);
+  const at = await engine.run({ numQubits: 6, ops: ops.slice(0, MAX_FUSE_OPS) }, { fuse: 5 });
+  assert.ok(at.fusion && at.fusion.opsOut < MAX_FUSE_OPS && at.fusion.skippedAbove === undefined);
+});
+
 // ---- cross-check against qsim_cli --fuse 5 ------------------------------------------------------
 // Fixture: { "<case>": { "opsIn": n, "opsOut": m, "cost": c } } from the "fusion N ops -> M ops ...
 // cost C passes" line. Cases: "<family>-16" for the M4 families, "examples/<file>" for examples/*.qasm.
 // Regenerate with web/test/fixtures/README.md.
 
 const FIXTURE = new URL('./fixtures/fusion-cpp.json', import.meta.url);
-const haveFixture = existsSync(FIXTURE);
-
-test('fusion matches qsim_cli --fuse 5 (opsOut and pass cost)', { skip: !haveFixture && 'web/test/fixtures/fusion-cpp.json not generated yet' }, () => {
+test('fusion matches qsim_cli --fuse 5 (opsOut and pass cost)', () => {
   const expected = JSON.parse(readFileSync(FIXTURE, 'utf8'));
   const dir = new URL('../../examples/', import.meta.url);
   /** @type {Record<string, string>} */

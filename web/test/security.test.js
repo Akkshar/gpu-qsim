@@ -92,7 +92,7 @@ function badFontSources(/** @type {string} */ src) {
   const entries = src.split(/,(?![^(]*\))/).map((s) => s.trim());
   return entries.filter((entry) => {
     const m = entry.match(/^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]*))\s*\)(?:\s+format\([^)]*\))?$/i);
-    const url = m && (m[1] ?? m[2] ?? m[3]);
+    const url = m && (m[1] ?? m[2] ?? m[3]).trim(); // the browser strips this space too
     if (!url) return true; // local(), or something unparsable
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(url)) return true; // data:, https:, protocol-relative, root-absolute
     return !/\.woff2(?:[?#].*)?$/i.test(url);
@@ -105,6 +105,7 @@ test('the font-src check rejects data:, other-origin and local() fonts', () => {
   assert.equal(badFontSources('url(data:font/woff2;base64,AAAA)').length, 1);
   assert.equal(badFontSources('url(https://example.com/a.woff2)').length, 1);
   assert.equal(badFontSources('url(//example.com/a.woff2)').length, 1);
+  assert.equal(badFontSources("url(' https://x/a.woff2')").length, 1);
   assert.equal(badFontSources("local('Arial')").length, 1);
   assert.equal(badFontSources('url(a.woff)').length, 1);
 });

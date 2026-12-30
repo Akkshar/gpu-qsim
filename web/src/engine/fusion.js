@@ -12,6 +12,10 @@ import { gateMatrix } from './gates.js';
 
 export const MAX_FUSE_QUBITS = 6;
 
+/** Most ops applyFusion() will fuse. It runs synchronously, and at K = 5 takes about 300 ms in Node
+ *  a little above this; a circuit near the 100,000-op parse limit would freeze the tab for seconds. */
+export const MAX_FUSE_OPS = 5_000;
+
 /** Sorted targets + controls. @param {Op} op @returns {number[]} */
 function qubitsOf(op) {
   return [...op.targets, ...op.controls].sort((a, b) => a - b);
@@ -217,6 +221,9 @@ export function fuseOption(fuse) {
  *  @returns {{ circuit: Circuit, fusion: import('./api.js').FusionInfo | null }} */
 export function applyFusion(circuit, fuse) {
   if (fuse === 0) return { circuit, fusion: null };
+  const opsIn = circuit.ops.length;
+  if (opsIn > MAX_FUSE_OPS)
+    return { circuit, fusion: { maxQubits: fuse, opsIn, opsOut: opsIn, ms: 0, skippedAbove: MAX_FUSE_OPS } };
   const t0 = performance.now();
   const fused = fuseCircuit(circuit, fuse);
   const ms = performance.now() - t0;

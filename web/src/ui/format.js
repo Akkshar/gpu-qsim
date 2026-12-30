@@ -75,3 +75,9 @@ export function indexToBitstring(index, numQubits) {
   if (numQubits <= 0) return '';
   return formatBitstring(index.toString(2).padStart(numQubits, '0'));
 }
+
+/** What the fusion report says for a circuit that was too long to fuse.
+ *  @param {number} limit @returns {string} */
+export function formatFusionSkipped(limit) {
+  return `fusion skipped: more than ${limit.toLocaleString('en')} gates`;
+}

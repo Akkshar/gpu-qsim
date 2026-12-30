@@ -7,7 +7,6 @@ import {
   SCENE3_FAMILY,
   SCENE3_QUBITS,
   buildFusionSceneData,
-  buildFusionSteps,
   formatFusionCounts,
 } from '../src/ui/story/fusion-scene.js';
 
@@ -48,15 +47,7 @@ test('buildFusionSceneData matches previewFusion opsIn, opsOut, K and strategy',
   assert.equal(fusedSum, data.opsOut);
 });
 
-test('formatFusionCounts and buildFusionSteps report exact FusionInfo counts', () => {
+test('formatFusionCounts reports exact FusionInfo counts', () => {
   const data = buildFusionSceneData();
-  const formatted = formatFusionCounts(data);
-  assert.equal(formatted, `${data.opsIn} → ${data.opsOut} ops`);
-
-  const steps = buildFusionSteps(data);
-  assert.equal(steps.length, 3);
-  assert.deepEqual(steps.map((s) => s.wipe), ['0', '50', '100']);
-  assert.equal(steps[0].badge, `${data.opsIn} ops`);
-  assert.equal(steps[1].badge, `strategy ${data.strategy}`);
-  assert.equal(steps[2].badge, formatted);
+  assert.equal(formatFusionCounts(data), `${data.opsIn} → ${data.opsOut} ops`);
 });

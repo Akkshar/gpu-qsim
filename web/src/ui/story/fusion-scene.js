@@ -79,35 +79,3 @@ export function buildFusionSceneData() {
 export function formatFusionCounts(data) {
   return `${data.opsIn} → ${data.opsOut} ops`;
 }
-
-/** Build the three scroll steps explaining the fusion wipe.
- *  @param {FusionSceneData} data
- *  @returns {Array<{ key: string, wipe: '0' | '50' | '100', title: string, badge: string, copy: string }>} */
-export function buildFusionSteps(data) {
-  const gateBreakdown = Object.entries(data.unfusedGateCounts)
-    .map(([gate, count]) => `${count} ${gate.toUpperCase()}`)
-    .join(', ');
-  return [
-    {
-      key: 'unfused',
-      wipe: '0',
-      title: 'Before fusion',
-      badge: `${data.opsIn} ops`,
-      copy: `Each gate in ${data.family.toUpperCase()} ${data.numQubits} (${gateBreakdown}) is dispatched as its own pass over the state vector.`,
-    },
-    {
-      key: 'wipe',
-      wipe: '50',
-      title: `Merge up to K = ${data.maxQubits}`,
-      badge: `strategy ${data.strategy}`,
-      copy: `The ${data.strategy} pass groups ops touching at most ${data.maxQubits} qubits into dense matrix ops. The wipe compares both layers on the same op axis.`,
-    },
-    {
-      key: 'fused',
-      wipe: '100',
-      title: 'After fusion',
-      badge: formatFusionCounts(data),
-      copy: `${data.eliminatedOps} passes eliminated (${data.reductionPct}% fewer ops). Each tick in the fused layer is one multi-qubit matrix op executed in a single sweep.`,
-    },
-  ];
-}

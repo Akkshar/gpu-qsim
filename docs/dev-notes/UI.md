@@ -84,7 +84,6 @@ All the files below are under `web/src/ui/` (Antigravity). "Reads" lists what ea
 | `story/fusion-scene.js` | Pure data builder for the QFT 16 fusion counts (the folder's name is left over from the old story page) | `parseQasm`, `previewFusion` |
 | `charts.js` | SVG primitives: dot strip, log ratio axis centred on 1, horizontal bars, histogram. `createElementNS` and presentation attributes only. | — |
 | `format.js` | Milliseconds, bytes (from `stateBytes`), bitstrings grouped in fours, ratios ("1.05, WebGPU took longer"). | `stateBytes` |
-| `measurements.js` | Saves this tab's benchmark medians to `sessionStorage` and reads them back with validation. | — |
 | `examples.js` | The QASM examples. | — |
 
 Rules for every module: anything a user typed goes in with `textContent` or SVG text; no `innerHTML`, no `setAttribute('style', …)` and no SVG `style=""` (classes, presentation attributes, or `el.style.prop = …`); no network requests.
@@ -101,7 +100,7 @@ createEngine() ──> session ──> store.info ──> runner (limits), captu
                       │                                             └─> results-view
   #run Benchmark ──> session.benchmark(circuit, { reps, warmup, fuse, signal, onProgress })
                       │            ├─> onProgress between reps ──> status line, timing-view progress
-                      │            └─> BenchmarkResult ──> store.lastBench ──> timing-view, measurements
+                      │            └─> BenchmarkResult ──> store.lastBench ──> timing-view
   #speed Run suite ──> for each cell: session.benchmark(...) ──> compare-view row
 ```
 
