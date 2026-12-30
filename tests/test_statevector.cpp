@@ -6,11 +6,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <set>
 #include <string>
 #include <type_traits>
+#include <vector>
 
+#include "max_diff.hpp"
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 
@@ -244,4 +247,41 @@ TEMPLATE_TEST_CASE("measure collapses and renormalises", "[sv][measure]", float,
     CHECK(std::abs(sv.norm_squared() - 1.0) < tol<TestType>());
   }
   CHECK(outcomes.size() == 2);  // both results show up over 20 seeds
+}
+
+TEMPLATE_TEST_CASE("a NaN state fails the comparison used by the tests", "[sv][setup]", float, double) {
+  CpuStateVector<TestType> sv(3);
+  const std::vector<std::complex<double>> want(sv.amps().begin(), sv.amps().end());
+  CHECK(max_diff(sv.amps(), want) == 0.0);
+  for (auto& a : sv.amps()) a = std::numeric_limits<TestType>::quiet_NaN();
+  CHECK(std::isinf(max_diff(sv.amps(), want)));
+}
+
+TEMPLATE_TEST_CASE("amplitude copies one value and checks the range", "[sv][measure]", float, double) {
+  const auto sv = run_text<TestType>("qubits 3\nx 0\nx 2");
+  CHECK(sv.amplitude(5) == std::complex<TestType>(1, 0));
+  CHECK(sv.amplitude(0) == std::complex<TestType>(0, 0));
+  CHECK_THROWS_AS(sv.amplitude(8), std::invalid_argument);
+}
+
+TEMPLATE_TEST_CASE("apply rejects an op that does not fit the state", "[sv][setup]", float, double) {
+  const qsim::Matrix x = {0.0, 1.0, 1.0, 0.0};
+  auto op = [](std::vector<int> targets, std::vector<int> controls, qsim::Matrix m) {
+    return qsim::Op{"test", std::move(targets), std::move(controls), std::move(m)};
+  };
+  CpuStateVector<TestType> sv(8);
+  auto rejected = [&](const qsim::Op& bad) { CHECK_THROWS_AS(sv.apply(bad), std::invalid_argument); };
+  rejected(op({8}, {}, x));
+  rejected(op({-1}, {}, x));
+  rejected(op({0}, {8}, x));
+  rejected(op({0}, {-1}, x));
+  rejected(op({0}, {0}, x));
+  rejected(op({0}, {1, 1}, x));
+  rejected(op({2, 2}, {}, qsim::Matrix(16)));
+  rejected(op({0, 1, 2, 3, 4, 5, 6}, {}, qsim::Matrix(std::size_t{1} << 14)));
+  rejected(op({0}, {}, qsim::Matrix(3)));
+  rejected(op({0, 1}, {}, x));
+  CHECK(sv.amplitude(0) == std::complex<TestType>(1, 0));  // nothing was applied
+  CHECK_NOTHROW(sv.apply(op({7}, {0, 1}, x)));
+  CHECK_NOTHROW(sv.apply(op({}, {}, {})));  // no targets: still a no-op
 }

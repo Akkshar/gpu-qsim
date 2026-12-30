@@ -50,3 +50,14 @@ TEST_CASE("errors carry the line number", "[parser]") {
   CHECK_THROWS_WITH(parse_circuit("qubits 3\nrx abc 0"), ContainsSubstring("line 2") && ContainsSubstring("number"));
   CHECK_THROWS_WITH(parse_circuit("qubits 3\nh 1.5"), ContainsSubstring("integer"));
 }
+
+TEST_CASE("numbers must be finite", "[parser]") {
+  for (const char* bad : {"inf", "-inf", "nan", "1e999"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(parse_circuit(std::string("qubits 1\nrz ") + bad + " 0"),
+                      ContainsSubstring("line 2") && ContainsSubstring("number"));
+    CHECK_THROWS_WITH(parse_circuit(std::string("qubits 1\nmat 1 0 1 0 0 0 0 0 ") + bad + " 0"),
+                      ContainsSubstring("number"));
+  }
+  CHECK_NOTHROW(parse_circuit("qubits 1\nrz 1e-310 0"));  // below the smallest normal double
+}

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "qsim/bits.hpp"
@@ -236,13 +237,16 @@ void member_offsets(const Op& op, std::uint64_t* offs) {
 }
 
 template <class T, int K>
-void launch_dense(cplx<T>* amps, std::uint64_t groups, const FixedBits& f, const Op& op, unsigned grid) {
+void launch_dense(cplx<T>* amps, std::uint64_t groups, const FixedBits& f, const Op& op, unsigned grid,
+                  [[maybe_unused]] bool shared) {
   constexpr int D = 1 << K;
   DenseOp<T, K> d{};
   for (int i = 0; i < D * D; ++i) d.m[i] = {T(op.matrix[i].real()), T(op.matrix[i].imag())};
   member_offsets(op, d.offs);
   if constexpr (K >= 5) {
     apply_kt_smem<T, K><<<grid, kBlock>>>(amps, groups, f, d);  // matrix too big for the constant cache
+  } else if (shared) {
+    apply_kt_smem<T, K><<<grid, kBlock>>>(amps, groups, f, d);
   } else {
     apply_kt_fixed<T, K><<<grid, kBlock>>>(amps, groups, f, d);
   }
@@ -267,20 +271,30 @@ CudaStateVector<T>::CudaStateVector(int num_qubits) : n_(num_qubits) {
   int dev = 0, sms = 0;
   QSIM_CUDA(cudaGetDevice(&dev));
   QSIM_CUDA(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
-  grid_cap_ = static_cast<unsigned>(sms) * 32;  // enough blocks to fill every SM (see tools/bwprobe.cu)
+  default_cap_ = static_cast<unsigned>(sms) * 32;  // enough blocks to fill every SM (see tools/bwprobe.cu)
+  grid_cap_ = default_cap_;
 
   const std::size_t bytes = size() * sizeof(cplx<T>);
   cudaError_t e = cudaMalloc(&d_amps_, bytes);
   if (e != cudaSuccess) {
+    (void)cudaGetLastError();  // reported here; left set, it would fail the next state's first launch
     throw std::runtime_error("CudaStateVector: cannot allocate " + std::to_string(bytes >> 20) + " MiB for " +
                              std::to_string(n_) + " qubits: " + cudaGetErrorString(e));
   }
   e = cudaMalloc(&d_op_, kOpScratch);
   if (e != cudaSuccess) {
     (void)cudaFree(d_amps_);
+    (void)cudaGetLastError();
     check(e, "cudaMalloc(op scratch)");
   }
-  reset();
+  try {
+    reset();
+  } catch (...) {  // the destructor won't run
+    (void)cudaFree(d_op_);
+    (void)cudaFree(d_amps_);
+    (void)cudaGetLastError();
+    throw;
+  }
 }
 
 template <class T>
@@ -319,7 +333,7 @@ void CudaStateVector<T>::synchronize() const {
 template <class T>
 bool CudaStateVector<T>::use_shuffle(const Op& op) const {
   if (n_ - static_cast<int>(op.controls.size()) < 5) return false;  // needs >= 32 touched amplitudes
-  if (mt_kernel_ == MultiTargetKernel::Direct) return false;
+  if (mt_kernel_ == MultiTargetKernel::Direct || mt_kernel_ == MultiTargetKernel::DirectShared) return false;
   if (mt_kernel_ == MultiTargetKernel::Shuffle) return true;
   const int k = op.arity();
   const int top = *std::max_element(op.targets.begin(), op.targets.end());
@@ -330,7 +344,7 @@ template <class T>
 void CudaStateVector<T>::apply(const Op& op) {
   const int k = op.arity();
   if (k <= 0) return;
-  if (k > kMaxTargets) throw std::invalid_argument("CudaStateVector::apply: at most 6 targets");
+  validate_op(op, n_);
 
   FixedBits f{};
   std::vector<int> fixed(op.targets);
@@ -345,6 +359,8 @@ void CudaStateVector<T>::apply(const Op& op) {
   auto conv = [&](std::size_t i) { return cplx<T>{T(op.matrix[i].real()), T(op.matrix[i].imag())}; };
 
   const unsigned grid = grid_for(groups, grid_cap_);
+  const bool shared = mt_kernel_ == MultiTargetKernel::DirectShared;
+  (void)cudaGetLastError();  // a failed allocation (ours or Thrust's) stays set; don't blame this launch for it
   if (k == 1) {
     apply_1t<T><<<grid, kBlock>>>(amps, groups, f, std::uint64_t{1} << op.targets[0], conv(0), conv(1),
                                   conv(2), conv(3));
@@ -357,10 +373,10 @@ void CudaStateVector<T>::apply(const Op& op) {
     }
   } else if (k <= 5) {
     switch (k) {
-      case 2: launch_dense<T, 2>(amps, groups, f, op, grid); break;
-      case 3: launch_dense<T, 3>(amps, groups, f, op, grid); break;
-      case 4: launch_dense<T, 4>(amps, groups, f, op, grid); break;
-      default: launch_dense<T, 5>(amps, groups, f, op, grid); break;
+      case 2: launch_dense<T, 2>(amps, groups, f, op, grid, shared); break;
+      case 3: launch_dense<T, 3>(amps, groups, f, op, grid, shared); break;
+      case 4: launch_dense<T, 4>(amps, groups, f, op, grid, shared); break;
+      default: launch_dense<T, 5>(amps, groups, f, op, grid, shared); break;
     }
   } else {
     const int dim = 1 << k;
@@ -395,45 +411,129 @@ void CudaStateVector<T>::upload(std::span<const amp_t> amps) {
 }
 
 template <class T>
+typename CudaStateVector<T>::amp_t CudaStateVector<T>::amplitude(std::uint64_t index) const {
+  if (index >= size()) throw std::invalid_argument("CudaStateVector::amplitude: index out of range");
+  amp_t out;
+  const auto* a = static_cast<const cplx<T>*>(d_amps_);
+  QSIM_CUDA(cudaMemcpy(&out, a + index, sizeof out, cudaMemcpyDeviceToHost));
+  return out;
+}
+
+template <class T>
+std::string CudaStateVector<T>::device_name() {
+  int dev = 0;
+  QSIM_CUDA(cudaGetDevice(&dev));
+  cudaDeviceProp prop{};
+  QSIM_CUDA(cudaGetDeviceProperties(&prop, dev));
+  return prop.name;
+}
+
+template <class T>
+bool CudaStateVector<T>::is_hip() {
+#ifdef QSIM_GPU_HIP
+  return true;
+#else
+  return false;
+#endif
+}
+
+template <class T>
 double CudaStateVector<T>::norm_squared() const {
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
   return thrust::transform_reduce(thrust::device, a, a + size(), NormSq<T>{}, 0.0, gpu::plus<double>{});
 }
 
 template <class T>
-std::vector<double> CudaStateVector<T>::probabilities() const {
+std::vector<double> CudaStateVector<T>::probabilities(int chunk_qubits) const {
+  if (chunk_qubits < 0) throw std::invalid_argument("CudaStateVector::probabilities: chunk_qubits must be >= 0");
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
-  thrust::device_vector<double> p(size());
-  thrust::transform(thrust::device, a, a + size(), p.begin(), NormSq<T>{});
+  const std::uint64_t chunk = std::uint64_t{1} << std::min(chunk_qubits, n_);
+  thrust::device_vector<double> p(chunk);
   std::vector<double> out(size());
-  thrust::copy(p.begin(), p.end(), out.begin());
+  for (std::uint64_t base = 0; base < size(); base += chunk) {
+    thrust::transform(thrust::device, a + base, a + base + chunk, p.begin(), NormSq<T>{});
+    thrust::copy(p.begin(), p.end(), out.begin() + static_cast<std::ptrdiff_t>(base));
+  }
   return out;
 }
 
 // Same algorithm and the same uniform draws as the CPU: cumulative distribution (a parallel scan
-// here), then one binary search per shot. Needs 8 bytes of GPU memory per amplitude for the scan.
+// here), then one binary search per shot. A state bigger than one chunk does it in two levels: a
+// cumulative sum over chunks on the host picks each shot's chunk, then the scan and search run inside
+// each chunk that got shots, so the scan needs 8 bytes of GPU memory per amplitude of a chunk only.
 template <class T>
-std::vector<std::uint64_t> CudaStateVector<T>::sample(int shots, std::uint64_t seed) const {
+std::vector<std::uint64_t> CudaStateVector<T>::sample(int shots, std::uint64_t seed, int chunk_qubits) const {
   if (shots < 0) throw std::invalid_argument("CudaStateVector::sample: shots must be >= 0");
+  if (chunk_qubits < 0) throw std::invalid_argument("CudaStateVector::sample: chunk_qubits must be >= 0");
   if (shots == 0) return {};
 
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
-  thrust::device_vector<double> cdf(size());
-  thrust::transform_inclusive_scan(thrust::device, a, a + size(), cdf.begin(), NormSq<T>{},
-                                   gpu::plus<double>{});
-  const double total = cdf.back();
-  if (!(total > 0.0)) throw std::runtime_error("CudaStateVector::sample: state has zero norm");
-
+  auto check_total = [](double total) {
+    if (!std::isfinite(total)) throw std::runtime_error("CudaStateVector::sample: state norm is not finite");
+    if (!(total > 0.0)) throw std::runtime_error("CudaStateVector::sample: state has zero norm");
+  };
   std::mt19937_64 rng(seed);
   std::vector<double> u(static_cast<std::size_t>(shots));
-  for (auto& x : u) x = uniform01(rng) * total;
-  thrust::device_vector<double> du(u.begin(), u.end());
-  thrust::device_vector<std::uint64_t> idx(static_cast<std::size_t>(shots));
-  thrust::upper_bound(thrust::device, cdf.begin(), cdf.end(), du.begin(), du.end(), idx.begin());
-
   std::vector<std::uint64_t> out(static_cast<std::size_t>(shots));
-  thrust::copy(idx.begin(), idx.end(), out.begin());
-  for (auto& i : out) i = std::min(i, size() - 1);  // u can round up to total
+
+  if (chunk_qubits >= n_) {
+    thrust::device_vector<double> cdf(size());
+    thrust::transform_inclusive_scan(thrust::device, a, a + size(), cdf.begin(), NormSq<T>{},
+                                     gpu::plus<double>{});
+    const double total = cdf.back();
+    check_total(total);
+
+    for (auto& x : u) x = uniform01(rng) * total;
+    thrust::device_vector<double> du(u.begin(), u.end());
+    thrust::device_vector<std::uint64_t> idx(static_cast<std::size_t>(shots));
+    thrust::upper_bound(thrust::device, cdf.begin(), cdf.end(), du.begin(), du.end(), idx.begin());
+
+    thrust::copy(idx.begin(), idx.end(), out.begin());
+    for (auto& i : out) i = std::min(i, size() - 1);  // u can round up to total
+    return out;
+  }
+
+  const std::uint64_t chunk = std::uint64_t{1} << chunk_qubits;
+  std::vector<double> cum(static_cast<std::size_t>(size() >> chunk_qubits));
+  double total = 0.0;
+  for (std::size_t c = 0; c < cum.size(); ++c) {
+    const auto* first = a + c * chunk;
+    total += thrust::transform_reduce(thrust::device, first, first + chunk, NormSq<T>{}, 0.0, gpu::plus<double>{});
+    cum[c] = total;
+  }
+  check_total(total);
+
+  // (chunk, shot) pairs, sorted so each chunk is scanned once.
+  std::vector<std::pair<std::size_t, std::size_t>> order(u.size());
+  for (std::size_t s = 0; s < u.size(); ++s) {
+    u[s] = uniform01(rng) * total;
+    auto it = std::upper_bound(cum.begin(), cum.end(), u[s]);
+    // u can round up to total: take the last chunk that added weight, not a trailing empty one.
+    if (it == cum.end()) it = std::lower_bound(cum.begin(), cum.end(), total);
+    order[s] = {static_cast<std::size_t>(it - cum.begin()), s};
+  }
+  std::sort(order.begin(), order.end());
+
+  thrust::device_vector<double> cdf(chunk);
+  for (std::size_t lo = 0, hi = 0; lo < order.size(); lo = hi) {
+    const std::size_t c = order[lo].first;
+    while (hi < order.size() && order[hi].first == c) ++hi;
+    const auto* first = a + c * chunk;
+    thrust::transform_inclusive_scan(thrust::device, first, first + chunk, cdf.begin(), NormSq<T>{},
+                                     gpu::plus<double>{});
+    // The scan can total slightly less than the sum above. Staying just below its last value picks the
+    // last amplitude that added weight, never a zero one after it.
+    const double below_end = std::nextafter(static_cast<double>(cdf.back()), 0.0);
+    const double start = c ? cum[c - 1] : 0.0;
+    std::vector<double> local(hi - lo);
+    for (std::size_t i = lo; i < hi; ++i) local[i - lo] = std::min(u[order[i].second] - start, below_end);
+    thrust::device_vector<double> du(local.begin(), local.end());
+    thrust::device_vector<std::uint64_t> idx(local.size());
+    thrust::upper_bound(thrust::device, cdf.begin(), cdf.end(), du.begin(), du.end(), idx.begin());
+    std::vector<std::uint64_t> found(local.size());
+    thrust::copy(idx.begin(), idx.end(), found.begin());
+    for (std::size_t i = lo; i < hi; ++i) out[order[i].second] = c * chunk + std::min(found[i - lo], chunk - 1);
+  }
   return out;
 }
 
@@ -454,6 +554,7 @@ int CudaStateVector<T>::measure(int qubit, std::mt19937_64& rng) {
   const double p = outcome ? p1 : p0;
   if (!(p > 0.0)) throw std::runtime_error("CudaStateVector::measure: zero probability for the drawn outcome");
 
+  (void)cudaGetLastError();  // as in apply(): only the launch below should be reported
   collapse<T><<<grid_for(size(), grid_cap_), kBlock>>>(a, size(), bit, outcome ? bit : 0,
                                                        static_cast<T>(1.0 / std::sqrt(p)));
   QSIM_CUDA(cudaGetLastError());

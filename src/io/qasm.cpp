@@ -2,17 +2,21 @@
 // through parse_circuit, so gate matrices and validation live in one place (circuit_io.cpp).
 //
 // Supported: OPENQASM 2.0; include "qelib1.inc"; qreg (several, concatenated in declaration order:
-// first register = lowest qubits, like Qiskit); creg/barrier (ignored); measure (ignored: the
+// first register = lowest qubits, like Qiskit); creg/barrier/measure (checked, then ignored: the
 // simulator returns the pre-measurement state, sample it with --shots); gates
 //   U u u3 u2 u1 p id u0 x y z h s sdg t tdg sx sxdg rx ry rz
 //   CX cx cy cz ch crx cry crz cu1 cp cu3 swap ccx cswap rzz
 // with parameter expressions (+ - * / ^, unary minus, pi, sin cos tan exp ln sqrt) and register
 // broadcasting ("h q;", "cx a, b;" with equal-size registers).
-// Rejected with a clear error: gate/opaque definitions, if(...), reset.
+// Rejected with a clear error: gate/opaque definitions, if(...), reset, and a gate on a qubit that was
+// already measured (mid-circuit measurement).
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -41,6 +45,37 @@ std::string num(double x) {
   return buf;
 }
 
+// The whole token must be decimal digits that fit in an int.
+int parse_uint(std::string_view tok, int stmt) {
+  int v = 0;
+  const char* end = tok.data() + tok.size();
+  const auto r = std::from_chars(tok.data(), end, v);
+  if (r.ec != std::errc{} || r.ptr != end || tok[0] == '-')
+    fail(stmt, "expected a non-negative integer, got '" + std::string(tok) + "'");
+  return v;
+}
+
+struct Operand {
+  std::string name;
+  int index;  // -1: the whole register
+};
+
+// `name` or `name[digits]` and nothing else, so a missing ';' can't hide the next statement.
+Operand parse_operand(const std::string& s, int stmt) {
+  auto ident = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
+  std::size_t k = 0;
+  while (k < s.size() && ident(s[k])) ++k;
+  const std::string rest = trim(std::string_view(s).substr(k));
+  if (k == 0 || std::isdigit(static_cast<unsigned char>(s[0])) ||
+      (!rest.empty() && (rest[0] != '[' || rest.find(']') != rest.size() - 1)))
+    fail(stmt, "expected name or name[index], got '" + s + "'");
+  Operand op{s.substr(0, k), -1};
+  if (!rest.empty()) op.index = parse_uint(trim(std::string_view(rest).substr(1, rest.size() - 2)), stmt);
+  return op;
+}
+
+constexpr int kMaxDepth = 200;  // nesting in one expression; recursion would otherwise overflow the stack
+
 // Recursive-descent evaluator for QASM 2 parameter expressions.
 class Expr {
  public:
@@ -49,6 +84,7 @@ class Expr {
     const double v = sum();
     skip();
     if (i_ != s_.size()) fail(stmt_, "unexpected '" + s_.substr(i_) + "' in expression '" + s_ + "'");
+    if (!std::isfinite(v)) fail(stmt_, "expression '" + s_ + "' is not a finite number");
     return v;
   }
 
@@ -73,21 +109,27 @@ class Expr {
     }
   }
   double product() {
-    double v = power();
+    double v = unary();
     for (;;) {
-      if (eat('*')) v *= power();
-      else if (eat('/')) v /= power();
+      if (eat('*')) v *= unary();
+      else if (eat('/')) v /= unary();
       else return v;
     }
   }
-  double power() {
-    const double base = unary();
-    return eat('^') ? std::pow(base, power()) : base;
-  }
+  // Every recursion goes through here, so this is where the depth is counted. A sign binds looser than
+  // '^': -pi^2 is -(pi^2).
   double unary() {
-    if (eat('-')) return -unary();
-    if (eat('+')) return unary();
-    return primary();
+    if (++depth_ > kMaxDepth) fail(stmt_, "expression nested deeper than " + std::to_string(kMaxDepth) + " levels");
+    double v = 0;
+    if (eat('-')) v = -unary();
+    else if (eat('+')) v = unary();
+    else v = power();
+    --depth_;
+    return v;
+  }
+  double power() {
+    const double base = primary();
+    return eat('^') ? std::pow(base, unary()) : base;  // right-associative: 2^3^2 = 2^9
   }
   double primary() {
     skip();
@@ -112,23 +154,22 @@ class Expr {
       if (!eat(')')) fail(stmt_, "missing ')' after " + id + "(...");
       return it->second(v);
     }
-    std::size_t used = 0;
-    double v = 0;
-    try {
-      v = std::stod(s_.substr(i_), &used);
-    } catch (const std::exception&) {
-      fail(stmt_, "bad number in expression '" + s_ + "'");
-    }
-    i_ += used;
+    // strtod, not stod: stod throws on values below the smallest normal double.
+    const char* begin = s_.c_str() + i_;
+    char* end = nullptr;
+    const double v = std::strtod(begin, &end);
+    if (end == begin || !std::isfinite(v)) fail(stmt_, "bad number in expression '" + s_ + "'");
+    i_ += static_cast<std::size_t>(end - begin);
     return v;
   }
 
   std::string s_;
   int stmt_;
   std::size_t i_ = 0;
+  int depth_ = 0;
 };
 
-// Split on top-level commas (not inside parentheses).
+// Split on top-level commas (not inside parentheses). Empty items are kept so they get rejected.
 std::vector<std::string> split_args(const std::string& s) {
   std::vector<std::string> out;
   int depth = 0;
@@ -143,13 +184,29 @@ std::vector<std::string> split_args(const std::string& s) {
       cur += ch;
     }
   }
-  if (!trim(cur).empty()) out.push_back(trim(cur));
+  if (!out.empty() || !trim(cur).empty()) out.push_back(trim(cur));
   return out;
 }
 
 struct Register {
   int offset, size;
 };
+using Registers = std::unordered_map<std::string, Register>;
+
+// The bits an operand names: a whole register or one element of it.
+struct Arg {
+  int offset, size;  // size 1 for an indexed bit
+  bool whole;
+};
+Arg resolve(const Operand& op, const Registers& regs, const char* kind, int stmt) {
+  const auto it = regs.find(op.name);
+  if (it == regs.end()) fail(stmt, std::string("unknown ") + kind + " '" + op.name + "'");
+  if (op.index < 0) return {it->second.offset, it->second.size, true};
+  if (op.index >= it->second.size)
+    fail(stmt, "index " + std::to_string(op.index) + " out of range for " + op.name + "[" +
+                   std::to_string(it->second.size) + "]");
+  return {it->second.offset + op.index, 1, false};
+}
 
 // name -> (.qc name, params, qubits). Special cases (u2, sx, sxdg, rzz, id/u0) are handled in code.
 struct Mapping {
@@ -199,8 +256,9 @@ Circuit parse_qasm(std::string_view text) {
     }
   }
 
-  std::unordered_map<std::string, Register> regs;
+  Registers regs, cregs;
   int total = 0;
+  std::uint64_t measured = 0;  // one bit per qubit
   std::vector<std::string> body;  // .qc lines after the header
   int stmt = 0;
   bool saw_header = false;
@@ -226,7 +284,10 @@ Circuit parse_qasm(std::string_view text) {
     const std::string rest = trim(raw.substr(k));
 
     if (word == "OPENQASM") {
-      if (rest.empty() || rest[0] != '2') fail(stmt, "only OpenQASM 2.x is supported, got '" + rest + "'");
+      // "2" or "2.<digits>", nothing after it.
+      if (rest != "2" && !(rest.size() > 2 && rest.compare(0, 2, "2.") == 0 &&
+                           rest.find_first_not_of("0123456789", 2) == std::string::npos))
+        fail(stmt, "only OpenQASM 2.x is supported, got '" + rest + "'");
       saw_header = true;
       continue;
     }
@@ -235,16 +296,39 @@ Circuit parse_qasm(std::string_view text) {
       if (rest != "\"qelib1.inc\"") fail(stmt, "only include \"qelib1.inc\" is supported");
       continue;
     }
-    if (word == "creg" || word == "barrier" || word == "measure") continue;
-    if (word == "qreg") {
-      const auto lb = rest.find('['), rb = rest.find(']');
-      if (lb == std::string::npos || rb == std::string::npos) fail(stmt, "expected qreg name[size]");
-      const std::string name = trim(rest.substr(0, lb));
-      const int size = std::stoi(rest.substr(lb + 1, rb - lb - 1));
+    if (word == "qreg" || word == "creg") {
+      const Operand decl = parse_operand(rest, stmt);
+      const int size = decl.index;
+      if (size < 0) fail(stmt, "expected " + word + " name[size]");
       if (size < 1) fail(stmt, "register size must be >= 1");
-      if (regs.count(name)) fail(stmt, "register '" + name + "' declared twice");
-      regs[name] = {total, size};
+      if (regs.count(decl.name) || cregs.count(decl.name))
+        fail(stmt, "register '" + decl.name + "' declared twice");
+      if (word == "creg") {
+        cregs[decl.name] = {0, size};
+        continue;
+      }
+      // Checked before anything is expanded, and written so the sum can't overflow.
+      if (size > kMaxQubits - total)
+        fail(stmt, "qubits must be 1.." + std::to_string(kMaxQubits) + " in total, got " +
+                       std::to_string(static_cast<long long>(total) + size));
+      regs[decl.name] = {total, size};
       total += size;
+      continue;
+    }
+    if (word == "barrier") {
+      const auto list = split_args(rest);
+      if (list.empty()) fail(stmt, "barrier needs at least one qubit argument");
+      for (const auto& a : list) resolve(parse_operand(a, stmt), regs, "register", stmt);
+      continue;
+    }
+    if (word == "measure") {
+      const auto arrow = rest.find("->");
+      if (arrow == std::string::npos) fail(stmt, "expected measure qubit -> bit");
+      const Arg q = resolve(parse_operand(trim(rest.substr(0, arrow)), stmt), regs, "register", stmt);
+      const Arg c = resolve(parse_operand(trim(rest.substr(arrow + 2)), stmt), cregs, "classical register", stmt);
+      if (q.whole != c.whole || q.size != c.size)
+        fail(stmt, "measure needs a qubit and a bit, or two registers of the same size");
+      for (int i = 0; i < q.size; ++i) measured |= std::uint64_t{1} << (q.offset + i);
       continue;
     }
     if (word == "gate" || word == "opaque") fail(stmt, "custom gate definitions are not supported");
@@ -276,38 +360,32 @@ Circuit parse_qasm(std::string_view text) {
       fail(stmt, word + " takes " + std::to_string(mp.params) + " parameter(s), got " + std::to_string(params.size()));
 
     // qubit arguments, with register broadcasting
-    struct Arg {
-      int offset, size;  // size 1 for an indexed qubit
-      bool whole;
-    };
     std::vector<Arg> qargs;
-    for (const auto& a : split_args(args)) {
-      const auto lb = a.find('[');
-      const std::string name = trim(lb == std::string::npos ? a : a.substr(0, lb));
-      const auto rit = regs.find(name);
-      if (rit == regs.end()) fail(stmt, "unknown register '" + name + "'");
-      if (lb == std::string::npos) {
-        qargs.push_back({rit->second.offset, rit->second.size, true});
-      } else {
-        const int idx = std::stoi(a.substr(lb + 1));
-        if (idx < 0 || idx >= rit->second.size)
-          fail(stmt, "index " + std::to_string(idx) + " out of range for " + name + "[" +
-                         std::to_string(rit->second.size) + "]");
-        qargs.push_back({rit->second.offset + idx, 1, false});
-      }
-    }
+    for (const auto& a : split_args(args)) qargs.push_back(resolve(parse_operand(a, stmt), regs, "register", stmt));
     if (static_cast<int>(qargs.size()) != mp.qubits)
       fail(stmt, word + " takes " + std::to_string(mp.qubits) + " qubit(s), got " + std::to_string(qargs.size()));
     int reps = 1;
+    bool any_whole = false;  // kept apart from reps: a register of size 1 doesn't broadcast to a bigger one
     for (const auto& q : qargs)
       if (q.whole) {
-        if (reps != 1 && q.size != reps) fail(stmt, "broadcast registers must have the same size");
+        if (any_whole && q.size != reps) fail(stmt, "broadcast registers must have the same size");
+        any_whole = true;
         reps = q.size;
       }
 
     for (int r = 0; r < reps; ++r) {
       std::vector<std::string> qs;
-      for (const auto& q : qargs) qs.push_back(std::to_string(q.offset + (q.whole ? r : 0)));
+      std::uint64_t used = 0;
+      for (const auto& q : qargs) {
+        const int index = q.offset + (q.whole ? r : 0);
+        const std::uint64_t bit = std::uint64_t{1} << index;
+        // Here, so the error names this statement and not a line of the generated .qc text.
+        if (used & bit) fail(stmt, word + ": qubit used twice in one gate");
+        if (measured & bit)
+          fail(stmt, "mid-circuit measurement is not supported ('" + word + "' uses a measured qubit)");
+        used |= bit;
+        qs.push_back(std::to_string(index));
+      }
       auto qlist = [&] {
         std::string s;
         for (const auto& q : qs) s += " " + q;

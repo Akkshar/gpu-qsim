@@ -26,6 +26,7 @@ class CpuStateVector {
 
   void reset();                 // back to |0...0>
   void run(const Circuit& c);   // apply every op in order
+  amp_t amplitude(std::uint64_t index) const;  // one amplitude, range-checked
 
   // ---- M1: yours, in src/cpu/statevector.cpp ----
   void apply(const Op& op);                         // any number of targets, any controls

@@ -116,6 +116,13 @@ def random_unitary_matrix(d: int, rng: random.Random) -> np.ndarray:
     return q * (np.diag(r) / np.abs(np.diag(r)))
 
 
+def max_diff(got, want) -> float:
+    """Largest |got - want|; inf if got has a NaN or inf, which would otherwise pass `diff > tol`."""
+    if not np.all(np.isfinite(got)):
+        return math.inf
+    return float(np.max(np.abs(got - want)))
+
+
 def cmd_check(args) -> int:
     from qiskit.quantum_info import Statevector
 
@@ -165,7 +172,7 @@ def cmd_check(args) -> int:
             if got.shape != want.shape:
                 failures.append((i, n, depth, f"wrong size {got.size}, expected {want.size}", lines))
                 continue
-            diff = float(np.max(np.abs(got - want)))
+            diff = max_diff(got, want)
             worst = max(worst, diff)
             if diff > tol:
                 failures.append((i, n, depth, f"max |amp diff| = {diff:.3e} (tol {tol:g})", lines))

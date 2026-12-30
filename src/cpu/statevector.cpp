@@ -63,6 +63,7 @@ void CpuStateVector<T>::apply(const Op& op) {
 
   const int k = static_cast<int>(op.targets.size());
   if (k <= 0) return;
+  validate_op(op, n_);
 
   std::uint64_t ctrl_mask = 0;
   for (int c : op.controls) ctrl_mask |= (std::uint64_t{1} << c);
@@ -143,6 +144,12 @@ void CpuStateVector<T>::apply(const Op& op) {
           amp_t{static_cast<T>(val.real()), static_cast<T>(val.imag())};
     }
   }
+}
+
+template <class T>
+typename CpuStateVector<T>::amp_t CpuStateVector<T>::amplitude(std::uint64_t index) const {
+  if (index >= size()) throw std::invalid_argument("CpuStateVector::amplitude: index out of range");
+  return amps_[static_cast<std::size_t>(index)];
 }
 
 template <class T>

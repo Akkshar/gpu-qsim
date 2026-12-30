@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "max_diff.hpp"
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 
@@ -25,9 +26,7 @@ std::vector<std::complex<double>> state(const qsim::Circuit& c) {
 double diff(const std::string& qasm, const std::string& qc) {
   const auto a = state(qsim::parse_qasm(qasm)), b = state(qsim::parse_circuit(qc));
   REQUIRE(a.size() == b.size());
-  double w = 0;
-  for (std::size_t i = 0; i < a.size(); ++i) w = std::max(w, std::abs(a[i] - b[i]));
-  return w;
+  return max_diff(a, b);
 }
 
 const std::string hdr = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\n";
@@ -101,4 +100,111 @@ TEST_CASE("QASM: errors name the statement", "[qasm]") {
   CHECK_THROWS_WITH(parse_qasm(hdr + "qreg q[1];\nreset q[0];"), ContainsSubstring("reset"));
   CHECK_THROWS_WITH(parse_qasm(hdr + "qreg q[1];\nh q[0]"), ContainsSubstring("missing ';'"));
   CHECK_THROWS_WITH(parse_qasm(hdr + "qreg a[2];\nqreg b[3];\ncx a, b;"), ContainsSubstring("same size"));
+}
+
+TEST_CASE("QASM: broadcasting registers of different sizes", "[qasm]") {
+  using qsim::parse_qasm;
+  // A register of size 1 is still a register: it doesn't stretch to match a bigger one (as in Qiskit).
+  CHECK_THROWS_WITH(parse_qasm(hdr + "qreg a[1];\nqreg b[3];\ncx a, b;"), ContainsSubstring("same size"));
+  CHECK_THROWS_WITH(parse_qasm(hdr + "qreg a[3];\nqreg b[1];\ncx a, b;"), ContainsSubstring("same size"));
+  CHECK(diff(hdr + "qreg a[1];\nqreg b[3];\nh a;\ncx a[0], b;\n", "qubits 4\nh 0\ncx 0 1\ncx 0 2\ncx 0 3") < 1e-15);
+  CHECK(diff(hdr + "qreg a[1];\nqreg b[1];\nh a;\ncx a, b;\n", "qubits 2\nh 0\ncx 0 1") < 1e-15);
+}
+
+TEST_CASE("QASM: unary minus binds looser than ^", "[qasm]") {
+  const double pi = std::numbers::pi;
+  auto rz = [](const std::string& expr, double want) {
+    INFO(expr);
+    const auto c = qsim::parse_qasm(hdr + "qreg q[1];\nrz(" + expr + ") q[0];");
+    const auto w = qsim::parse_circuit("qubits 1\nrz " + num(want) + " 0");
+    REQUIRE(c.ops.size() == 1);
+    CHECK(max_diff(c.ops[0].matrix, w.ops[0].matrix) < 1e-14);
+  };
+  rz("-pi^2/10", -(pi * pi) / 10);
+  rz("-2^2", -4);
+  rz("(-2)^2", 4);
+  rz("2^-1", 0.5);
+  rz("-(-1)", 1);
+  rz("3*-2", -6);
+  rz("--1", 1);
+  rz("2^3^2/100", 5.12);  // right-associative: 2^9
+}
+
+TEST_CASE("QASM: a gate after a measurement of its qubit is rejected", "[qasm]") {
+  using qsim::parse_qasm;
+  const std::string h = hdr + "qreg q[2];\ncreg c[2];\n";
+  CHECK_THROWS_WITH(parse_qasm(h + "measure q[0] -> c[0];\nx q[0];"),
+                    ContainsSubstring("statement 6") && ContainsSubstring("mid-circuit measurement is not supported"));
+  CHECK_THROWS_WITH(parse_qasm(h + "measure q -> c;\ncx q[1], q[0];"), ContainsSubstring("mid-circuit"));
+  CHECK_THROWS_WITH(parse_qasm(h + "measure q[1] -> c[1];\nh q;"), ContainsSubstring("mid-circuit"));
+  CHECK_NOTHROW(parse_qasm(h + "h q[0];\nmeasure q -> c;"));
+  CHECK_NOTHROW(parse_qasm(h + "measure q[0] -> c[0];\nx q[1];\nbarrier q;\nmeasure q[0] -> c[1];\n"));
+}
+
+TEST_CASE("QASM: malformed sizes and operands are rejected", "[qasm]") {
+  using qsim::parse_qasm;
+  const std::string h = hdr + "qreg q[2];\n";
+  for (const char* bad : {"x q[1+1];", "x q[0] q[1];", "x q[1.9];", "x q[0abc];", "x q[1;", "x q1];", "x q[1]];",
+                          "x q[[1];", "x q[];", "x q[-1];", "x q[99999999999999999999];", "x q[0],;",
+                          "cx q[0],,q[1];", "rz(1,) q[0];"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(parse_qasm(h + bad), ContainsSubstring("qasm statement 4"));
+  }
+  for (const char* bad : {"qreg r[3x];", "qreg r[abc];", "qreg r[2;", "qreg r2];", "qreg r[2]];", "qreg r;",
+                          "qreg r[0];", "qreg 2r[1];", "creg c[abc];", "creg c[0];", "creg c;", "creg q[2];"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(parse_qasm(h + bad), ContainsSubstring("qasm statement 4"));
+  }
+  CHECK_THROWS_WITH(parse_qasm(h + "cx q[0],q[0];"),
+                    ContainsSubstring("qasm statement 4") && ContainsSubstring("used twice"));
+  CHECK_THROWS_WITH(parse_qasm(h + "cx q, q;"), ContainsSubstring("qasm statement 4"));
+  CHECK_NOTHROW(parse_qasm(h + "x q [ 1 ] ;"));
+}
+
+TEST_CASE("QASM: a missing semicolon never drops a statement", "[qasm]") {
+  using qsim::parse_qasm;
+  const std::string h = hdr + "qreg q[2];\ncreg c[2];\n";
+  for (const char* bad : {"h q[0]\nh q[1];", "creg d[2]\nh q[0];", "qreg r[2]\nh q[0];", "barrier q\ncx q[0],q[1];",
+                          "measure q[0] -> c[0]\nx q[1];"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(parse_qasm(h + bad), ContainsSubstring("qasm statement 5"));
+  }
+  CHECK_THROWS_WITH(parse_qasm("OPENQASM 2.0\nqreg r[1];\nqreg q[1];"), ContainsSubstring("qasm statement 1"));
+}
+
+TEST_CASE("QASM: measure and barrier are checked", "[qasm]") {
+  using qsim::parse_qasm;
+  const std::string h = hdr + "qreg q[2];\ncreg c[2];\ncreg d[3];\ncreg meas[2];\n";
+  for (const char* bad :
+       {"measure q[2] -> c[0];", "measure q[0] -> c[2];", "measure r[0] -> c[0];", "measure q[0] -> e[0];",
+        "measure c[0] -> c[0];", "measure q[0] -> q[0];", "measure q[0];", "measure q -> d;", "measure q -> c[0];",
+        "measure q[0] -> c;", "barrier;", "barrier r;", "barrier q[2];", "barrier c;"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(parse_qasm(h + bad), ContainsSubstring("qasm statement 7"));
+  }
+  CHECK_NOTHROW(parse_qasm(h + "barrier q[0],q[1];\nbarrier q;\nmeasure q[0] -> meas[0];\nmeasure q->c;"));
+}
+
+TEST_CASE("QASM: size and nesting limits, non-finite parameters", "[qasm]") {
+  using qsim::parse_qasm;
+  CHECK_THROWS_WITH(parse_qasm(hdr + "qreg q[41];"), ContainsSubstring("statement 3") && ContainsSubstring("1..40"));
+  CHECK_THROWS_WITH(parse_qasm(hdr + "qreg a[30];\nqreg b[11];"),
+                    ContainsSubstring("statement 4") && ContainsSubstring("1..40"));
+  // Would overflow int if the sizes were added first.
+  CHECK_THROWS_WITH(parse_qasm(hdr + "qreg a[2];\nqreg b[2147483647];"), ContainsSubstring("1..40"));
+  CHECK_NOTHROW(parse_qasm(hdr + "qreg a[30];\nqreg b[10];"));
+
+  auto rz = [](const std::string& expr) { return parse_qasm(hdr + "qreg q[1];\nrz(" + expr + ") q[0];"); };
+  CHECK_NOTHROW(rz(std::string(100, '(') + "1" + std::string(100, ')')));
+  CHECK_THROWS_WITH(rz(std::string(100000, '(') + "1" + std::string(100000, ')')), ContainsSubstring("nested"));
+  CHECK_THROWS_WITH(rz(std::string(100000, '-') + "1"), ContainsSubstring("nested"));
+  std::string tower = "1";
+  for (int i = 0; i < 100000; ++i) tower += "^1";
+  CHECK_THROWS_WITH(rz(tower), ContainsSubstring("nested"));
+
+  for (const char* bad : {"1/0", "-1/0", "0/0", "ln(0)", "sqrt(-1)", "exp(1000)", "10^10^10"}) {
+    INFO(bad);
+    CHECK_THROWS_WITH(rz(bad), ContainsSubstring("statement 4") && ContainsSubstring("finite"));
+  }
+  CHECK_NOTHROW(rz("1e-310"));  // below the smallest normal double
 }

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "max_diff.hpp"
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 #ifdef QSIM_HAS_CUDA
@@ -65,12 +66,6 @@ std::string circuit_text(int n, int depth, unsigned seed) {
     t += "\n";
   }
   return t;
-}
-
-double max_diff(const std::vector<std::complex<double>>& a, std::span<const std::complex<double>> b) {
-  double w = 0;
-  for (std::size_t i = 0; i < a.size(); ++i) w = std::max(w, std::abs(a[i] - b[i]));
-  return w;
 }
 
 std::vector<std::complex<double>> run_cpu(const Circuit& c) {
@@ -213,10 +208,8 @@ TEMPLATE_TEST_CASE("GPU runs fused circuits correctly", "[fusion][cuda]", float,
       qsim::CudaStateVector<TestType> gpu(c.num_qubits);
       gpu.run(f);
       const auto got = gpu.download();
-      double w = 0;
-      for (std::size_t i = 0; i < got.size(); ++i) w = std::max(w, std::abs(std::complex<double>(got[i]) - want[i]));
       INFO("seed " << seed << ", fuse " << k);
-      CHECK(w < tol);
+      CHECK(max_diff(got, want) < tol);
     }
   }
 }

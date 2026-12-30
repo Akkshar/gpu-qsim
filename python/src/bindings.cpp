@@ -3,10 +3,12 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 
 #include <complex>
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -42,26 +44,47 @@ std::vector<std::complex<T>> amplitudes(const qsim::CudaStateVector<T>& sv) {
 }
 #endif
 
+// A state plus the generator its measurements draw from: a fresh one per call would repeat the draw.
+template <class SV>
+struct PyState : SV {
+  using SV::SV;
+  std::mt19937_64 rng{1};  // fixed seed, so runs stay reproducible
+};
+
+// Run a blocking C++ call without the GIL. It is held again on return, for building the NumPy array.
+template <class F>
+auto unlocked(F&& f) {
+  nb::gil_scoped_release release;
+  return f();
+}
+
 template <class SV>
 void bind_statevector(nb::module_& m, const char* name, const char* doc) {
-  nb::class_<SV>(m, name, doc)
+  using S = PyState<SV>;  // lambdas throughout: SV itself isn't a registered type
+  nb::class_<S>(m, name, doc)
       .def(nb::init<int>(), "num_qubits"_a)
-      .def_prop_ro("num_qubits", &SV::num_qubits)
-      .def("reset", &SV::reset, "Back to |0...0>.")
-      .def("run", &SV::run, "circuit"_a, nb::call_guard<nb::gil_scoped_release>(),
-           "Apply every op of a compiled circuit (state is not reset first).")
-      .def("amplitudes", [](const SV& s) { return to_numpy(amplitudes(s)); },
+      .def_prop_ro("num_qubits", [](const S& s) { return s.num_qubits(); })
+      .def("reset", [](S& s) { s.reset(); }, "Back to |0...0>.")
+      .def("run", [](S& s, const qsim::Circuit& c) { s.run(c); }, "circuit"_a,
+           nb::call_guard<nb::gil_scoped_release>(), "Apply every op of a compiled circuit (state is not reset first).")
+      .def("amplitudes", [](const S& s) { return to_numpy(unlocked([&] { return amplitudes(s); })); },
            "All 2^n amplitudes as a NumPy array; index bit i = qubit i (Qiskit order).")
-      .def("probabilities", [](const SV& s) { return to_numpy(s.probabilities()); })
-      .def("norm_squared", &SV::norm_squared)
-      .def("sample", [](const SV& s, int shots, std::uint64_t seed) { return to_numpy(s.sample(shots, seed)); },
+      .def("probabilities", [](const S& s) { return to_numpy(unlocked([&] { return s.probabilities(); })); })
+      .def("norm_squared", [](const S& s) { return unlocked([&] { return s.norm_squared(); }); })
+      .def("sample",
+           [](const S& s, int shots, std::uint64_t seed) {
+             return to_numpy(unlocked([&] { return s.sample(shots, seed); }));
+           },
            "shots"_a, "seed"_a = 1, "Basis-state indices drawn from |amplitude|^2; the state is unchanged.")
       .def("measure",
-           [](SV& s, int qubit, std::uint64_t seed) {
-             std::mt19937_64 rng(seed);
-             return s.measure(qubit, rng);
+           [](S& s, int qubit, std::optional<std::uint64_t> seed) {
+             return unlocked([&] {
+               if (seed) s.rng.seed(*seed);
+               return s.measure(qubit, s.rng);
+             });
            },
-           "qubit"_a, "seed"_a = 1, "Measure one qubit: returns 0 or 1, collapses and renormalises.");
+           "qubit"_a, "seed"_a = nb::none(),
+           "Measure one qubit: returns 0 or 1, collapses and renormalises. seed reseeds this state's generator.");
 }
 
 }  // namespace
