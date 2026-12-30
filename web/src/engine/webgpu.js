@@ -478,7 +478,10 @@ export async function createWebGpuEngine(opts = {}) {
     ...['block_sums', 'sample_blocks'].map((entryPoint) => device.createComputePipelineAsync({
       layout: 'auto', compute: { module: sampleModule, entryPoint },
     })),
-  ]);
+  ]).catch((err) => {
+    device.destroy(); // no engine will own it, and createEngine() falls back to the CPU one
+    throw err;
+  });
 
   /** @param {number} count invocations @returns {[number, number]} workgroups in x and y */
   function grid(count) {

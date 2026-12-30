@@ -44,36 +44,12 @@ export function positionOf(index, n) {
   return [(c[0] + 0.5 - 2 ** bx / 2) / half, (c[1] + 0.5 - 2 ** by / 2) / half, (c[2] + 0.5 - 2 ** bz / 2) / half];
 }
 
-/** The index a gate on `qubit` pairs this one with: the same index with that bit flipped.
- * @param {number} index
- * @param {number} qubit
- * @param {number} n */
-export function partnerOf(index, qubit, n) {
-  if (!Number.isInteger(qubit) || qubit < 0 || qubit >= n) throw new RangeError('qubit out of range');
-  if (!Number.isInteger(index) || index < 0 || index >= 2 ** n) throw new RangeError('index out of range');
-  return index ^ (1 << qubit);
-}
-
 /** Phase of an amplitude as a fraction of a turn, 0 <= t < 1.
  * @param {number} re
  * @param {number} im */
 export function phaseTurns(re, im) {
   const t = Math.atan2(im, re) / (2 * Math.PI);
   return t < 0 ? t + 1 : t;
-}
-
-/** Colour of a phase: the four stops, blended in linear-ish light (square of each channel) between them.
- * @param {number} re
- * @param {number} im
- * @returns {[number, number, number]} */
-export function phaseColour(re, im) {
-  const t = phaseTurns(re, im) * 4;
-  const i = Math.floor(t) % 4;
-  const f = t - Math.floor(t);
-  const s = f * f * (3 - 2 * f);
-  const a = PHASE_STOPS[i];
-  const b = PHASE_STOPS[(i + 1) % 4];
-  return /** @type {[number, number, number]} */ (a.map((v, k) => Math.round(Math.sqrt(v * v + (b[k] * b[k] - v * v) * s))));
 }
 
 /** Largest probability in an interleaved amplitude array, looking at the first 2^n amplitudes.

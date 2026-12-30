@@ -3,13 +3,15 @@
 // same error messages ("qasm statement N: ...").
 //
 // Supported: OPENQASM 2.0; include "qelib1.inc"; qreg (several, concatenated in declaration order:
-// first register = lowest qubits, like Qiskit); creg/barrier (ignored); measure (ignored: the
-// engine returns the pre-measurement state); gates
+// first register = lowest qubits, like Qiskit); creg, barrier and measure (checked, then ignored: the
+// engine returns the pre-measurement state, so no gate may use a qubit after it was measured); gates
 //   U u u3 u2 u1 p id u0 x y z h s sdg t tdg sx sxdg rx ry rz
 //   CX cx cy cz ch crx cry crz cu1 cp cu3 swap ccx cswap rzz
 // with parameter expressions (+ - * / ^, unary minus, pi, sin cos tan exp ln sqrt) and register
 // broadcasting ("h q;", "cx a, b;" with equal-size registers).
-// Rejected with a clear error: gate/opaque definitions, if(...), reset.
+// Every qubit or bit argument is `name` or `name[digits]`.
+// Rejected with a clear error: gate/opaque definitions, if(...), reset, mid-circuit measurement,
+// parameters that aren't finite.
 
 import { GATES } from './gates.js';
 import { PARSE_LIMITS } from './limits.js';
@@ -30,6 +32,21 @@ const isSpace = (/** @type {string} */ c) => /\s/.test(c);
 const isAlpha = (/** @type {string} */ c) => /[A-Za-z]/.test(c);
 const isAlnum = (/** @type {string} */ c) => /[A-Za-z0-9]/.test(c);
 
+/** `name` or `name[digits]` and nothing else, so a missing ';' can't hide the next statement. An
+ *  `index` of undefined means the whole register.
+ *  @param {string} s @param {(msg: string) => never} fail
+ *  @returns {{ name: string, index: number | undefined }} */
+function parseOperand(s, fail) {
+  const m = /^([A-Za-z_]\w*)\s*(?:\[([^\]]*)\])?$/.exec(s);
+  if (!m) fail(`expected name or name[index], got '${s}'`);
+  const [, name, inside] = m;
+  if (inside === undefined) return { name, index: undefined };
+  const digits = inside.trim();
+  // The C++ parser reads these into an int.
+  if (!/^\d+$/.test(digits) || Number(digits) > 0x7fffffff) fail(`expected a non-negative integer, got '${digits}'`);
+  return { name, index: Number(digits) };
+}
+
 /** Recursive-descent evaluator for QASM 2 parameter expressions. */
 class Expr {
   /** @param {string} s @param {(msg: string) => never} fail */
@@ -40,21 +57,12 @@ class Expr {
     this.depth = 0;
   }
 
-  /** Run `f` one nesting level deeper; fails past the limit, before the recursion can overflow the stack.
-   *  @template T @param {() => T} f @returns {T} */
-  nested(f) {
-    if (++this.depth > PARSE_LIMITS.maxExprDepth)
-      this.fail(`expression nested deeper than ${PARSE_LIMITS.maxExprDepth} levels`);
-    const v = f();
-    this.depth--;
-    return v;
-  }
-
   eval() {
     const v = this.sum();
     this.skip();
     if (this.i !== this.s.length)
       this.fail(`unexpected '${this.s.slice(this.i)}' in expression '${this.s}'`);
+    if (!Number.isFinite(v)) this.fail(`expression '${this.s}' is not a finite number`);
     return v;
   }
 
@@ -82,33 +90,40 @@ class Expr {
   }
 
   product() {
-    let v = this.power();
+    let v = this.unary();
     for (;;) {
-      if (this.eat('*')) v *= this.power();
-      else if (this.eat('/')) v /= this.power();
+      if (this.eat('*')) v *= this.unary();
+      else if (this.eat('/')) v /= this.unary();
       else return v;
     }
   }
 
-  /** Right-associative, binds tighter than the binary operators but looser than unary minus. */
-  /** @returns {number} */
-  power() {
-    const base = this.unary();
-    return this.eat('^') ? Math.pow(base, this.nested(() => this.power())) : base;
+  /** Every recursion goes through here, so this is where the depth is counted, which stops it before it
+   *  can overflow the stack. A sign binds looser than '^': -2^2 is -4.
+   *  @returns {number} */
+  unary() {
+    if (++this.depth > PARSE_LIMITS.maxExprDepth)
+      this.fail(`expression nested deeper than ${PARSE_LIMITS.maxExprDepth} levels`);
+    let v;
+    if (this.eat('-')) v = -this.unary();
+    else if (this.eat('+')) v = this.unary();
+    else v = this.power();
+    this.depth--;
+    return v;
   }
 
-  /** @returns {number} */
-  unary() {
-    if (this.eat('-')) return -this.nested(() => this.unary());
-    if (this.eat('+')) return this.nested(() => this.unary());
-    return this.primary();
+  /** Right-associative: 2^3^2 is 2^9.
+   *  @returns {number} */
+  power() {
+    const base = this.primary();
+    return this.eat('^') ? Math.pow(base, this.unary()) : base;
   }
 
   /** @returns {number} */
   primary() {
     this.skip();
     if (this.eat('(')) {
-      const v = this.nested(() => this.sum());
+      const v = this.sum();
       if (!this.eat(')')) this.fail(`missing ')' in expression '${this.s}'`);
       return v;
     }
@@ -120,12 +135,12 @@ class Expr {
       const fn = FUNCTIONS[id];
       if (!fn) this.fail(`unknown identifier '${id}' in expression '${this.s}'`);
       if (!this.eat('(')) this.fail(`expected '(' after ${id}`);
-      const v = this.nested(() => this.sum());
+      const v = this.sum();
       if (!this.eat(')')) this.fail(`missing ')' after ${id}(...`);
       return fn(v);
     }
     const m = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(this.s.slice(this.i));
-    if (!m) this.fail(`bad number in expression '${this.s}'`);
+    if (!m || !Number.isFinite(Number(m[0]))) this.fail(`bad number in expression '${this.s}'`);
     this.i += m[0].length;
     return Number(m[0]);
   }
@@ -136,7 +151,8 @@ const FUNCTIONS = Object.assign(Object.create(null), {
   sin: Math.sin, cos: Math.cos, tan: Math.tan, exp: Math.exp, ln: Math.log, sqrt: Math.sqrt,
 });
 
-/** Split on top-level commas (not inside parentheses). @param {string} s */
+/** Split on top-level commas (not inside parentheses). Empty items are kept so they get rejected.
+ *  @param {string} s */
 function splitArgs(s) {
   const out = [];
   let depth = 0;
@@ -151,7 +167,7 @@ function splitArgs(s) {
       cur += ch;
     }
   }
-  if (cur.trim() !== '') out.push(cur.trim());
+  if (out.length > 0 || cur.trim() !== '') out.push(cur.trim());
   return out;
 }
 
@@ -181,31 +197,12 @@ const MAPPINGS = Object.assign(Object.create(null), {
   id: { qc: '', params: 0, qubits: 1 }, u0: { qc: '', params: 1, qubits: 1 },
 });
 
-/** True when the text starts (after blank and // comment lines) with OPENQASM. @param {string} text */
-export function looksLikeQasm(text) {
-  let i = 0;
-  for (;;) {
-    while (i < text.length && isSpace(text[i])) i++;
-    if (text.startsWith('//', i)) {
-      while (i < text.length && text[i] !== '\n') i++;
-      continue;
-    }
-    return text.startsWith('OPENQASM', i);
-  }
-}
-
 /** Build one op from the circuit gate name: controls come first, then targets, as in the .qc format.
- *  @param {string} gate @param {number[]} qubits @param {number[]} params @param {(msg: string) => never} fail
+ *  @param {string} gate @param {number[]} qubits @param {number[]} params
  *  @returns {Op} */
-function makeOp(gate, qubits, params, fail) {
+function makeOp(gate, qubits, params) {
   const c = GATES[gate].controls;
-  const op = { gate, targets: qubits.slice(c), controls: qubits.slice(0, c), params };
-  const seen = new Set();
-  for (const q of qubits) {
-    if (seen.has(q)) fail(`qubit ${q} used twice in one op`);
-    seen.add(q);
-  }
-  return op;
+  return { gate, targets: qubits.slice(c), controls: qubits.slice(0, c), params };
 }
 
 /** Parse OpenQASM 2.0 text. Throws QasmError with the first problem found.
@@ -223,6 +220,10 @@ function parseQasm(text, maxQubits) {
   /** @type {Map<string, { offset: number, size: number }>} */
   const regs = new Map();
   let total = 0;
+  /** @type {Map<string, { size: number }>} */
+  const cregs = new Map();
+  /** Qubits already measured: no gate may use them. @type {Set<number>} */
+  const measured = new Set();
   /** @type {Op[]} */
   const ops = [];
   let stmt = 0;
@@ -256,7 +257,7 @@ function parseQasm(text, maxQubits) {
     const rest = raw.slice(k).trim();
 
     if (word === 'OPENQASM') {
-      if (rest === '' || rest[0] !== '2') fail(`only OpenQASM 2.x is supported, got '${rest}'`);
+      if (!/^2(\.\d+)?$/.test(rest)) fail(`only OpenQASM 2.x is supported, got '${rest}'`);
       sawHeader = true;
       continue;
     }
@@ -265,15 +266,44 @@ function parseQasm(text, maxQubits) {
       if (rest !== '"qelib1.inc"') fail('only include "qelib1.inc" is supported');
       continue;
     }
-    if (word === 'creg' || word === 'barrier' || word === 'measure') continue;
-    if (word === 'qreg') {
-      const lb = rest.indexOf('['), rb = rest.indexOf(']');
-      if (lb < 0 || rb < 0) fail('expected qreg name[size]');
-      const name = rest.slice(0, lb).trim();
-      const size = parseInt(rest.slice(lb + 1, rb), 10);
-      if (Number.isNaN(size)) fail('expected qreg name[size]');
+
+    /** One argument, resolved against the quantum or the classical registers.
+     *  @template {{ size: number }} R
+     *  @param {string} a @param {Map<string, R>} table @param {string} [kind] */
+    const argument = (a, table, kind = 'register') => {
+      const { name, index } = parseOperand(a, fail);
+      const reg = table.get(name);
+      if (!reg) fail(`unknown ${kind} '${name}'`);
+      const whole = index === undefined;
+      if (!whole && index >= reg.size) fail(`index ${index} out of range for ${name}[${reg.size}]`);
+      return { reg, index: index ?? 0, size: whole ? reg.size : 1, whole };
+    };
+
+    if (word === 'barrier') {
+      const list = splitArgs(rest);
+      if (list.length === 0) fail('barrier needs at least one qubit argument');
+      for (const a of list) argument(a, regs);
+      continue;
+    }
+    if (word === 'measure') {
+      const arrow = rest.indexOf('->');
+      if (arrow < 0) fail('expected measure qubit -> bit');
+      const from = argument(rest.slice(0, arrow).trim(), regs);
+      const to = argument(rest.slice(arrow + 2).trim(), cregs, 'classical register');
+      if (from.whole !== to.whole || from.size !== to.size)
+        fail('measure needs a qubit and a bit, or two registers of the same size');
+      for (let i = 0; i < from.size; i++) measured.add(from.reg.offset + from.index + i);
+      continue;
+    }
+    if (word === 'qreg' || word === 'creg') {
+      const { name, index: size } = parseOperand(rest, fail);
+      if (size === undefined) fail(`expected ${word} name[size]`);
       if (size < 1) fail('register size must be >= 1');
-      if (regs.has(name)) fail(`register '${name}' declared twice`);
+      if (regs.has(name) || cregs.has(name)) fail(`register '${name}' declared twice`);
+      if (word === 'creg') {
+        cregs.set(name, { size });
+        continue;
+      }
       if (size > maxQubits - total)
         fail(`qreg ${name}[${size}] brings the total past the limit of ${maxQubits} qubits`);
       regs.set(name, { offset: total, size });
@@ -312,42 +342,39 @@ function parseQasm(text, maxQubits) {
     /** @type {{ offset: number, size: number, whole: boolean }[]} */
     const qargs = [];
     for (const a of splitArgs(args)) {
-      const lb = a.indexOf('[');
-      const name = (lb < 0 ? a : a.slice(0, lb)).trim();
-      const reg = regs.get(name);
-      if (!reg) fail(`unknown register '${name}'`);
-      if (lb < 0) {
-        qargs.push({ offset: reg.offset, size: reg.size, whole: true });
-      } else {
-        const idx = parseInt(a.slice(lb + 1), 10);
-        if (Number.isNaN(idx)) fail(`expected a qubit index in '${a}'`);
-        if (idx < 0 || idx >= reg.size) fail(`index ${idx} out of range for ${name}[${reg.size}]`);
-        qargs.push({ offset: reg.offset + idx, size: 1, whole: false });
-      }
+      const { reg, index, size, whole } = argument(a, regs);
+      qargs.push({ offset: reg.offset + index, size, whole });
     }
     if (qargs.length !== mp.qubits) fail(`${word} takes ${mp.qubits} qubit(s), got ${qargs.length}`);
-    let reps = 1;
+    let width = 0; // size of the whole registers in this statement; 0 while none was seen
     for (const q of qargs)
       if (q.whole) {
-        if (reps !== 1 && q.size !== reps) fail('broadcast registers must have the same size');
-        reps = q.size;
+        if (width !== 0 && q.size !== width) fail('broadcast registers must have the same size');
+        width = q.size;
       }
+    const reps = width || 1;
 
     for (let r = 0; r < reps; r++) {
       if (ops.length >= maxOps) fail(`more than ${maxOps} ops`);
       const qs = qargs.map((q) => q.offset + (q.whole ? r : 0));
+      const used = new Set();
+      for (const q of qs) {
+        if (used.has(q)) fail(`${word}: qubit used twice in one gate`);
+        if (measured.has(q)) fail(`mid-circuit measurement is not supported ('${word}' uses a measured qubit)`);
+        used.add(q);
+      }
       if (word === 'id' || word === 'u0') continue; // identity
       if (word === 'u2') {
-        ops.push(makeOp('u3', qs, [Math.PI / 2, ...params], fail));
+        ops.push(makeOp('u3', qs, [Math.PI / 2, ...params]));
       } else if (word === 'sx' || word === 'sxdg') {
         const s = word === 'sx' ? 0.5 : -0.5; // sx = [[1+i, 1-i], [1-i, 1+i]] / 2
         ops.push({ gate: 'mat', targets: qs, controls: [], params: [0.5, s, 0.5, -s, 0.5, -s, 0.5, s] });
       } else if (word === 'rzz') { // exp(-i theta/2 Z(x)Z) = cx; rz(theta) on the target; cx
-        ops.push(makeOp('cx', qs, [], fail));
-        ops.push(makeOp('rz', [qs[1]], params, fail));
-        ops.push(makeOp('cx', qs, [], fail));
+        ops.push(makeOp('cx', qs, []));
+        ops.push(makeOp('rz', [qs[1]], params));
+        ops.push(makeOp('cx', qs, []));
       } else {
-        ops.push(makeOp(mp.qc, qs, params, fail));
+        ops.push(makeOp(mp.qc, qs, params));
       }
     }
   }

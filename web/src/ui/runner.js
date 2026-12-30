@@ -1,6 +1,6 @@
 // @ts-check
 // Wires the v5 circuit runner (#run in web/index.html) on top of the existing Simulator modules
-// (session, store, rail, editor, capture-header, timing-view, results-view, measurements).
+// (session, store, rail, editor, capture-header, timing-view, results-view).
 
 import { BENCH_FAMILIES, benchmarkQasm, stateBytes } from '../engine/api.js';
 import { EXAMPLES } from './examples.js';
@@ -9,7 +9,6 @@ import { createRail } from './rail.js';
 import { canOptIn, isAbortError, isDeviceLostError, optInCapFor } from './session.js';
 import { idleSnapshot, renderCaptureHeader } from './capture-header.js';
 import { formatByteSize } from './format.js';
-import { saveMeasurement } from './measurements.js';
 import { createResultsView } from './results-view.js';
 import { estimateScaledTime, renderTimingView, setTimingDimmed } from './timing-view.js';
 
@@ -282,6 +281,14 @@ export function createRunner({ session, store, field, forceCpu, onLayoutChange }
     const samplingAllowed = n <= info.maxSamplingQubits;
     const requestedShots = vals.shotsProvided && Number.isInteger(vals.shots) && (vals.shots ?? 0) > 0 ? /** @type {number} */ (vals.shots) : 0;
 
+    /** After a failed or cancelled run, the results on screen belong to the run before it. */
+    const markPrevious = () => {
+      if (lastRunSource === null) return;
+      resultsView.setPrevious(true, lastRunSource === source
+        ? 'Results from the previous run.'
+        : 'Results from the previous run; the circuit has changed since.');
+    };
+
     editor.clearError();
     if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') setTimingDimmed(telemetryEl, true);
     rail.setStatus(`Running ${n}q · ${circuit.ops.length} ops…`);
@@ -303,6 +310,7 @@ export function createRunner({ session, store, field, forceCpu, onLayoutChange }
     } catch (err) {
       if (isDeviceLostError(err) || session.getInfo().lost) return;
       const message = err instanceof Error ? err.message : String(err);
+      markPrevious();
       if (isAbortError(err)) {
         rail.setStatus('Run cancelled.');
         if (lastTiming.kind === 'run' || lastTiming.kind === 'benchmark') {
@@ -370,9 +378,6 @@ export function createRunner({ session, store, field, forceCpu, onLayoutChange }
         const idx = benchmarkHistory.findIndex((e) => e.adapter === info.adapter && e.family === matchedFamily && e.numQubits === result.numQubits && e.fuse === fuse);
         if (idx >= 0) benchmarkHistory[idx] = entry;
         else benchmarkHistory.push(entry);
-        if (info.backend === 'webgpu') {
-          saveMeasurement({ family: matchedFamily, n: result.numQubits, fuse, medianMs: result.medianMs, reps: result.reps, adapter: info.adapter, date: new Date().toISOString().slice(0, 10) });
-        }
         updateEstimate();
       }
       if (lastRunSource !== null && lastRunSource !== source) resultsView.setPrevious(true, 'Results from the previous run; the circuit has changed since.');

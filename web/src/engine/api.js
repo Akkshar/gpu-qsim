@@ -25,8 +25,9 @@
  *    gpuTimestamps: boolean,     // true when timings.gpuMs can be non-null
  *  }} EngineInfo
  *  Invariants: maxReadbackQubits <= maxTopQubits <= maxQubits, and maxSamplingQubits <= maxQubits. */
-/** @typedef {{ maxQubits: number, opsIn: number, opsOut: number, ms: number }} FusionInfo
- *  What the `fuse` option did: ops before and after, and the host time spent fusing. */
+/** @typedef {{ maxQubits: number, opsIn: number, opsOut: number, ms: number, skippedAbove?: number }} FusionInfo
+ *  What the `fuse` option did: ops before and after, and the host time spent fusing. A circuit with
+ *  more than `skippedAbove` ops is run unfused; the field is absent when fusion ran. */
 /** @typedef {{
  *    numQubits: number,
  *    probabilities: Float32Array | null,      // length 2^n; null when n > info.maxReadbackQubits or readback is false
@@ -94,9 +95,6 @@ import { applyFusion, fuseOption, MAX_FUSE_QUBITS } from './fusion.js';
 
 export { DeviceLostError } from './webgpu.js';
 export { OPT_IN_QUBITS, stateBytes, MAX_FUSE_QUBITS };
-
-// Engine-free exports: pure host code that never touches WebGPU, so a page (the story page) can use
-// them without creating an engine.
 
 /** Parse OpenQASM 2.0 with the same parser and PARSE_LIMITS as `engine.parse`. The qubit cap is the
  *  largest any engine accepts (the last of OPT_IN_QUBITS); an engine's own `parse` caps at its

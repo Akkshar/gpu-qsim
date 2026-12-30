@@ -1,0 +1,8 @@
+{
+  "qft-16": { "opsIn": 144, "opsOut": 34, "cost": 34.0 },
+  "layered-16": { "opsIn": 470, "opsOut": 37, "cost": 37.0 },
+  "qaoa-16": { "opsIn": 144, "opsOut": 18, "cost": 18.0 },
+  "ghz-16": { "opsIn": 16, "opsOut": 4, "cost": 4.0 },
+  "examples/bell.qasm": { "opsIn": 2, "opsOut": 1, "cost": 1.0 },
+  "examples/qft4.qasm": { "opsIn": 14, "opsOut": 1, "cost": 1.0 }
+}

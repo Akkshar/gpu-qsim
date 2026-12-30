@@ -1,6 +1,6 @@
 // @ts-check
 
-import { formatMs } from './format.js';
+import { formatFusionSkipped, formatMs } from './format.js';
 
 /** @typedef {import('../engine/api.js').EngineInfo} EngineInfo */
 /** @typedef {import('../engine/api.js').FusionInfo} FusionInfo */
@@ -68,7 +68,9 @@ export function formatCaptureHeader(snap) {
 
   if (snap.mode !== 'idle') {
     parts.push(
-      snap.fusion
+      snap.fusion?.skippedAbove !== undefined
+        ? formatFusionSkipped(snap.fusion.skippedAbove)
+        : snap.fusion
         ? `fusion K=${snap.fusion.maxQubits} (best): ${snap.fusion.opsIn} → ${snap.fusion.opsOut} ops, fused in ${formatMs(snap.fusion.ms)}`
         : 'fusion off',
     );

@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_FIELD_QUBITS, axisBits, positionOf, partnerOf, phaseColour, PHASE_STOPS, maxProbability } from '../src/field/layout.js';
+import { MAX_FIELD_QUBITS, axisBits, positionOf, maxProbability } from '../src/field/layout.js';
 import { createSequencer } from '../src/field/sequencer.js';
 
 test('17 qubits are 64 x 64 x 32 points', () => {
@@ -24,27 +24,6 @@ test('every index gets its own position, inside -1..1', () => {
     }
     assert.equal(seen.size, 2 ** n, `${n} qubits`);
   }
-});
-
-test('partners differ in exactly one bit and pair up', () => {
-  for (const n of [1, 4, 9, 17]) {
-    for (let q = 0; q < n; q++) {
-      for (const i of [0, 1, 2 ** n - 1, Math.floor(2 ** n / 3)]) {
-        const j = partnerOf(i, q, n);
-        const diff = i ^ j;
-        assert.equal(diff, 1 << q);
-        assert.equal(partnerOf(j, q, n), i);
-      }
-    }
-  }
-  assert.throws(() => partnerOf(0, 4, 4), RangeError);
-});
-
-test('the four phase colours land on 0, π/2, π and 3π/2', () => {
-  const at = (/** @type {number} */ a) => phaseColour(Math.cos(a), Math.sin(a));
-  PHASE_STOPS.forEach((stop, k) => assert.deepEqual(at((k * Math.PI) / 2), [...stop]));
-  assert.deepEqual(phaseColour(0.3, 0), [...PHASE_STOPS[0]]); // magnitude does not change the colour
-  assert.notDeepEqual(at(Math.PI / 4), [...PHASE_STOPS[0]]);
 });
 
 test('maxProbability reads the first 2^n amplitudes', () => {

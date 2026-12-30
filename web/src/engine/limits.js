@@ -15,7 +15,7 @@ export const PARSE_LIMITS = Object.freeze({
   /** Most ops a parsed circuit may have (after register broadcasting). */
   maxOps: 100_000,
   /** Deepest nesting of a parameter expression: parentheses, function calls, `^` and unary signs. */
-  maxExprDepth: 32,
+  maxExprDepth: 200,
 });
 
 /** The limits of an engine that can run `maxQubits`, when the host does the readback.
