@@ -25,7 +25,7 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
   1-qubit gate in this power state.
 - ~~Open question: in-place RMW dropped to 199 GB/s at 24 q.~~ Answered below: a one-off.
 
-**Superseded** by the on-AC run above (358 GB/s).
+**Superseded** by the on-AC run further down (358 GB/s).
 
 ## 2026-12-22 — HIP port: the CUDA build is not slower
 
@@ -101,7 +101,7 @@ circuit (QFT-28 2850 vs 2758 ms, layered-28 8631 vs 8382), so the two sessions a
 
 At 24 and 26 qubits qsim-fused is faster than Aer on all four circuits (layered-24: 51 vs 106 ms).
 QFT's gain is from K=5 rather than commuting (Best picks in-order there); layered's is from commuting.
-Updated charts above in M4 (`docs/img`), full tables in [docs/m4_results.md](docs/m4_results.md).
+Updated charts below in M4 (`docs/img`), full tables in [docs/m4_results.md](docs/m4_results.md).
 
 **Still open:** QAOA-28 (Aer 10% ahead), and small GHZ (16–20 q), where K=5 dense blocks on the lowest
 qubits cost more than per-gate application (1.6 vs 0.6 ms at 20 q). A cost model that knows the
@@ -123,7 +123,7 @@ makes the charts and tables. Same `.qc` file for every backend.
 | backend | where | what's timed |
 |---|---|---|
 | qsim, unfused / fused (K=4) | Windows, native | `qsim_cli --gpu`: all ops queued + final sync, state reset excluded (min of 2 per round) |
-| cuStateVec 1.15 (cuquantum-python 26.11) | WSL2 | CUDA events around one `custatevecApplyMatrix` per gate, no fusion |
+| cuStateVec 1.15 (cuquantum-python 26.11) | WSL2 | CUDA events around one `custatevecApplyMatrix` per gate; cuStateVec's own fusion (SVUpdater) was not measured |
 | Aer 0.18.4 GPU + `cuStateVec_enable` + Aer fusion | WSL2 | Aer `time_taken` (init + run + one `measure_all` sample) after a warm-up |
 | Aer GPU, native kernels, default fusion | WSL2 | same; ≤ 26 q (slow) |
 | Aer CPU, 20 threads, default fusion | WSL2 | same; ≤ 26 q (slow) |
