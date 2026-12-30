@@ -11,10 +11,17 @@ on:
       - "include/**"
       - "src/**"
       - "tests/*.cpp"
+      - "tests/*.hpp"
+      - "tests/qiskit_check.py"
+      - "tests/*.txt"
       - "tools/**"
       - ".github/workflows/hip.yml"
   pull_request:
     paths: *paths
+
+concurrency:
+  group: hip-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,6 +32,35 @@ env:
   ROCM_PACKAGE: "10.2.0-2"
 
 jobs:
+  # Rented machines can still come with ROCm 7.2, which has no emulator package: compile only.
+  hip-rocm72-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ROCM_PATH: /opt/rocm-7.2.4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install ROCm 7.2.4 (compiler, HIP, rocThrust)
+        run: |
+          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" | sudo tee /etc/apt/sources.list.d/rocm.list
+          # Ubuntu has older packages with the same names and, for some, higher version numbers.
+          printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/rocm-pin-600
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends hip-dev rocthrust-dev rocm-device-libs
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSIM_ENABLE_HIP=ON \
+            -DCMAKE_PREFIX_PATH=$ROCM_PATH -DCMAKE_HIP_COMPILER=$ROCM_PATH/lib/llvm/bin/clang++
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Check that the kernels are gfx942 code
+        run: tools/hip_kernel_info.sh build/qsim_cli gfx942
+
   hip-gfx942:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -67,7 +103,7 @@ jobs:
           ./emulated.sh ./build/bwprobe 16 > bwprobe.txt
           head -4 bwprobe.txt  # the timings below this are the emulator's, so they mean nothing
           grep -q gfx942 bwprobe.txt
-          pip install -q -r tests/requirements.txt
+          pip install -q -c tests/constraints.txt -r tests/requirements.txt
 
       - name: Run the GPU tests and the Qiskit cross-check in the emulator
         run: |
