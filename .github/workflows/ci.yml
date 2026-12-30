@@ -1,11 +1,17 @@
-# CPU-only CI: GitHub's runners have no NVIDIA GPU, so this builds without CUDA and runs everything
-# that doesn't need one: Catch2 (minus [cuda]), the Qiskit cross-checks and the Python binding tests.
-# GPU tests and benchmarks run locally (see BENCH.md).
+# GitHub's runners have no NVIDIA GPU, so linux-cpu builds without CUDA and runs everything that doesn't
+# need one: Catch2 (minus [cuda]), the Qiskit cross-checks and the Python binding tests. cuda-compile
+# only checks that the CUDA backend still builds. GPU tests and benchmarks run locally (see BENCH.md).
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A new push to a pull request replaces the run in progress. Every commit on main gets its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ permissions:
 jobs:
   linux-cpu:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -21,7 +28,7 @@ jobs:
           python-version: "3.12"
 
       - name: Python packages
-        run: pip install -r tests/requirements.txt nanobind pytest
+        run: pip install -c tests/constraints.txt -r tests/requirements.txt nanobind pytest
 
       - name: Configure (CUDA off, Python bindings on)
         run: >
@@ -51,8 +58,39 @@ jobs:
           path: tests/failures/
           if-no-files-found: ignore
 
+  # Compiles the kernels and links the CUDA build with NVIDIA's compiler. Nothing runs on a GPU here.
+  cuda-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CUDA: "13-1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the CUDA compiler (nvcc, runtime headers, Thrust)
+        run: |
+          curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/3bf863cc.pub \
+            | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-cuda.gpg
+          echo "deb [signed-by=/usr/share/keyrings/nvidia-cuda.gpg] https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/ /" \
+            | sudo tee /etc/apt/sources.list.d/nvidia-cuda.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            cuda-nvcc-$CUDA cuda-cudart-dev-$CUDA cuda-cccl-$CUDA
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQSIM_ENABLE_CUDA=ON
+          -DCMAKE_CUDA_COMPILER=/usr/local/cuda-${CUDA/-/.}/bin/nvcc
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: The GPU tests are in the binary
+        run: ./build/qsim_tests "[cuda]" --list-tests | grep -E "[1-9][0-9]* matching test"
+
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -66,6 +104,7 @@ jobs:
   # The WebGPU engine against the CPU reference, in headless Chromium on SwiftShader (no GPU here).
   web-gpu:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
