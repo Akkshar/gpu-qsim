@@ -42,6 +42,12 @@ struct Circuit {
   std::vector<Op> ops;
 };
 
+inline constexpr int kMaxQubits = 40;  // largest circuit the parsers accept
+
+// Throws std::invalid_argument unless op can run on num_qubits qubits: targets and controls in range
+// and all different, at most 6 targets, a 4^k matrix. Both backends call it before applying.
+void validate_op(const Op& op, int num_qubits);
+
 // Throw std::runtime_error("line N: ...") on malformed input.
 Circuit parse_circuit(std::string_view text);
 

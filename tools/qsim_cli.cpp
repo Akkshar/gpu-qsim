@@ -1,22 +1,28 @@
 // qsim_cli — run a circuit (.qc or OpenQASM 2.0) on the CPU reference or the GPU backend.
 //
 //   qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]
-//            [--kernel auto|shuffle|direct] [--shots N] [--seed S] [--reps N] [--dump out.bin]
-//            [--profile-ops]
+//            [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N] [--dump out.bin]
+//            [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N] [--ceiling GBS] [--json out.json]
 //
 // --shots samples N measurements of all qubits from the final state and prints the counts as
 // bitstrings, qubit n-1 first (Qiskit's order). --dump writes the final state as raw little-endian
 // complex128 (2^n values, real then imaginary), which tests/qiskit_check.py compares against Qiskit.
 // Timing is the median over --reps runs; on the GPU it covers launching every op and waiting for the
 // last one (state reset excluded).
+// --norm prints the final state's sum of |amp|^2 and --amps single amplitudes, neither of which
+// downloads the state. --json writes the run's settings, timings and any asked-for norm/amps as one
+// JSON object.
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
@@ -33,7 +39,7 @@ namespace {
 
 constexpr double kGpuCeilingGBs = 358.0;  // measured on this laptop, on AC (BENCH.md, M0)
 
-enum class KernelChoice { Auto, Shuffle, Direct };
+enum class KernelChoice { Auto, Shuffle, Direct, Smem };
 
 struct Options {
   const char* dump = nullptr;
@@ -41,10 +47,28 @@ struct Options {
   int reps = 1, shots = 0;
   std::uint64_t seed = 1;
   KernelChoice kernel = KernelChoice::Auto;
+  bool norm = false;
+  std::vector<std::uint64_t> amps;
+  unsigned max_blocks = 0;  // 0: the backend's default
+  double ceiling = 0;       // 0: not given
+  const char* json = nullptr;
+};
+
+// The parts of the JSON report known before the run.
+struct Source {
+  const char* path = nullptr;
+  std::size_t input_ops = 0;
+  int fuse = 0;
+  const char* fuse_mode = "best";
+  double fusion_ms = 0;
 };
 
 template <class T> void sync(qsim::CpuStateVector<T>&) {}
-template <class T> void configure(qsim::CpuStateVector<T>&, KernelChoice) {}
+template <class T> void configure(qsim::CpuStateVector<T>&, const Options&) {}
+template <class T> std::string device_of(const qsim::CpuStateVector<T>&) { return "cpu"; }
+template <class T> unsigned blocks_of(const qsim::CpuStateVector<T>&) { return 0; }
+// The percentage is left out unless there is a ceiling to compare with.
+template <class T> double ceiling_of(const qsim::CpuStateVector<T>&, const Options& o) { return o.ceiling; }
 template <class T>
 std::vector<std::complex<T>> amplitudes(const qsim::CpuStateVector<T>& sv) {
   return {sv.amps().begin(), sv.amps().end()};
@@ -52,10 +76,19 @@ std::vector<std::complex<T>> amplitudes(const qsim::CpuStateVector<T>& sv) {
 
 #ifdef QSIM_HAS_CUDA
 template <class T> void sync(qsim::CudaStateVector<T>& sv) { sv.synchronize(); }
-template <class T> void configure(qsim::CudaStateVector<T>& sv, KernelChoice k) {
+template <class T> void configure(qsim::CudaStateVector<T>& sv, const Options& o) {
+  const KernelChoice k = o.kernel;
   sv.set_multi_target_kernel(k == KernelChoice::Shuffle  ? qsim::MultiTargetKernel::Shuffle
                              : k == KernelChoice::Direct ? qsim::MultiTargetKernel::Direct
+                             : k == KernelChoice::Smem   ? qsim::MultiTargetKernel::DirectShared
                                                          : qsim::MultiTargetKernel::Auto);
+  sv.set_max_blocks(o.max_blocks);
+}
+template <class T> std::string device_of(const qsim::CudaStateVector<T>& sv) { return sv.device_name(); }
+template <class T> unsigned blocks_of(const qsim::CudaStateVector<T>& sv) { return sv.max_blocks(); }
+template <class T> double ceiling_of(const qsim::CudaStateVector<T>& sv, const Options& o) {
+  if (o.ceiling > 0) return o.ceiling;
+  return sv.is_hip() ? 0.0 : kGpuCeilingGBs;  // the default was measured on an NVIDIA GPU
 }
 template <class T>
 std::vector<std::complex<T>> amplitudes(const qsim::CudaStateVector<T>& sv) {
@@ -132,11 +165,36 @@ void print_counts(const SV& sv, int n, int shots, std::uint64_t seed) {
   if (rows.size() > 16) std::printf("  ... %zu more\n", rows.size() - 16);
 }
 
+std::string json_string(const std::string& s) {
+  std::string out = "\"";
+  for (const char ch : s) {
+    if (ch == '"' || ch == '\\') {
+      out += '\\';
+      out += ch;
+    } else if (static_cast<unsigned char>(ch) < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+      out += buf;
+    } else {
+      out += ch;
+    }
+  }
+  return out + "\"";
+}
+
+std::string json_number(double x) {
+  if (!std::isfinite(x)) return "null";  // JSON has no NaN or inf
+  char buf[40];
+  std::snprintf(buf, sizeof buf, "%.17g", x);
+  return buf;
+}
+
 template <class SV>
-void run(const qsim::Circuit& c, const Options& o, std::size_t input_ops) {
+void run(const qsim::Circuit& c, const Options& o, const Source& src) {
+  const std::size_t input_ops = src.input_ops;
   using amp_t = typename SV::amp_t;
   SV sv(c.num_qubits);
-  configure(sv, o.kernel);
+  configure(sv, o);
   std::vector<double> ms;
   for (int r = 0; r < o.reps; ++r) {
     sv.reset();
@@ -147,25 +205,65 @@ void run(const qsim::Circuit& c, const Options& o, std::size_t input_ops) {
     const auto t1 = std::chrono::steady_clock::now();
     ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
   }
+  const std::vector<double> in_order = ms;
   std::sort(ms.begin(), ms.end());
   const double med = ms[ms.size() / 2];
 
   std::printf("qubits %d   ops %zu   precision %s   backend %s\n", c.num_qubits, c.ops.size(),
               sizeof(amp_t) == 8 ? "f32" : "f64", o.gpu ? "gpu" : "cpu");
   std::printf("time   %.3f ms (median of %d, min %.3f, max %.3f)\n", med, o.reps, ms.front(), ms.back());
+  // Bytes each op must move: read + write of every amplitude it touches. An op with c controls
+  // touches only the 1/2^c of the state where all controls are 1.
+  double bytes = 0;
+  for (const auto& op : c.ops)
+    bytes += 2.0 * double(sv.size()) * sizeof(amp_t) / double(std::uint64_t{1} << op.controls.size());
+  const double gbs = c.ops.empty() ? 0.0 : bytes / (med * 1e-3) / 1e9;
   if (!c.ops.empty()) {
-    // Bytes each op must move: read + write of every amplitude it touches. An op with c controls
-    // touches only the 1/2^c of the state where all controls are 1.
-    double bytes = 0;
-    for (const auto& op : c.ops)
-      bytes += 2.0 * double(sv.size()) * sizeof(amp_t) / double(std::uint64_t{1} << op.controls.size());
     const double per_op = med / double(c.ops.size());
-    const double gbs = bytes / (med * 1e-3) / 1e9;
     std::printf("per op %.4f ms   bandwidth %.1f GB/s (amplitudes touched, read+write)", per_op, gbs);
-    if (o.gpu) std::printf("   (%.0f%% of the %.0f GB/s ceiling)", 100.0 * gbs / kGpuCeilingGBs, kGpuCeilingGBs);
+    const double ceiling = ceiling_of(sv, o);
+    if (o.gpu && ceiling > 0) std::printf("   (%.0f%% of the %.0f GB/s ceiling)", 100.0 * gbs / ceiling, ceiling);
     std::printf("\n");
     if (input_ops != c.ops.size() && input_ops > 0)
       std::printf("per input op %.4f ms (%zu ops before fusion)\n", med / double(input_ops), input_ops);
+  }
+
+  double norm = 0;
+  if (o.norm) {
+    norm = sv.norm_squared();
+    std::printf("norm %.17g\n", norm);
+  }
+  std::vector<std::complex<double>> amps;
+  for (const std::uint64_t i : o.amps) {
+    amps.emplace_back(sv.amplitude(i));
+    std::printf("amp %llu %.17g %.17g\n", static_cast<unsigned long long>(i), amps.back().real(), amps.back().imag());
+  }
+
+  if (o.json) {
+    std::ofstream f(o.json, std::ios::binary);
+    const std::u8string name = std::filesystem::path(src.path).filename().u8string();  // no directory
+    static constexpr const char* kKernels[] = {"auto", "shuffle", "direct", "smem"};
+    f << "{\"circuit\": " << json_string({name.begin(), name.end()}) << ", \"qubits\": " << c.num_qubits
+      << ", \"input_ops\": " << input_ops << ", \"ops\": " << c.ops.size() << ", \"precision\": "
+      << (sizeof(amp_t) == 8 ? "\"f32\"" : "\"f64\"") << ", \"backend\": " << (o.gpu ? "\"gpu\"" : "\"cpu\"")
+      << ", \"device\": " << json_string(device_of(sv)) << ", \"kernel\": "
+      << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"fuse\": " << src.fuse << ", \"fuse_mode\": "
+      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c))
+      << ", \"fusion_ms\": " << json_number(src.fusion_ms) << ", \"max_blocks\": " << blocks_of(sv)
+      << ", \"times_ms\": [";
+    for (std::size_t i = 0; i < in_order.size(); ++i) f << (i ? ", " : "") << json_number(in_order[i]);
+    f << "], \"bytes\": " << json_number(bytes) << ", \"gbs\": " << json_number(gbs);
+    if (o.norm) f << ", \"norm\": " << json_number(norm);
+    if (!o.amps.empty()) {
+      f << ", \"amps\": [";
+      for (std::size_t i = 0; i < amps.size(); ++i)
+        f << (i ? ", " : "") << "{\"index\": " << o.amps[i] << ", \"re\": " << json_number(amps[i].real())
+          << ", \"im\": " << json_number(amps[i].imag()) << "}";
+      f << "]";
+    }
+    f << "}\n";
+    f.close();
+    if (!f) throw std::runtime_error(std::string("failed writing ") + o.json);
   }
 
   if (o.dump) {
@@ -184,15 +282,40 @@ void run(const qsim::Circuit& c, const Options& o, std::size_t input_ops) {
 int usage() {
   std::fprintf(stderr,
                "usage: qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]\n"
-               "                [--kernel auto|shuffle|direct] [--shots N] [--seed S] [--reps N]\n"
-               "                [--dump out.bin] [--profile-ops]\n"
+               "                [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N]\n"
+               "                [--dump out.bin] [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N]\n"
+               "                [--ceiling GBS] [--json out.json]\n"
                "  --gpu        run on the GPU backend (default: CPU reference)\n"
                "  --fuse K     merge gates into dense blocks of at most K qubits (1..6)\n"
                "  --fuse-mode  best (default) | commute | inorder\n"
-               "  --kernel     GPU kernel for 2-5 target ops: warp-shuffle or direct (default auto)\n"
+               "  --kernel     GPU kernel for 2-5 target ops: warp-shuffle, direct, or smem (direct with the\n"
+               "               matrix in shared memory); default auto\n"
                "  --shots N    sample N measurements of all qubits and print the counts\n"
-               "  --profile-ops  also time every op individually, grouped by shape\n");
+               "  --profile-ops  also time every op individually, grouped by shape\n"
+               "  --norm       print the sum of |amp|^2 of the final state\n"
+               "  --amps LIST  print the amplitudes at these indices, comma separated\n"
+               "  --max-blocks N  cap the GPU blocks per kernel launch (0 = default)\n"
+               "  --ceiling GBS   bandwidth to quote a percentage of (default 358 with CUDA, none with HIP)\n"
+               "  --json FILE  write the settings and results as one JSON object\n");
   return 2;
+}
+
+// The whole string as a number of type T.
+template <class T>
+bool parse_number(std::string_view s, T& out) {
+  const auto r = std::from_chars(s.data(), s.data() + s.size(), out);
+  return r.ec == std::errc{} && r.ptr == s.data() + s.size();
+}
+
+bool parse_indices(std::string_view s, std::vector<std::uint64_t>& out) {
+  for (;;) {
+    const std::size_t comma = s.find(',');
+    std::uint64_t i = 0;
+    if (!parse_number(s.substr(0, comma), i)) return false;
+    out.push_back(i);
+    if (comma == std::string_view::npos) return true;
+    s.remove_prefix(comma + 1);
+  }
 }
 
 }  // namespace
@@ -210,6 +333,7 @@ int main(int argc, char** argv) {
       if (!std::strcmp(v, "auto")) o.kernel = KernelChoice::Auto;
       else if (!std::strcmp(v, "shuffle")) o.kernel = KernelChoice::Shuffle;
       else if (!std::strcmp(v, "direct")) o.kernel = KernelChoice::Direct;
+      else if (!std::strcmp(v, "smem")) o.kernel = KernelChoice::Smem;
       else return usage();
     } else if (!std::strcmp(argv[i], "--fuse-mode") && has_value) {
       const char* v = argv[++i];
@@ -217,7 +341,17 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(v, "commute")) fuse_mode = qsim::FusionStrategy::Commuting;
       else if (!std::strcmp(v, "inorder")) fuse_mode = qsim::FusionStrategy::InOrder;
       else return usage();
-    } else if (!std::strcmp(argv[i], "--f32")) f32 = true;
+    } else if (!std::strcmp(argv[i], "--amps") && has_value) {
+      o.amps.clear();
+      if (!parse_indices(argv[++i], o.amps)) return usage();
+    } else if (!std::strcmp(argv[i], "--max-blocks") && has_value) {
+      if (!parse_number(argv[++i], o.max_blocks)) return usage();
+    } else if (!std::strcmp(argv[i], "--ceiling") && has_value) {
+      if (!parse_number(argv[++i], o.ceiling) || !(o.ceiling > 0)) return usage();
+    } else if (!std::strcmp(argv[i], "--json") && has_value) {
+      o.json = argv[++i];
+    } else if (!std::strcmp(argv[i], "--norm")) o.norm = true;
+    else if (!std::strcmp(argv[i], "--f32")) f32 = true;
     else if (!std::strcmp(argv[i], "--f64")) f32 = false;
     else if (!std::strcmp(argv[i], "--gpu")) o.gpu = true;
     else if (!std::strcmp(argv[i], "--profile-ops")) o.prof = true;
@@ -235,6 +369,10 @@ int main(int argc, char** argv) {
   try {
     qsim::Circuit c = qsim::load_circuit(path);
     const std::size_t input_ops = c.ops.size();
+    Source src{path, input_ops, fuse > 0 ? fuse : 0};
+    src.fuse_mode = fuse_mode == qsim::FusionStrategy::Best        ? "best"
+                    : fuse_mode == qsim::FusionStrategy::Commuting ? "commute"
+                                                                    : "inorder";
     if (fuse > 0) {
       const auto t0 = std::chrono::steady_clock::now();
       c = qsim::fuse_circuit(c, fuse, fuse_mode);
@@ -242,20 +380,21 @@ int main(int argc, char** argv) {
       const char* mode = fuse_mode == qsim::FusionStrategy::Best        ? "best of both"
                          : fuse_mode == qsim::FusionStrategy::Commuting ? "commute"
                                                                          : "inorder";
+      src.fusion_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
       std::printf("fusion %zu ops -> %zu ops (blocks of <= %d qubits, %s, cost %.1f passes), %.2f ms on the host\n",
                   input_ops, c.ops.size(), fuse, mode, qsim::pass_cost(c),
-                  std::chrono::duration<double, std::milli>(t1 - t0).count());
+                  src.fusion_ms);
     }
     if (o.gpu) {
 #ifdef QSIM_HAS_CUDA
-      if (f32) run<qsim::CudaStateVector<float>>(c, o, input_ops);
-      else run<qsim::CudaStateVector<double>>(c, o, input_ops);
+      if (f32) run<qsim::CudaStateVector<float>>(c, o, src);
+      else run<qsim::CudaStateVector<double>>(c, o, src);
 #else
       throw std::runtime_error("this build has no GPU backend (configure with QSIM_ENABLE_CUDA=ON or QSIM_ENABLE_HIP=ON)");
 #endif
     } else {
-      if (f32) run<qsim::CpuStateVector<float>>(c, o, input_ops);
-      else run<qsim::CpuStateVector<double>>(c, o, input_ops);
+      if (f32) run<qsim::CpuStateVector<float>>(c, o, src);
+      else run<qsim::CpuStateVector<double>>(c, o, src);
     }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

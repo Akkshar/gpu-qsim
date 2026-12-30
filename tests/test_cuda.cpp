@@ -8,12 +8,14 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+#include "max_diff.hpp"
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 #include "qsim/cuda_statevector.hpp"
@@ -88,10 +90,7 @@ double max_diff_vs_cpu(const std::string& text, qsim::MultiTargetKernel mode = q
   gpu.run(c);
   const auto got = gpu.download();
   REQUIRE(got.size() == ref.size());
-  double worst = 0;
-  for (std::size_t i = 0; i < got.size(); ++i)
-    worst = std::max(worst, std::abs(std::complex<double>(got[i]) - ref.amps()[i]));
-  return worst;
+  return max_diff(got, ref.amps());
 }
 
 const std::string bell = "qubits 2\nh 0\ncx 0 1\n";
@@ -237,4 +236,117 @@ TEMPLATE_TEST_CASE("GPU sample on a larger random state matches CPU", "[cuda][me
   std::size_t same = 0;
   for (std::size_t i = 0; i < gs.size(); ++i) same += gs[i] == cs[i];
   CHECK(same >= gs.size() - (std::is_same_v<TestType, float> ? 40 : 2));
+}
+
+TEMPLATE_TEST_CASE("GPU grid-stride loops wrap correctly in every multi-target kernel", "[cuda][blocks]", float,
+                   double) {
+  using K = qsim::MultiTargetKernel;
+  const double t = std::is_same_v<TestType, float> ? 1e-4 : 1e-11;
+  const int n = 14;
+  std::mt19937 rng(53);
+  std::string text = "qubits 14\n";
+  for (int j = 0; j < n; ++j) text += "u3 " + num(0.3 + 0.07 * j) + " 0.2 -0.4 " + std::to_string(j) + "\n";
+  auto c = qsim::parse_circuit(text);
+  // 1..6 targets, low, high and mixed; `mat` text has no controls, so add them to the parsed op.
+  auto add = [&](const std::vector<int>& targets, const std::vector<int>& controls) {
+    auto one = qsim::parse_circuit("qubits 14\n" + random_mat(static_cast<int>(targets.size()), targets, rng));
+    one.ops[0].controls = controls;
+    c.ops.push_back(one.ops[0]);
+  };
+  add({3}, {});
+  add({13}, {0, 7});
+  add({0, 1}, {});
+  add({12, 2}, {5});
+  add({2, 0, 1}, {});
+  add({13, 6, 0}, {9, 4});
+  add({0, 1, 2, 3}, {});
+  add({11, 0, 7, 3}, {13});
+  add({4, 3, 2, 1, 0}, {});
+  add({13, 9, 0, 6, 5}, {1, 12});
+  add({0, 1, 2, 3, 4, 5}, {});
+  add({8, 1, 13, 9, 0, 4}, {2, 11});
+
+  CpuStateVector<double> ref(n);
+  ref.run(c);
+  for (unsigned blocks : {1u, 3u}) {
+    for (K m : {K::Direct, K::Shuffle, K::DirectShared}) {
+      CudaStateVector<TestType> gpu(n);
+      gpu.set_multi_target_kernel(m);
+      gpu.set_max_blocks(blocks);
+      CHECK(gpu.max_blocks() == blocks);
+      gpu.run(c);
+      INFO(blocks << " blocks, mode " << static_cast<int>(m));
+      CHECK(max_diff(gpu.download(), ref.amps()) < t);
+    }
+  }
+}
+
+TEMPLATE_TEST_CASE("GPU chunked sample and probabilities match CPU", "[cuda][measure][chunks]", float, double) {
+  const double t = std::is_same_v<TestType, float> ? 1e-5 : 1e-12;
+  const auto c = qsim::parse_circuit(random_circuit(12, 120, 77));
+  CudaStateVector<TestType> gpu(12);
+  gpu.run(c);
+  CpuStateVector<double> cpu(12);
+  cpu.run(c);
+  const auto want_p = cpu.probabilities();
+  const auto want_s = cpu.sample(4000, 5);
+  for (int chunk : {0, 3, 7, 11, 12, 26}) {
+    INFO("chunk qubits " << chunk);
+    const auto p = gpu.probabilities(chunk);
+    REQUIRE(p.size() == want_p.size());
+    double worst = 0;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+      CHECK(std::isfinite(p[i]));
+      worst = std::max(worst, std::abs(p[i] - want_p[i]));
+    }
+    CHECK(worst < t * 10);
+    const auto s = gpu.sample(4000, 5, chunk);
+    REQUIRE(s.size() == want_s.size());
+    std::size_t same = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) same += s[i] == want_s[i];
+    // As above: a draw within rounding of a boundary can pick the neighbour.
+    CHECK(same >= s.size() - (std::is_same_v<TestType, float> ? 40 : 2));
+  }
+
+  // Mostly empty chunks: only the four outcomes with weight may come out.
+  const auto sparse = qsim::parse_circuit("qubits 10\nh 2\nh 8\n");
+  CudaStateVector<TestType> g(10);
+  g.run(sparse);
+  CpuStateVector<TestType> h(10);
+  h.run(sparse);
+  for (int chunk : {0, 4}) {
+    INFO("chunk qubits " << chunk);
+    const auto s = g.sample(2000, 9, chunk);
+    CHECK(s == h.sample(2000, 9));
+    for (const auto i : s) CHECK((i & ~std::uint64_t{0x104}) == 0);
+  }
+  CHECK_THROWS(g.sample(1, 1, -1));
+  CHECK_THROWS(g.probabilities(-1));
+
+  std::vector<std::complex<TestType>> zero(g.size());
+  g.upload(zero);
+  CHECK_THROWS(g.sample(1, 1, 4));
+  zero[0] = std::numeric_limits<TestType>::infinity();
+  g.upload(zero);
+  CHECK_THROWS(g.sample(1, 1, 4));
+}
+
+TEST_CASE("GPU: a refused allocation does not fail the next state's first gate", "[cuda][errors]") {
+  // 2^34 complex128 = 256 GiB: more than any current GPU has.
+  CHECK_THROWS_AS(CudaStateVector<double>(34), std::runtime_error);
+  CudaStateVector<double> sv(2);
+  const auto c = qsim::parse_circuit("qubits 2\nx 0");
+  REQUIRE_NOTHROW(sv.apply(c.ops[0]));
+  CHECK(sv.amplitude(1) == std::complex<double>(1, 0));  // applied once
+  CHECK(sv.amplitude(0) == std::complex<double>(0, 0));
+}
+
+TEMPLATE_TEST_CASE("GPU amplitude copies one value and checks the range", "[cuda]", float, double) {
+  const auto c = qsim::parse_circuit(random_circuit(8, 60, 3));
+  CudaStateVector<TestType> sv(8);
+  sv.run(c);
+  const auto all = sv.download();
+  for (std::uint64_t i : {0u, 1u, 100u, 255u}) CHECK(sv.amplitude(i) == all[i]);
+  CHECK_THROWS_AS(sv.amplitude(256), std::invalid_argument);
+  CHECK_FALSE(CudaStateVector<TestType>::device_name().empty());
 }

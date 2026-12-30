@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <random>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "qsim/circuit.hpp"
@@ -24,7 +25,8 @@ namespace qsim {
 //   Shuffle: one lane per amplitude; a group's members are adjacent lanes of one warp and exchange
 //            values with warp shuffles, so loads are coalesced whatever the targets are.
 //   Auto picks per op (rule in use_shuffle(), measured in BENCH.md, M3.3).
-enum class MultiTargetKernel { Auto, Shuffle, Direct };
+//   DirectShared: Direct, but the matrix is read from shared memory for k = 2..4 too (k = 5 always is).
+enum class MultiTargetKernel { Auto, Shuffle, Direct, DirectShared };
 
 template <class T>  // float or double
 class CudaStateVector {
@@ -44,13 +46,20 @@ class CudaStateVector {
   void apply(const Op& op);    // up to 6 targets, any controls
   void synchronize() const;    // wait for queued work
   void set_multi_target_kernel(MultiTargetKernel k) { mt_kernel_ = k; }
+  // Caps the blocks per launch (0 = default): lets a small test make the grid-stride loops wrap; also for tuning.
+  void set_max_blocks(unsigned blocks) { grid_cap_ = blocks ? blocks : default_cap_; }
+  unsigned max_blocks() const { return grid_cap_; }  // the cap in force
+  static std::string device_name();                  // the current GPU
+  static bool is_hip();                              // built for AMD GPUs through HIP
 
   std::vector<amp_t> download() const;
+  amp_t amplitude(std::uint64_t index) const;  // copies one amplitude, range-checked
   void upload(std::span<const amp_t> amps);
 
   double norm_squared() const;
-  std::vector<double> probabilities() const;
-  std::vector<std::uint64_t> sample(int shots, std::uint64_t seed) const;  // leaves state unchanged
+  // Both work in chunks of 2^chunk_qubits amplitudes, to need at most 8 bytes x chunk of extra GPU memory.
+  std::vector<double> probabilities(int chunk_qubits = 26) const;
+  std::vector<std::uint64_t> sample(int shots, std::uint64_t seed, int chunk_qubits = 26) const;  // state unchanged
   int measure(int qubit, std::mt19937_64& rng);  // 0 or 1; collapses and renormalises
 
  private:
@@ -59,6 +68,7 @@ class CudaStateVector {
   int n_;
   MultiTargetKernel mt_kernel_ = MultiTargetKernel::Auto;
   unsigned grid_cap_ = 0;   // max blocks per launch (grid-stride loops cover the rest)
+  unsigned default_cap_ = 0;
   void* d_amps_ = nullptr;  // 2^n complex<T>
   void* d_op_ = nullptr;    // per-op scratch: matrix + member offsets for multi-target ops
 };

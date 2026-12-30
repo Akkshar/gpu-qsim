@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
+import subprocess
 import sys
 from pathlib import Path
 
@@ -92,3 +94,87 @@ def test_errors():
         qsim.fuse(qsim.parse_qc("qubits 1\nh 0"), 9)
     with pytest.raises(ValueError):
         qsim.simulator(2, device="tpu")
+
+
+def test_max_diff_fails_a_nan_state():
+    import qiskit_check
+
+    want = np.array([1, 0], dtype=np.complex128)
+    assert qiskit_check.max_diff(want.copy(), want) == 0
+    for bad in (np.nan, np.inf, complex(0, np.nan)):
+        assert qiskit_check.max_diff(np.array([1, bad], dtype=np.complex128), want) == math.inf
+
+
+def test_measure_draws_differ_between_calls():
+    plus = qsim.parse_qc("qubits 8\n" + "".join(f"h {q}\n" for q in range(8)))
+
+    def outcomes(**kwargs):
+        sv = qsim.simulator(8, device="cpu", precision="f64")
+        sv.run(plus)
+        return [sv.measure(q, **kwargs) for q in range(8)]
+
+    runs = [outcomes() for _ in range(3)]
+    assert len({bit for run in runs for bit in run}) == 2
+    assert runs[0] == runs[1] == runs[2]  # every state starts from the same seed
+    # seed= restarts the generator, so the same draw comes out each time
+    assert len(set(outcomes(seed=1))) == 1
+
+
+def _cli() -> Path:
+    name = "qsim_cli.exe" if sys.platform == "win32" else "qsim_cli"
+    for exe in (ROOT / "build" / "Release" / name, ROOT / "build" / name):
+        if exe.exists():
+            return exe
+    pytest.skip("qsim_cli is not built")
+
+
+def _run_cli(*args):
+    return subprocess.run([str(_cli()), *map(str, args)], capture_output=True, text=True, encoding="utf-8")
+
+
+def test_cli_norm_amps_and_json(tmp_path):
+    circuit = tmp_path / "bell pair.qc"
+    circuit.write_text("qubits 2\nh 0\ncx 0 1\n")
+    out = tmp_path / "run.json"
+    proc = _run_cli(circuit, "--norm", "--amps", "0,3,1", "--reps", 3, "--kernel", "smem", "--max-blocks", 2,
+                    "--ceiling", 100, "--json", out)
+    assert proc.returncode == 0, proc.stderr
+    lines = [line.split() for line in proc.stdout.splitlines()]
+    norm = [float(x[1]) for x in lines if x[0] == "norm"]
+    amps = [(int(x[1]), float(x[2]), float(x[3])) for x in lines if x[0] == "amp"]
+    assert norm == [pytest.approx(1)]
+    assert [a[0] for a in amps] == [0, 3, 1]
+    assert [a[1] for a in amps] == pytest.approx([1 / math.sqrt(2), 1 / math.sqrt(2), 0])
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert set(report) == {"circuit", "qubits", "input_ops", "ops", "precision", "backend", "device", "kernel", "fuse",
+                           "fuse_mode", "pass_cost", "fusion_ms", "max_blocks", "times_ms", "bytes", "gbs", "norm",
+                           "amps"}
+    assert report["circuit"] == "bell pair.qc"
+    assert (report["qubits"], report["input_ops"], report["ops"]) == (2, 2, 2)
+    assert (report["precision"], report["backend"], report["kernel"], report["fuse"]) == ("f64", "cpu", "smem", 0)
+    assert len(report["times_ms"]) == 3
+    assert report["bytes"] == 2 * 4 * 16 * 1.5
+    assert report["norm"] == norm[0]
+    assert [(a["index"], a["re"], a["im"]) for a in report["amps"]] == amps
+
+
+def test_cli_json_after_fusion(tmp_path):
+    circuit = tmp_path / "c.qc"
+    circuit.write_text("qubits 2\nh 0\nh 1\ncx 0 1\n")
+    out = tmp_path / "run.json"
+    proc = _run_cli(circuit, "--f32", "--fuse", 2, "--fuse-mode", "inorder", "--json", out)
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert (report["input_ops"], report["ops"], report["fuse"], report["fuse_mode"]) == (3, 1, 2, "inorder")
+    assert report["precision"] == "f32"
+    assert "norm" not in report and "amps" not in report
+
+
+def test_cli_rejects_bad_values(tmp_path):
+    circuit = tmp_path / "c.qc"
+    circuit.write_text("qubits 2\nh 0\n")
+    for bad in (["--amps", "0,"], ["--amps", "x"], ["--amps", "-1"], ["--max-blocks", "two"], ["--ceiling", "0"]):
+        assert _run_cli(circuit, *bad).returncode == 2, bad
+    proc = _run_cli(circuit, "--amps", "4")
+    assert proc.returncode == 1 and "out of range" in proc.stderr

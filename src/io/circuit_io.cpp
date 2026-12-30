@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -69,14 +72,11 @@ int parse_int(const std::string& tok, int line) {
 }
 
 double parse_double(const std::string& tok, int line) {
-  std::size_t used = 0;
-  double v = 0;
-  try {
-    v = std::stod(tok, &used);
-  } catch (const std::exception&) {
-    fail(line, "expected a number, got '" + tok + "'");
-  }
-  if (used != tok.size()) fail(line, "expected a number, got '" + tok + "'");
+  // strtod, not stod: stod throws on values below the smallest normal double.
+  char* end = nullptr;
+  const double v = std::strtod(tok.c_str(), &end);
+  if (end == tok.c_str() || end != tok.c_str() + tok.size()) fail(line, "expected a number, got '" + tok + "'");
+  if (!std::isfinite(v)) fail(line, "expected a finite number, got '" + tok + "'");
   return v;
 }
 
@@ -89,6 +89,23 @@ void check_distinct(const Op& op, int line) {
 }
 
 }  // namespace
+
+void validate_op(const Op& op, int num_qubits) {
+  auto bad = [&](const std::string& msg) { throw std::invalid_argument("op '" + op.name + "': " + msg); };
+  if (op.targets.size() > 6) bad("at most 6 targets, got " + std::to_string(op.targets.size()));
+  std::uint64_t seen = 0;
+  for (const auto* list : {&op.targets, &op.controls})
+    for (int q : *list) {
+      if (q < 0 || q >= num_qubits)
+        bad("qubit " + std::to_string(q) + " out of range (state has " + std::to_string(num_qubits) + " qubits)");
+      const std::uint64_t bit = std::uint64_t{1} << q;
+      if (seen & bit) bad("qubit " + std::to_string(q) + " used twice");
+      seen |= bit;
+    }
+  const std::size_t want = std::size_t{1} << (2 * op.targets.size());
+  if (op.matrix.size() != want)
+    bad("matrix has " + std::to_string(op.matrix.size()) + " entries, expected " + std::to_string(want));
+}
 
 Circuit parse_circuit(std::string_view text) {
   Circuit c;
@@ -112,7 +129,8 @@ Circuit parse_circuit(std::string_view text) {
     if (!have_header) {
       if (name != "qubits" || tok.size() != 2) fail(line, "the first statement must be 'qubits N'");
       c.num_qubits = parse_int(tok[1], line);
-      if (c.num_qubits < 1 || c.num_qubits > 40) fail(line, "qubits must be 1..40");
+      if (c.num_qubits < 1 || c.num_qubits > kMaxQubits)
+        fail(line, "qubits must be 1.." + std::to_string(kMaxQubits));
       have_header = true;
       continue;
     }
