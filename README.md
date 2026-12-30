@@ -18,9 +18,20 @@ On an RTX 3070 Ti Laptop GPU (8 GB, 358 GB/s measured), single precision, 28 qub
 | QAOA ring, p=2 (252 gates) | 0.50 s | 2.45 s (4.9× slower) | **0.46 s** (1.10× faster) |
 | GHZ (28 gates) | **0.09 s** | 0.19 s (2.0× slower) | 0.28 s (3.0× slower) |
 
-At 26 qubits it is 5–29× faster than Aer's own GPU kernels and 12–48× faster than Aer on 20 CPU
-threads. Every number is reproducible with the scripts in `bench/`; method, caveats and the full
-optimisation log (including what didn't work) are in [BENCH.md](BENCH.md).
+At 26 qubits it is 6–36× faster than Aer's own GPU kernels and 17–58× faster than Aer on 20 CPU
+threads.
+
+How to read these numbers:
+
+- cuStateVec is called once per gate. It also has its own gate fusion (the SVUpdater API), which wasn't
+  measured, so that column isn't the fastest cuStateVec can go.
+- The timed parts differ a little. gpu-qsim's time leaves out setting the initial state and the fusion step
+  on the CPU (milliseconds). Aer's is the time it reports for one run, which includes setting the state
+  and drawing one sample.
+- Values are medians of 3 rounds on one laptop. The QAOA difference is within the noise.
+
+The benchmark scripts are in `bench/` and the raw times in [docs/m4_results.json](docs/m4_results.json).
+Method, caveats and the full optimisation log (including what didn't work) are in [BENCH.md](BENCH.md).
 
 ![time vs qubits](docs/img/m4_scaling.png)
 
@@ -28,7 +39,8 @@ optimisation log (including what didn't work) are in [BENCH.md](BENCH.md).
 
 - **CUDA backend**: one kernel launch per op, every kernel measured against the memory-bandwidth
   floor. 1-qubit gates and dense 2–4-qubit blocks run at 95–100% of the measured 358 GB/s at most
-  target positions, 5-qubit blocks at 82–97%; without fusion it is within 2% of cuStateVec.
+  target positions. 5-qubit blocks reach 82–98% on higher qubits but only about half on the lowest ones,
+  and average about 62% in the layered circuit. Without fusion it is within 2% of cuStateVec at 24–28 qubits.
 - **Gate fusion**: merges gates into dense blocks of up to K qubits, with a commutation-aware strategy
   (gates on disjoint qubits commute, so blocks can stay open past unrelated gates) and an in-order one;
   the default keeps whichever needs fewer passes. 2.0–6.6× faster than per-gate application at 28 qubits.
@@ -62,8 +74,8 @@ see [docs/dev-notes/HIP.md](docs/dev-notes/HIP.md) for the steps and what has be
 ### Command line
 
 ```powershell
-.\build\Release\qsim_cli.exe examples\bell.qasm --shots 1000
-.\build\Release\qsim_cli.exe bench\circuits\m4\qft28.qc --gpu --f32 --fuse 5 --reps 3
+.\build\Release\qsim_cli.exe examples\bell.qasm --shots 1000 --seed 7
+.\build\Release\qsim_cli.exe examples\qft4.qasm --gpu --f32 --fuse 5 --reps 3
 .\build\Release\qsim_cli.exe circuit.qasm --gpu --profile-ops      # time per op shape
 ```
 
@@ -118,7 +130,7 @@ it multiplies the gates' matrices on the host in double precision.
 - **Shared-memory tiles for low-qubit blocks** were slower everywhere: the bad access stride just moved
   from L1 into shared-memory bank conflicts. Replaced by the warp-shuffle kernel.
 - **Unrolling everything** for 5-qubit blocks made the compiler hoist 1,024 shared-memory loads and
-  spill 7.5 KB per thread (5% of bandwidth). Unrolling only the inner loop: 82–97%.
+  spill 7.5 KB per thread (5% of bandwidth). Unrolling only the inner loop: 82–97% in the kernel sweep.
 - **Commutation-aware fusion alone** was worse than in-order on QFT/QAOA ladders, hence "best of both".
 - **Benchmarking on a laptop**: thermal drift is ~10% between back-to-back runs, as large as many
   effects measured, so A/B comparisons alternate the two settings run by run. One run that overlapped
