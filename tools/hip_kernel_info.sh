@@ -13,6 +13,8 @@ set -euo pipefail
 file=$1
 arch=${2:-gfx942}
 llvm=${ROCM_PATH:-/opt/rocm}/lib/llvm/bin
+demangle=$llvm/llvm-cxxfilt
+[ -x "$demangle" ] || demangle=c++filt  # ROCm 7.2 comes without llvm-cxxfilt
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -33,4 +35,4 @@ awk '
   /^    \.vgpr_count:/                 { vgprs = $2 }
   /^    \.vgpr_spill_count:/           { spills += $2 }
   /^    \.wavefront_size:/ { printf "%8d %8d %6d %6d %7d %5d  %s\n", args, scratch, vgprs, sgprs, spills, $2, name }
-' "$tmp/info" | "$llvm/llvm-cxxfilt" | sed 's/(anonymous namespace):://g; s/(.*//; s/ void / /' | awk '$7 ~ /^qsim::/' | sort -k7
+' "$tmp/info" | "$demangle" | sed 's/(anonymous namespace):://g; s/(.*//; s/ void / /' | awk '$7 ~ /^qsim::/' | sort -k7
