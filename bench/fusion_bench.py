@@ -7,8 +7,16 @@ Circuits (all written as .qc into bench/circuits/):
   ghz      h 0, then a cx chain
   random   tests/qiskit_check.py mix: random gates on random (far-apart) qubits; little to fuse
 
+  qaoa     bench/circuits.py: MaxCut on a ring
+
     python bench/fusion_bench.py [--qubits 28] [--precision f32] [--reps 3] [--fuse 0,2,3,4,5]
-                                 [--circuits qft,layered,ghz,random] [--layers 20]
+                                 [--circuits qft,layered,qaoa,ghz] [--layers 20] [--fuse-mode best]
+                                 [--max-blocks N] [--json out.json]
+
+--fuse-mode defaults to best. Numbers recorded before that became the default used commute.
+
+A/B mode (--ab): each round runs both settings once, in the order AB, BA, AB, ...; "B/A" is the median of
+the per-round time ratios, with their min and max, and "noise" means that range includes 1.0.
 
 Prints a markdown table. Benchmark on AC power.
 """
@@ -18,13 +26,15 @@ from __future__ import annotations
 import argparse
 import math
 import random
-import re
-import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-EXE = ROOT / "build" / "Release" / ("qsim_cli.exe" if sys.platform == "win32" else "qsim_cli")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
+
+ROOT = common.ROOT
+KERNELS = ["auto", "shuffle", "direct", "smem"]
+FUSE_MODES = ["best", "commute", "inorder"]
 OUT = ROOT / "bench" / "circuits"
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -63,16 +73,14 @@ def random_mix(n: int, depth: int = 200, seed: int = 7) -> list[str]:
     return lines
 
 
-def run(path: Path, precision: str, reps: int, fuse: int, kernel: str = "auto",
-        fuse_mode: str = "commute") -> tuple[float, int]:
-    cmd = [str(EXE), str(path), "--gpu", f"--{precision}", "--reps", str(reps), "--kernel", kernel]
+def run(exe: Path, path: Path, precision: str, reps: int, fuse: int, kernel: str = "auto",
+        fuse_mode: str = "best", max_blocks: int | None = None) -> dict:
+    flags = ["--gpu", f"--{precision}", "--reps", str(reps), "--kernel", kernel]
     if fuse:
-        cmd += ["--fuse", str(fuse), "--fuse-mode", fuse_mode]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
-    ms = float(re.search(r"time\s+([\d.]+) ms", out).group(1))
-    m = re.search(r"fusion \d+ ops -> (\d+) ops", out)
-    ops = int(m.group(1)) if m else int(re.search(r"ops (\d+)", out).group(1))
-    return ms, ops
+        flags += ["--fuse", str(fuse), "--fuse-mode", fuse_mode]
+    if max_blocks:
+        flags += ["--max-blocks", str(max_blocks)]
+    return common.run_cli(exe, path, flags)
 
 
 def main() -> int:
@@ -80,11 +88,14 @@ def main() -> int:
     ap.add_argument("--qubits", type=int, default=28)
     ap.add_argument("--precision", choices=["f32", "f64"], default="f32")
     ap.add_argument("--reps", type=int, default=3)
-    ap.add_argument("--fuse", default="0,2,3,4,5")
-    ap.add_argument("--circuits", default="qft,layered,ghz,random")
+    ap.add_argument("--fuse", default="0,2,3,4,5", help="block sizes, 0 (off) to 6")
+    ap.add_argument("--circuits", default="qft,layered,qaoa,ghz", help="also: random")
     ap.add_argument("--layers", type=int, default=20)
-    ap.add_argument("--kernel", choices=["auto", "shuffle", "direct"], default="auto")
-    ap.add_argument("--fuse-mode", choices=["commute", "inorder"], default="commute")
+    ap.add_argument("--kernel", choices=KERNELS, default="auto")
+    ap.add_argument("--fuse-mode", choices=FUSE_MODES, default="best")
+    ap.add_argument("--exe", default=None, help="qsim_cli (default: $QSIM_CLI, else the one in build/)")
+    ap.add_argument("--json", default=None, metavar="OUT", help="also save every raw time")
+    ap.add_argument("--max-blocks", type=int, default=None, help="cap on blocks per launch")
     ap.add_argument("--ab", default=None, metavar="A,B",
                     help="A/B mode: alternate two settings run by run (cancels thermal drift); kernels by "
                          "default, fusion strategies with --ab-what fuse-mode (e.g. --ab inorder,commute)")
@@ -93,46 +104,59 @@ def main() -> int:
     args = ap.parse_args()
 
     n = args.qubits
-    sys.path.insert(0, str(ROOT / "bench"))
     import circuits as shared  # bench/circuits.py
 
     makers = {"qft": lambda: qft(n), "layered": lambda: layered(n, args.layers), "ghz": lambda: ghz(n),
               "random": lambda: random_mix(n), "qaoa": lambda: shared.qaoa(n)}
     fuses = [int(x) for x in args.fuse.split(",")]
+    if any(k < 0 or k > 6 for k in fuses):
+        ap.error("--fuse takes 0 to 6")
+    if args.ab:
+        allowed = KERNELS if args.ab_what == "kernel" else FUSE_MODES
+        if len(args.ab.split(",")) != 2 or any(x not in allowed for x in args.ab.split(",")):
+            ap.error(f"--ab takes two of {','.join(allowed)}")
+    exe = common.find_exe(args.exe)
     OUT.mkdir(parents=True, exist_ok=True)
-    shared.gpu_preflight("before")
+    rows = []
+
+    def save() -> None:
+        if args.json:
+            common.write_results(args.json, "fusion_bench", args, rows)
+
+    common.gpu_snapshot("before")
 
     if args.ab:
         # This laptop's GPU drifts ~10% between back-to-back runs as it heats up, which is as big as
-        # the effects being compared. Alternating A, B, A, B, ... exposes both to the same conditions.
+        # the effects being compared. Alternating AB, BA, AB, ... exposes both to the same conditions.
         ka, kb = args.ab.split(",")
+
         def run_ab(path, k, setting):
-            if args.ab_what == "kernel":
-                return run(path, args.precision, 1, k, setting, args.fuse_mode)
-            return run(path, args.precision, 1, k, args.kernel, setting)
+            kernel, mode = (setting, args.fuse_mode) if args.ab_what == "kernel" else (args.kernel, setting)
+            return run(exe, path, args.precision, 1, k, kernel, mode, args.max_blocks)
 
         print(f"{n} qubits, {args.precision}, GPU, A/B interleaved ({args.ab_what}): A = {ka}, B = {kb}, "
               f"median of {args.rounds} alternating runs each")
         print()
-        print(f"| circuit | K | A ops | B ops | A: {ka} ms | B: {kb} ms | B vs A |")
-        print("|---|---|---|---|---|---|---|")
+        print(f"| circuit | K | A ops | B ops | A: {ka} ms | B: {kb} ms | B/A | min | max | |")
+        print("|---|---|---|---|---|---|---|---|---|---|")
         for name in args.circuits.split(","):
             path = OUT / f"{name}{n}.qc"
             path.write_text("\n".join(makers[name]()) + "\n")
             for k in fuses:
-                ta, tb, opa, opb = [], [], 0, 0
-                for _ in range(args.rounds):
-                    ms, opa = run_ab(path, k, ka)
-                    ta.append(ms)
-                    ms, opb = run_ab(path, k, kb)
-                    tb.append(ms)
-                ma, mb = sorted(ta)[len(ta) // 2], sorted(tb)[len(tb) // 2]
-                print(f"| {name} | {k or '-'} | {opa} | {opb} | {ma:.0f} | {mb:.0f} | {100 * (mb - ma) / ma:+.1f}% |",
-                      flush=True)
+                ra, rb = common.ab_rounds(lambda: run_ab(path, k, ka), lambda: run_ab(path, k, kb), args.rounds)
+                stats = common.ab_stats([common.median(r["times_ms"]) for r in ra],
+                                        [common.median(r["times_ms"]) for r in rb])
+                print(f"| {name} | {k or '-'} | {ra[0]['ops']} | {rb[0]['ops']} | {stats['a_ms']:.0f} | "
+                      f"{stats['b_ms']:.0f} | {stats['ratio']:.3f} | {stats['ratio_min']:.3f} | "
+                      f"{stats['ratio_max']:.3f} | {'noise' if stats['noise'] else ''} |", flush=True)
+                rows.append({"circuit": name, "fuse": k, "a": ka, "b": kb, **stats, "a_runs": ra, "b_runs": rb})
+                save()
+        common.gpu_snapshot("after")
+        save()
         return 0
 
-    print(f"{n} qubits, {args.precision}, GPU, kernel {args.kernel}, median of {args.reps}; "
-          f"ops = kernel launches after fusion")
+    print(f"{n} qubits, {args.precision}, GPU, kernel {args.kernel}, fuse mode {args.fuse_mode}, "
+          f"median of {args.reps}; ops = kernel launches after fusion")
     print()
     print("| circuit | gates | " + " | ".join(f"K={k} ops | K={k} ms" if k else "unfused ms" for k in fuses)
           + " | best speedup |")
@@ -143,15 +167,20 @@ def main() -> int:
         path.write_text("\n".join(lines) + "\n")
         cells, base, best = [], None, None
         for k in fuses:
-            ms, ops = run(path, args.precision, args.reps, k, args.kernel, args.fuse_mode)
+            result = run(exe, path, args.precision, args.reps, k, args.kernel, args.fuse_mode, args.max_blocks)
+            ms = common.median(result["times_ms"])
             if k == 0:
                 base = ms
                 cells.append(f"{ms:.0f}")
             else:
-                cells += [str(ops), f"{ms:.0f}"]
+                cells += [str(result["ops"]), f"{ms:.0f}"]
             best = ms if best is None else min(best, ms)
+            rows.append({"circuit": name, "fuse": k, "gates": len(lines) - 1, "result": result})
+            save()
         speedup = f"{base / best:.2f}x" if base else "-"
         print(f"| {name} | {len(lines) - 1} | " + " | ".join(cells) + f" | {speedup} |", flush=True)
+    common.gpu_snapshot("after")
+    save()
     return 0
 
 

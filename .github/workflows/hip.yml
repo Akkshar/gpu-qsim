@@ -15,6 +15,7 @@ on:
       - "tests/qiskit_check.py"
       - "tests/*.txt"
       - "tools/**"
+      - "bench/**"
       - ".github/workflows/hip.yml"
   pull_request:
     paths: *paths
@@ -126,3 +127,22 @@ jobs:
             echo "$check --precision f32 --seed 4 --kernel direct"
           } > emu/commands.txt
           nl -w1 -s' ' emu/commands.txt | sed 's/^/run /' | tr '\n' '\0' | xargs -0 -n 1 -P 4 bash -c
+
+      # The unattended run for a rented MI300X, at tiny sizes: checks the script, not the speed.
+      # The correctness stage is the slow one, so it runs beside the others.
+      - name: Rehearse the benchmark script in the emulator
+        run: |
+          mkdir emulated
+          for p in qsim_cli qsim_tests bwprobe; do
+            printf '#!/bin/bash\nexec "%s/emulated.sh" "%s/build/%s" "$@"\n' "$PWD" "$PWD" "$p" > "emulated/$p"
+            chmod +x "emulated/$p"
+          done
+          rehearse="timeout 1200 bash bench/run_mi300x.sh --smoke --exe emulated/qsim_cli"
+          $rehearse --out rehearsal/correct --stage correct > correct.log 2>&1 &
+          code=0
+          $rehearse --out rehearsal/rest --stage env,bandwidth,untuned,large,kernels > rest.log 2>&1 || code=$?
+          wait $! || code=$?
+          grep -hE "^== .*done in|^FAILED|^Stopped" correct.log rest.log || true
+          [ $code = 0 ] || tail -n 40 correct.log rest.log
+          (cd rehearsal/rest && sha256sum -c results.tar.gz.sha256)
+          exit $code

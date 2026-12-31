@@ -74,7 +74,7 @@ These are leads for a later tuning step, not measurements. The register numbers 
    | `apply_kt_smem`, k = 5 | 84 | 30 |
 
    `apply_kt_smem` already avoids this by reading the matrix from shared memory. Using it for k = 4 (and
-   maybe 3) is the first experiment to try.
+   maybe 3) is the first experiment to try, and `--kernel smem` runs it without a code change.
 2. **The shuffle rule was measured on sm_86.** `use_shuffle()` picks between the shuffle and direct kernels
    from 3070 Ti sweeps. HIP builds its shuffle on `ds_bpermute`, an instruction of the shared-memory
    unit, cache lines are 128 bytes, and a wave has 64 lanes, so the crossover will probably move.
@@ -85,51 +85,96 @@ These are leads for a later tuning step, not measurements. The register numbers 
    hardware is unknown.
 5. **k = 6 uses scratch memory** (528 bytes per thread in f32, 1,040 in f64), like local memory on NVIDIA.
 6. **Double precision is worth using.** A GeForce runs FP64 at 1/64 of FP32 speed; an MI300X is built for it.
-7. **Constants from the laptop.** `qsim_cli` and `bench/gpu_sweep.py` print a percentage of 358 GB/s
-   (`kGpuCeilingGBs`, `CEILING_GBS`). Ignore it on AMD until both are changed.
+7. **The ceiling from the laptop.** `qsim_cli` and `bench/gpu_sweep.py` compare with a GeForce's 358 GB/s.
+   Pass `--ceiling GBS` with what `bwprobe` measures; `bench/run_mi300x.sh` does.
 8. **Bigger states.** 192 GB of memory holds 34 qubits in f32 (128 GiB), which is also the code's limit,
    and 33 in f64. No GPU run so far went above 29 qubits.
 
 ## First hours on a rented MI300X
 
-Do the steps in order, and stop at the first one that fails. Save every output: the machine disappears
-afterwards.
+One script does it all, unattended, and stops at the first failure:
 
-**Before renting.** Read this page and have the branch or `main` commit ready. Pick an image that already
-has ROCm, so no paid time goes into installing it.
+```bash
+bash bench/run_mi300x.sh             # results in bench/results/mi300x-<time>/
+```
 
-1. **Check the machine.**
-   ```bash
-   rocminfo | grep -m1 gfx942
-   amd-smi static | tee machine.txt      # driver, memory, partition mode
-   ```
-   One GPU should show 304 compute units (SPX mode). Fewer means it is partitioned, and so are its
-   bandwidth and memory.
-2. **Build** as above, with ROCm's actual path. CI takes under a minute on 4 cores.
-3. **Correctness first.** Speed doesn't matter if this fails.
-   ```bash
-   ./build/Release/qsim_tests "[cuda]"
-   pip install -r tests/requirements.txt
-   python3 tests/qiskit_check.py check --backend gpu --precision f64 --circuits 200
-   python3 tests/qiskit_check.py check --backend gpu --precision f64 --circuits 200 --fuse 5
-   python3 tests/qiskit_check.py check --backend gpu --precision f32 --circuits 200 --kernel shuffle
-   python3 tests/qiskit_check.py check --backend gpu --precision f32 --circuits 200 --kernel direct
-   ```
-   If something fails here but passes in the emulator, keep the circuit saved in `tests/failures/`.
-4. **Measure the memory ceiling.** Everything after this is judged against it. The specification says 5.3 TB/s.
-   ```bash
-   for n in 28 30 32; do ./build/Release/bwprobe $n; done | tee bwprobe.txt
-   ```
-   Put the best in-place figure into `kGpuCeilingGBs` and `CEILING_GBS`, and rebuild.
-5. **Measure the untuned kernels**, before changing anything.
-   ```bash
-   python3 bench/gpu_sweep.py --qubits 30 --ops h,cx,mat2,mat3,mat4,mat5 | tee sweep_auto.md
-   python3 bench/gpu_sweep.py --qubits 30 --ops mat2,mat3,mat4,mat5 --consecutive --kernel shuffle | tee sweep_shuffle.md
-   python3 bench/gpu_sweep.py --qubits 30 --ops mat2,mat3,mat4,mat5 --consecutive --kernel direct | tee sweep_direct.md
-   python3 bench/fusion_bench.py --qubits 30 | tee fusion_f32.md
-   python3 bench/fusion_bench.py --qubits 30 --precision f64 | tee fusion_f64.md
-   ```
-6. **Try the largest states:** 33 and 34 qubits in f32, 32 and 33 in f64, with a short circuit.
-7. **Copy the results off the machine.** Only then tune, starting at the top of the list above, one change
-   at a time with interleaved A/B runs.
-8. **Destroy the instance** when done. Many providers keep charging for one that is only switched off.
+### Before renting
+
+- **Rehearse.** `--smoke` uses tiny sizes. In AMD's emulator (packages below), after building as above:
+  ```bash
+  mkdir -p build/emu
+  for p in qsim_cli qsim_tests bwprobe; do
+    printf '#!/bin/sh\nexec "%s/bin/mirage" --config "%s/share/rocjitsu/configs/gfx942_cdna3_kmd.json" -- "%s/build/Release/%s" "$@"\n' \
+      "$ROCM_PATH" "$ROCM_PATH" "$PWD" "$p" > build/emu/$p
+    chmod +x build/emu/$p
+  done
+  bash bench/run_mi300x.sh --smoke --exe build/emu/qsim_cli
+  ```
+- **Know the commit** you will run, and have it pushed.
+- **Choose an image that already has ROCm**, and check its version: CI builds the code with ROCm 10.2 and
+  7.2.4, but tests it only on 10.2.
+  The image also needs CMake 3.28 or newer, g++, git and `python3-venv`. If it has no usable ROCm, install
+  what `.github/workflows/hip.yml` installs from AMD's apt repository: `amdrocm-runtime-dev10.2` and
+  `amdrocm-ccl-dev10.2`, plus `amdrocm-emulation10.2` to rehearse. The script never runs apt.
+
+### What the script does
+
+It runs under `nohup` or `tmux` just as well, so a dropped connection doesn't stop it. The times are
+**estimates**, not measurements; slow kernels would make them longer.
+
+| Stage | What it does | Estimate |
+|---|---|---|
+| `env` | Checks for gfx942, 304 compute units (fewer means partitioned, and so are memory and bandwidth) and free memory; records the machine | 1 min |
+| `build` | Finds ROCm (`$ROCM_PATH`, `/opt/rocm`, `/opt/rocm/core-*`, `/opt/rocm-*`) and builds | 3 min |
+| `correct` | `qsim_tests "[cuda]"` and four Qiskit cross-checks of 200 circuits, in a venv it creates. Speed doesn't matter if this fails | 15 min |
+| `bandwidth` | `bwprobe` at 28, 30 and 32 qubits. The best in-place figure is the ceiling for what follows (the specification says 5.3 TB/s) | 2 min |
+| `untuned` | The kernels as they are: `gpu_sweep.py` (auto, shuffle, direct) and `fusion_bench.py` (K up to 6), f32 and f64, 30 qubits | 2 h |
+| `large` | `verify_large.py` at 33 and 34 qubits in f32, 32 and 33 in f64, then 1000 shots at 34 in f32 | 10 min |
+| `kernels` | A/B of the direct kernel against smem and against shuffle for 3 to 5 qubits, then 16, 32 and 64 blocks per compute unit | 1 h |
+
+- `--stage env,build,correct` runs only those.
+- `--out DIR` with the same directory resumes: finished stages are skipped.
+- Every command is logged under `logs/`, and `amd-smi metric` every 5 seconds. If `correct` fails here but
+  passes in the emulator, the failing circuits are in `failures/`.
+
+### Getting the results off
+
+After every stage, and after a failure, the script refreshes `results.tar.gz` and prints the commands. Run
+them on your own computer:
+
+```bash
+scp 'USER@HOST:<results directory>/results.tar.gz*' .
+sha256sum -c results.tar.gz.sha256
+```
+
+Copy after the stages you can't afford to lose. Only then tune, starting at the top of the list above, one
+change at a time with interleaved A/B runs (`bench/gpu_sweep.py --exe-b` compares two builds).
+
+**Destroy the instance** when done. Many providers keep charging for one that is only switched off.
+
+## What to expect
+
+**This is arithmetic, not measurement.** A dense k-qubit pass does 8 * 4^k flops (8 per complex
+multiply-add) on each group of 2^k amplitudes, and reads and writes 16 * 2^k bytes in f32, twice that in
+f64. So it costs 2^(k-1) flop per byte in f32 and 2^(k-2) in f64. AMD's
+[MI300X page](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html) gives peaks of
+163.4 TFLOP/s in f32, 81.7 TFLOP/s in f64 and 5.3 TB/s of memory bandwidth: 30.8 and 15.4 flop per byte.
+
+| k | f32 flop/byte (peak 30.8) | f64 flop/byte (peak 15.4) | Limit at peak rates |
+|---|---|---|---|
+| 1 | 1 | 0.5 | memory |
+| 2 | 2 | 1 | memory |
+| 3 | 4 | 2 | memory |
+| 4 | 8 | 4 | memory |
+| 5 | 16 | 8 | memory |
+| 6 | 32 | 16 | arithmetic, just |
+
+So every block up to k = 5 should be limited by memory, not arithmetic.
+
+## Comparisons worth running
+
+- [Qiskit Aer built for ROCm](https://github.com/Qiskit/qiskit-aer/blob/main/CONTRIBUTING.md). Then
+  `python bench/m4_bench.py --backends qsim,qsim-fused,aer-gpu --baseline-python <its python>`.
+- [Google qsim's HIP build](https://quantumai.google/qsim/tutorials/amd_gpu).
+- 34 qubits on one MI300X is not a first: it was
+  [published in March 2026](https://www.amd.com/en/developer/resources/technical-articles/2026/largest-single-gpu-quantum-simulation-on-amd-by-bluequbit.html).

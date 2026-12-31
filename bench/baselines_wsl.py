@@ -14,8 +14,9 @@ What's timed (one warm-up run first, not counted):
               aer-gpu / aer-cpu use Aer's default gate fusion (up to 5 qubits); aer-gpu-nofuse turns
               it off, for a kernel-vs-kernel comparison with unfused qsim and cuStateVec.
   custatevec  CUDA events around applying every gate with custatevecApplyMatrix to a CuPy state
-              (reset excluded). No fusion: cuStateVec is a gate-application library. Includes one
-              Python call per gate (~10-20 us), which matters only for small states.
+              (reset excluded). No fusion here: cuStateVec has its own gate fusion (the SVUpdater in
+              its Ex API), which this benchmark doesn't use. Includes one Python call per gate
+              (~10-20 us), which matters only for small states.
 """
 
 from __future__ import annotations

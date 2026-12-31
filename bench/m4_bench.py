@@ -6,6 +6,12 @@ after each circuit. Plot with bench/m4_plot.py.
 
     python bench/m4_bench.py [--families qft,layered,qaoa,ghz] [--qubits 16,20,24,26,28]
                              [--rounds 3] [--out bench/results/m4.json] [--backends ...]
+                             [--exe path/to/qsim_cli] [--baseline-python path/to/python]
+
+On Linux the baselines run natively: with --baseline-python, else with the venvs in $QSIM_BASELINES or
+~/gpu-qsim-baselines. The "(Windows, native)" and "(WSL)" notes below describe the laptop. Without
+nvidia-smi the default leaves out the two cuStateVec backends; on an AMD GPU, with an Aer built for ROCm:
+    python bench/m4_bench.py --backends qsim,qsim-fused,aer-gpu --baseline-python path/to/python
 
 Backends (all single precision unless --precision f64):
   qsim             this project, GPU, no fusion                      (Windows, native)
@@ -28,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -35,9 +42,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import circuits  # noqa: E402
+import common  # noqa: E402
 
 ROOT = circuits.ROOT
-EXE = ROOT / "build" / "Release" / "qsim_cli.exe"
+EXE = None  # set in main()
+BASELINE_PYTHON = None  # Linux only, --baseline-python
 WSL_DISTRO = os.environ.get("QSIM_WSL_DISTRO", "Ubuntu-24.04")
 
 
@@ -47,7 +56,7 @@ def wsl_path(p: Path) -> str:
     return f"/mnt/{p.drive[0].lower()}" + p.as_posix()[2:]
 
 
-WSL_REPO = wsl_path(ROOT)
+WSL_REPO = wsl_path(ROOT) if sys.platform == "win32" else None
 _venvs = None
 
 
@@ -73,9 +82,15 @@ def run_qsim(path: Path, precision: str, fuse: int) -> float:
 def run_wsl(backend: str, path: Path, precision: str) -> float:
     venv = ".venv-cusv" if backend == "custatevec" else ".venv-aer"
     rel = path.relative_to(ROOT).as_posix()
-    cmd = ["wsl", "-d", WSL_DISTRO, "--cd", WSL_REPO, "--", f"{venvs()}/{venv}/bin/python",
-           "bench/baselines_wsl.py", "--backend", backend, "--circuit", rel, "--precision", precision, "--reps", "1"]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    if sys.platform == "win32":
+        launch = ["wsl", "-d", WSL_DISTRO, "--cd", WSL_REPO, "--", f"{venvs()}/{venv}/bin/python"]
+    else:
+        base = os.environ.get("QSIM_BASELINES") or str(Path.home() / "gpu-qsim-baselines")
+        launch = [BASELINE_PYTHON or f"{base}/{venv}/bin/python"]
+    cmd = launch + ["bench/baselines_wsl.py", "--backend", backend, "--circuit", rel, "--precision", precision,
+                    "--reps", "1"]
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True,
+                         cwd=None if sys.platform == "win32" else ROOT).stdout
     line = next(l for l in out.splitlines() if l.startswith("{"))
     return json.loads(line)["ms"][0]
 
@@ -84,7 +99,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--families", default="qft,layered,qaoa,ghz")
     ap.add_argument("--qubits", default="16,20,24,26,28")
-    ap.add_argument("--backends", default=",".join(ALL_BACKENDS))
+    ap.add_argument("--backends", default=None,
+                    help=f"comma-separated from {','.join(ALL_BACKENDS)} (default: all; without nvidia-smi, "
+                         "all but the cuStateVec ones)")
+    ap.add_argument("--exe", default=None, help="qsim_cli (default: $QSIM_CLI, else the one in build/)")
+    ap.add_argument("--baseline-python", default=None, metavar="PATH",
+                    help="Linux: the Python that has the baselines installed")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--precision", choices=["f32", "f64"], default="f32")
     ap.add_argument("--fuse", type=int, default=5, help="block size for qsim-fused (best-of-both fusion)")
@@ -92,12 +112,27 @@ def main() -> int:
     ap.add_argument("--aer-gpu-max", type=int, default=26, help="largest n for aer-gpu native kernels (slow)")
     ap.add_argument("--out", default=str(ROOT / "bench" / "results" / "m4.json"))
     args = ap.parse_args()
+    if args.backends is None:
+        args.backends = ",".join(b for b in ALL_BACKENDS if common.has_nvidia() or "cus" not in b)
+    unknown = [b for b in args.backends.split(",") if b not in ALL_BACKENDS]
+    if unknown:
+        ap.error(f"unknown backends: {','.join(unknown)}")
+    if args.baseline_python and sys.platform == "win32":
+        ap.error("--baseline-python is for Linux; on Windows the baselines run in WSL")
+    global EXE, BASELINE_PYTHON
+    EXE = common.find_exe(args.exe)
+    if args.baseline_python:
+        found = shutil.which(args.baseline_python)
+        if not found:
+            ap.error(f"--baseline-python: {args.baseline_python} is not an executable")
+        BASELINE_PYTHON = os.path.abspath(found)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     results = json.loads(out.read_text()) if out.exists() else {"runs": []}
     results["meta"] = {"precision": args.precision, "fuse": args.fuse, "fuse_mode": "best", "rounds": args.rounds,
                        "date": time.strftime("%Y-%m-%d %H:%M")}
+    results["provenance"] = common.provenance()
     backends = args.backends.split(",")
     results["meta"]["gpu_before"] = circuits.gpu_preflight("before")
 
