@@ -2,7 +2,7 @@
 
 For each target qubit t, runs 64 copies of one op on t and reports time per op and effective
 bandwidth (read + write of every amplitude the op touches; a controlled op touches half the state)
-in GB/s, and as a % of the measured ceiling when one is known.
+in GB/s, and as a % of the measured ceiling when one is known. Ops: h, z, cx, cp, swap, matK (K targets).
 
     python bench/gpu_sweep.py [--qubits 28] [--precision f32] [--reps 5] [--ops h,cx,mat2,mat3]
                               [--targets 0,1,2,...] [--ceiling GBS] [--max-blocks N] [--json out.json]
@@ -52,6 +52,12 @@ def op_line(kind: str, t: int, n: int, consecutive: bool = False) -> str:
         return f"h {t}"
     if kind == "cx":
         return f"cx {(t + n // 2) % n} {t}"  # control far away, target t
+    if kind == "z":
+        return f"z {t}"
+    if kind == "cp":
+        return f"cp 0.3 {(t + n // 2) % n} {t}"
+    if kind == "swap":
+        return f"swap {t} {(t + n // 2) % n}"
     if kind.startswith("mat"):
         k = int(kind[3:])
         qs = [(t + i) % n for i in range(k)] if consecutive else spread_qubits(t, n, k)

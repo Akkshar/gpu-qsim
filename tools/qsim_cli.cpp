@@ -67,6 +67,9 @@ template <class T> void sync(qsim::CpuStateVector<T>&) {}
 template <class T> void configure(qsim::CpuStateVector<T>&, const Options&) {}
 template <class T> std::string device_of(const qsim::CpuStateVector<T>&) { return "cpu"; }
 template <class T> unsigned blocks_of(const qsim::CpuStateVector<T>&) { return 0; }
+template <class T> double touched_share(const qsim::CpuStateVector<T>&, const qsim::Op& op) {
+  return 1.0 / double(std::uint64_t{1} << op.controls.size());
+}
 // The percentage is left out unless there is a ceiling to compare with.
 template <class T> double ceiling_of(const qsim::CpuStateVector<T>&, const Options& o) { return o.ceiling; }
 template <class T>
@@ -86,6 +89,9 @@ template <class T> void configure(qsim::CudaStateVector<T>& sv, const Options& o
 }
 template <class T> std::string device_of(const qsim::CudaStateVector<T>& sv) { return sv.device_name(); }
 template <class T> unsigned blocks_of(const qsim::CudaStateVector<T>& sv) { return sv.max_blocks(); }
+template <class T> double touched_share(const qsim::CudaStateVector<T>& sv, const qsim::Op& op) {
+  return sv.touched_share(op);
+}
 template <class T> double ceiling_of(const qsim::CudaStateVector<T>& sv, const Options& o) {
   if (o.ceiling > 0) return o.ceiling;
   return sv.is_hip() ? 0.0 : kGpuCeilingGBs;  // the default was measured on an NVIDIA GPU
@@ -133,7 +139,7 @@ void profile_ops(SV& sv, const qsim::Circuit& c) {
     if (it == rows.end()) it = rows.insert(rows.end(), Row{k});
     it->count += 1;
     it->ms += ms;
-    it->bytes += 2.0 * double(sv.size()) * sizeof(amp_t) / double(std::uint64_t{1} << op.controls.size());
+    it->bytes += 2.0 * double(sv.size()) * sizeof(amp_t) * touched_share(sv, op);
   }
   std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms > b.ms; });
   std::printf("\nper-op profile (one synchronised run, %.1f ms total), top %zu of %zu shapes:\n", total,
@@ -213,10 +219,11 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
               sizeof(amp_t) == 8 ? "f32" : "f64", o.gpu ? "gpu" : "cpu");
   std::printf("time   %.3f ms (median of %d, min %.3f, max %.3f)\n", med, o.reps, ms.front(), ms.back());
   // Bytes each op must move: read + write of every amplitude it touches. An op with c controls
-  // touches only the 1/2^c of the state where all controls are 1.
+  // touches only the 1/2^c of the state where all controls are 1, and the GPU's phase and swap kernels
+  // half of that.
   double bytes = 0;
   for (const auto& op : c.ops)
-    bytes += 2.0 * double(sv.size()) * sizeof(amp_t) / double(std::uint64_t{1} << op.controls.size());
+    bytes += 2.0 * double(sv.size()) * sizeof(amp_t) * touched_share(sv, op);
   const double gbs = c.ops.empty() ? 0.0 : bytes / (med * 1e-3) / 1e9;
   if (!c.ops.empty()) {
     const double per_op = med / double(c.ops.size());
@@ -289,7 +296,8 @@ int usage() {
                "  --fuse K     merge gates into dense blocks of at most K qubits (1..6)\n"
                "  --fuse-mode  best (default) | commute | inorder\n"
                "  --kernel     GPU kernel for 2-5 target ops: warp-shuffle, direct, or smem (direct with the\n"
-               "               matrix in shared memory); default auto\n"
+               "               matrix in shared memory); default auto, which also runs phase gates and swaps on\n"
+               "               kernels that touch only the amplitudes that change\n"
                "  --shots N    sample N measurements of all qubits and print the counts\n"
                "  --profile-ops  also time every op individually, grouped by shape\n"
                "  --norm       print the sum of |amp|^2 of the final state\n"

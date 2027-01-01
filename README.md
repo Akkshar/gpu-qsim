@@ -116,6 +116,8 @@ The same function drives the CPU reference and every CUDA kernel.
 | kernel | used for | how |
 |---|---|---|
 | `apply_1t` | 1 target | one thread per amplitude pair, 2×2 matrix in kernel arguments |
+| `apply_phase` | `z`, `s`, `t`, `p`, `cz`, `cp`, ... | only amplitudes whose target bit is 1 change, so the rest are never loaded |
+| `apply_swap` | `swap`, `cswap` | only members 01 and 10 of each group trade places, no arithmetic |
 | `apply_kt_fixed<T,K>` | 2–4 targets | K is a template parameter, so loops unroll and the group stays in registers; matrix in the argument block (`__grid_constant__`, constant-cache broadcast) |
 | `apply_kt_smem<T,5>` | 5 targets | matrix too big for the constant cache: copied to shared memory, inner loop unrolled only (full unrolling spilled 7.5 KB/thread) |
 | `apply_kt_shfl<T,K>` | targets packed in the lowest qubits | one lane per amplitude, group members exchange values with warp shuffles, so loads stay coalesced |
