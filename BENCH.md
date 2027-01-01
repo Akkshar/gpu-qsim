@@ -27,6 +27,56 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-01 — Fused multiply-adds, and kernels for phase gates and swaps
+
+**Setup:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), old and new build in alternating order
+(`gpu_sweep.py --exe A --exe-b B`), targets spread from qubit 9. The ratio is the median of the per-round
+ratios new/old, range in brackets. The GPU reached 86–88 °C and slowed itself at times, so the ratios are
+firmer than the milliseconds.
+
+**1. `s + m * x` in 4 operations instead of 6.** Written as `cadd(s, cmul(m, x))`, the brackets around the
+product stop the compiler from fusing the last addition, so each component cost a multiply, a fused
+multiply-add and an add. Two nested `fma` calls do the same work. In the sm_86 code every kernel for 2 or
+more targets now has exactly 2/3 of the arithmetic instructions (`apply_kt_fixed<T,4>`: 1536 → 1024, all
+fused), and `apply_1t` has 4/5.
+
+| Targets | 24 q f64, 8 rounds | 25 q f32, 8 rounds |
+|---|---|---|
+| 1 (`h`) | **0.81** [0.73–0.84] | 1.00 [0.99–1.01] |
+| 3 | **0.67** [0.40–0.67] | 1.00 [0.99–1.46] |
+| 4 | **0.67** [0.58–0.84] | 0.99 [0.97–1.01] |
+| 5 | **0.61** [0.53–0.65] | 0.95 [0.68–1.35] |
+
+- f64 is limited by arithmetic on this GPU, so the time follows the instruction count. f32 was already at
+  92–100% of the 358 GB/s ceiling and has nothing to gain.
+- On battery (55 W) f32 did look 14–17% faster for 4 and 5 targets. Plugged in, that was gone: one more
+  case for benchmarking only on AC.
+
+**2. `apply_phase` and `apply_swap` touch only the amplitudes that change.** `z`, `s`, `t`, `p` and their
+controlled forms change only the amplitudes whose target bit is 1; a swap leaves members 00 and 11 alone.
+On high qubits that halves the memory traffic. 25 q f32, 6 rounds:
+
+| Op | target 9 | target 0 |
+|---|---|---|
+| `z` | **0.49** [0.40–0.62] | 1.00 [0.99–1.05] |
+| `cp` (control 12 away) | **0.50** [0.49–0.66] | 1.02 [1.00–1.15] |
+| `swap` (with the qubit 12 away) | **0.51** [0.42–0.52] | 1.00 [0.89–1.22] |
+| `h` (unchanged, for scale) | 1.01 [0.85–1.23] | 0.99 [0.97–1.00] |
+
+- No gain on qubit 0: memory moves in 32-byte sectors of 4 amplitudes, and each of them holds one that
+  changes. For a swap, one low target is enough to lose the gain.
+- `rz` is not in this group: its first entry isn't 1, so it changes every amplitude.
+
+**3. In a circuit:** 25-qubit QFT, f32, both changes together, 6 rounds that each started below 72 °C.
+
+| Run | before | after | ratio |
+|---|---|---|---|
+| no fusion | 356 ms | 218 ms | 0.62 [0.61–0.63] |
+| `--fuse 5` | 148 ms | 135 ms | 0.91 [0.84–0.94] |
+
+- Fusion doesn't know yet that these ops are cheaper: `pass_cost` still counts them as full passes.
+- No AMD timings yet.
+
 ## 2026-12-22 — HIP port: the CUDA build is not slower
 
 **Setup:** RTX 3070 Ti Laptop on AC, nothing else on the GPU, driver 621.47. One 60-op random circuit

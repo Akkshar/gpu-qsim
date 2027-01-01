@@ -24,7 +24,9 @@ namespace qsim {
 //            qubit: then each group is contiguous, lanes sit 2^k amplitudes apart, and L1 thrashes.
 //   Shuffle: one lane per amplitude; a group's members are adjacent lanes of one warp and exchange
 //            values with warp shuffles, so loads are coalesced whatever the targets are.
-//   Auto picks per op (rule in use_shuffle(), measured in BENCH.md, M3.3).
+//   Auto picks per op (rule in use_shuffle(), measured in BENCH.md, M3.3). It also runs phase gates and
+//            swaps through kernels that touch only the amplitudes that change; the other choices always
+//            use the matrix kernels.
 //   DirectShared: Direct, but the matrix is read from shared memory for k = 2..4 too (k = 5 always is).
 enum class MultiTargetKernel { Auto, Shuffle, Direct, DirectShared };
 
@@ -49,6 +51,7 @@ class CudaStateVector {
   // Caps the blocks per launch (0 = default): lets a small test make the grid-stride loops wrap; also for tuning.
   void set_max_blocks(unsigned blocks) { grid_cap_ = blocks ? blocks : default_cap_; }
   unsigned max_blocks() const { return grid_cap_; }  // the cap in force
+  double touched_share(const Op& op) const;  // share of the amplitudes that apply(op) reads and writes
   static std::string device_name();                  // the current GPU
   static bool is_hip();                              // built for AMD GPUs through HIP
 
@@ -64,6 +67,7 @@ class CudaStateVector {
 
  private:
   bool use_shuffle(const Op& op) const;
+  bool use_reduced(const Op& op) const;
 
   int n_;
   MultiTargetKernel mt_kernel_ = MultiTargetKernel::Auto;

@@ -181,6 +181,58 @@ TEMPLATE_TEST_CASE("GPU shuffle and direct multi-target kernels both match CPU",
   }
 }
 
+// Auto sends these to the phase and swap kernels, Direct to the matrix kernels. Each op runs on its own, on
+// a state whose amplitudes all differ, so a wrong index or a missed amplitude cannot cancel out.
+TEMPLATE_TEST_CASE("GPU phase and swap kernels match CPU on every qubit", "[cuda][reduced]", float, double) {
+  using K = qsim::MultiTargetKernel;
+  const int n = 7;
+  CpuStateVector<double> start(n);
+  {
+    std::string text = "qubits 7\n";
+    for (int j = 0; j < n; ++j)
+      text += "u3 " + num(0.5 + 0.13 * j) + " " + num(0.2 + 0.31 * j) + " -0.4 " + std::to_string(j) + "\n";
+    start.run(qsim::parse_circuit(text + "cx 0 3\ncx 5 1\ncx 2 6\n"));
+  }
+  const std::vector<std::complex<double>> amps(start.amps().begin(), start.amps().end());
+  const std::vector<std::complex<TestType>> amps_t(amps.begin(), amps.end());
+
+  auto check = [&](const std::string& line, std::vector<int> more_controls, double share) {
+    auto op = qsim::parse_circuit("qubits 7\n" + line).ops[0];
+    op.controls.insert(op.controls.end(), more_controls.begin(), more_controls.end());
+    CpuStateVector<double> ref = start;
+    ref.apply(op);
+    for (K m : {K::Auto, K::Direct}) {
+      CudaStateVector<TestType> gpu(n);
+      gpu.set_multi_target_kernel(m);
+      gpu.upload(amps_t);
+      gpu.apply(op);
+      INFO(line << " + " << more_controls.size() << " controls, mode " << static_cast<int>(m));
+      CHECK(max_diff(gpu.download(), ref.amps()) < tol<TestType>());
+      const double controlled = 1.0 / double(1 << op.controls.size());
+      CHECK(gpu.touched_share(op) == (m == K::Auto ? share : controlled));
+    }
+  };
+  for (int q = 0; q < n; ++q) {
+    const std::string t = std::to_string(q);
+    for (const char* name : {"z ", "s ", "sdg ", "t ", "tdg ", "p 0.7 "}) check(name + t, {}, 0.5);
+    check("rz 0.7 " + t, {}, 1.0);  // its first entry isn't 1, so every amplitude changes
+    check("x " + t, {}, 1.0);
+    for (int r = 0; r < n; ++r) {
+      if (r == q) continue;
+      const std::string two = std::to_string(r) + " " + t;
+      check("cz " + two, {}, 0.25);
+      check("cp 0.7 " + two, {}, 0.25);
+      check("crz 0.7 " + two, {}, 0.5);
+      check("swap " + two, {}, 0.5);
+      const int c = (std::max(q, r) + 1) % n;
+      if (c != q && c != r) {
+        check("cp 0.7 " + two, {c}, 0.125);
+        check("swap " + two, {c}, 0.25);
+      }
+    }
+  }
+}
+
 TEMPLATE_TEST_CASE("GPU matches CPU: random circuits", "[cuda][random]", float, double) {
   const double t = std::is_same_v<TestType, float> ? 1e-4 : 1e-11;
   for (unsigned seed = 1; seed <= 12; ++seed) {
@@ -265,11 +317,13 @@ TEMPLATE_TEST_CASE("GPU grid-stride loops wrap correctly in every multi-target k
   add({13, 9, 0, 6, 5}, {1, 12});
   add({0, 1, 2, 3, 4, 5}, {});
   add({8, 1, 13, 9, 0, 4}, {2, 11});
+  for (const char* line : {"t 0", "z 13", "cp 0.7 4 9", "swap 0 13", "swap 6 3", "cswap 2 1 10"})
+    c.ops.push_back(qsim::parse_circuit("qubits 14\n" + std::string(line)).ops[0]);
 
   CpuStateVector<double> ref(n);
   ref.run(c);
   for (unsigned blocks : {1u, 3u}) {
-    for (K m : {K::Direct, K::Shuffle, K::DirectShared}) {
+    for (K m : {K::Auto, K::Direct, K::Shuffle, K::DirectShared}) {
       CudaStateVector<TestType> gpu(n);
       gpu.set_multi_target_kernel(m);
       gpu.set_max_blocks(blocks);

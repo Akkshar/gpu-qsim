@@ -4,6 +4,7 @@
 // control bits = 1 and all target bits = 0; thread g builds it from its group number by inserting a
 // 0 at each target/control position (ascending) and OR-ing in the control mask. No thread ever
 // skips work, and consecutive threads touch consecutive indices wherever the low bits allow.
+// Phase gates and swaps leave part of each group unchanged, and have kernels that skip that part.
 
 #include <thrust/binary_search.h>
 #include <thrust/device_vector.h>
@@ -48,9 +49,12 @@ template <class T>
 __host__ __device__ inline cplx<T> cmul(cplx<T> a, cplx<T> b) {
   return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re};
 }
+// s + m * x in 4 fused operations. Written as cadd(s, cmul(m, x)) it takes 6: the brackets around the
+// product keep the compiler from fusing the last addition. Explicit fma, so no compiler flag changes it.
 template <class T>
-__host__ __device__ inline cplx<T> cadd(cplx<T> a, cplx<T> b) {
-  return {a.re + b.re, a.im + b.im};
+__device__ __forceinline__ cplx<T> cfma(cplx<T> m, cplx<T> x, cplx<T> s) {
+  return {fma(-m.im, x.im, fma(m.re, x.re, s.re)),
+          fma(m.im, x.re, fma(m.re, x.im, s.im))};
 }
 
 // Positions where a 0 gets inserted (targets and controls, ascending) plus the control mask.
@@ -77,8 +81,31 @@ __global__ void apply_1t(cplx<T>* __restrict__ a, std::uint64_t groups, FixedBit
   GRID_STRIDE(g, groups) {
     const std::uint64_t i0 = group_base(g, f), i1 = i0 | bit;
     const cplx<T> a0 = a[i0], a1 = a[i1];
-    a[i0] = cadd(cmul(m00, a0), cmul(m01, a1));
-    a[i1] = cadd(cmul(m10, a0), cmul(m11, a1));
+    a[i0] = cfma(m01, a1, cmul(m00, a0));
+    a[i1] = cfma(m11, a1, cmul(m10, a0));
+  }
+}
+
+// diag(1, phase) on one target (z, s, t, p, and with controls cz, cp, ...): only amplitudes whose target
+// bit is 1 change. The caller puts that bit in f.ctrl_mask as if the target were one more control, so
+// group_base returns exactly the index to multiply.
+template <class T>
+__global__ void apply_phase(cplx<T>* __restrict__ a, std::uint64_t groups, FixedBits f, cplx<T> phase) {
+  GRID_STRIDE(g, groups) {
+    const std::uint64_t i = group_base(g, f);
+    a[i] = cmul(phase, a[i]);
+  }
+}
+
+// swap / cswap: members 01 and 10 of each group trade places; 00 and 11 are never loaded.
+template <class T>
+__global__ void apply_swap(cplx<T>* __restrict__ a, std::uint64_t groups, FixedBits f, std::uint64_t bit0,
+                           std::uint64_t bit1) {
+  GRID_STRIDE(g, groups) {
+    const std::uint64_t base = group_base(g, f), i0 = base | bit0, i1 = base | bit1;
+    const cplx<T> a0 = a[i0], a1 = a[i1];
+    a[i0] = a1;
+    a[i1] = a0;
   }
 }
 
@@ -106,7 +133,7 @@ __global__ void apply_kt_fixed(cplx<T>* __restrict__ a, std::uint64_t groups, Fi
     for (int r = 0; r < D; ++r) {
       cplx<T> s{T(0), T(0)};
 #pragma unroll
-      for (int c = 0; c < D; ++c) s = cadd(s, cmul(op.m[r * D + c], in[c]));
+      for (int c = 0; c < D; ++c) s = cfma(op.m[r * D + c], in[c], s);
       a[base | op.offs[r]] = s;
     }
   }
@@ -133,7 +160,7 @@ __global__ void apply_kt_smem(cplx<T>* __restrict__ a, std::uint64_t groups, Fix
     for (int r = 0; r < D; ++r) {
       cplx<T> s{T(0), T(0)};
 #pragma unroll
-      for (int c = 0; c < D; ++c) s = cadd(s, cmul(m[r * D + c], in[c]));
+      for (int c = 0; c < D; ++c) s = cfma(m[r * D + c], in[c], s);
       a[base | op.offs[r]] = s;
     }
   }
@@ -168,7 +195,7 @@ __global__ void apply_kt_shfl(cplx<T>* __restrict__ a, std::uint64_t total, Fixe
 #pragma unroll
     for (int c = 0; c < D; ++c) {
       const cplx<T> x{__shfl_sync(0xffffffffu, v.re, c, D), __shfl_sync(0xffffffffu, v.im, c, D)};
-      s = cadd(s, cmul(row[c], x));
+      s = cfma(row[c], x, s);
     }
     a[idx] = s;
   }
@@ -185,7 +212,7 @@ __global__ void apply_kt(cplx<T>* __restrict__ a, std::uint64_t groups, FixedBit
     for (int r = 0; r < dim; ++r) in[r] = a[base | offsets[r]];
     for (int r = 0; r < dim; ++r) {
       cplx<T> s{T(0), T(0)};
-      for (int c = 0; c < dim; ++c) s = cadd(s, cmul(m[r * dim + c], in[c]));
+      for (int c = 0; c < dim; ++c) s = cfma(m[r * dim + c], in[c], s);
       a[base | offsets[r]] = s;
     }
   }
@@ -234,6 +261,20 @@ void member_offsets(const Op& op, std::uint64_t* offs) {
       if ((r >> j) & 1) off |= std::uint64_t{1} << op.targets[static_cast<std::size_t>(j)];
     offs[r] = off;
   }
+}
+
+// Exact comparisons on purpose: the parser builds these matrices from exact 0s and 1s, and a matrix that
+// is only close to one of them has to go through the matrix kernels.
+bool is_phase(const Op& op) {  // diag(1, anything); rz is not one, its first entry isn't 1
+  return op.arity() == 1 && op.matrix[0] == 1.0 && op.matrix[1] == 0.0 && op.matrix[2] == 0.0;
+}
+bool is_swap(const Op& op) {
+  if (op.arity() != 2) return false;
+  constexpr int one_in_row[4] = {0, 2, 1, 3};
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      if (op.matrix[static_cast<std::size_t>(r * 4 + c)] != (c == one_in_row[r] ? 1.0 : 0.0)) return false;
+  return true;
 }
 
 template <class T, int K>
@@ -341,6 +382,18 @@ bool CudaStateVector<T>::use_shuffle(const Op& op) const {
 }
 
 template <class T>
+bool CudaStateVector<T>::use_reduced(const Op& op) const {
+  return mt_kernel_ == MultiTargetKernel::Auto && (is_phase(op) || is_swap(op));
+}
+
+template <class T>
+double CudaStateVector<T>::touched_share(const Op& op) const {
+  validate_op(op, n_);
+  const double controlled = 1.0 / double(std::uint64_t{1} << op.controls.size());
+  return use_reduced(op) ? controlled / 2 : controlled;
+}
+
+template <class T>
 void CudaStateVector<T>::apply(const Op& op) {
   const int k = op.arity();
   if (k <= 0) return;
@@ -361,7 +414,15 @@ void CudaStateVector<T>::apply(const Op& op) {
   const unsigned grid = grid_for(groups, grid_cap_);
   const bool shared = mt_kernel_ == MultiTargetKernel::DirectShared;
   (void)cudaGetLastError();  // a failed allocation (ours or Thrust's) stays set; don't blame this launch for it
-  if (k == 1) {
+  if (use_reduced(op)) {
+    const std::uint64_t bit0 = std::uint64_t{1} << op.targets[0];
+    if (k == 1) {
+      f.ctrl_mask |= bit0;
+      apply_phase<T><<<grid, kBlock>>>(amps, groups, f, conv(3));
+    } else {
+      apply_swap<T><<<grid, kBlock>>>(amps, groups, f, bit0, std::uint64_t{1} << op.targets[1]);
+    }
+  } else if (k == 1) {
     apply_1t<T><<<grid, kBlock>>>(amps, groups, f, std::uint64_t{1} << op.targets[0], conv(0), conv(1),
                                   conv(2), conv(3));
   } else if (k <= 5 && use_shuffle(op)) {
