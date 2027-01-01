@@ -27,6 +27,58 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-02 — One pass for a whole chain of phase gates
+
+Most of a QFT is ladders of `cp` gates that share a qubit. Each gate had its own launch over 1/4 of the
+state. But all gates of a ladder only change amplitudes whose shared qubit is 1, and they multiply by a
+number that depends only on the index, so `apply_phase_chain` does the whole ladder in one pass over half
+the state. The factor comes from up to five tables of 128 entries, one per 7 index bits, filled on the host
+in double precision. `find_phase_span` finds the chains while a circuit runs (`--chains off` turns this off).
+
+**One chain against one `p` gate** (half a pass: 0.75 ms), shared qubit high unless noted:
+
+| Tables read | 25 q f32 | 24 q f64 |
+|---|---|---|
+| one, index bits 7–20 | 1.00 | 1.00–1.03 |
+| table 0 (index bits 0–6) | 1.02 | 1.01 |
+| all four | 1.04 | 1.56 |
+| table 0, shared qubit 0 or 1 | 1.97 | 1.50 |
+
+- Table 0 is the only one whose index changes from thread to thread within a warp. That costs 2%, so it
+  stays in the argument block with the others.
+- f64 is limited by arithmetic here, so every extra table costs time. A shared qubit 0 or 1 saves no memory
+  traffic, as for single phase gates.
+
+**Fusion had to learn this too.** A dense block that swallows part of a ladder costs a full pass and leaves
+the rest of the ladder behind. `pass_cost` now counts a chain as one step, and "best" fusion also tries
+cutting the circuit, in order, into single gates, chains and dense blocks at the lowest total cost.
+
+**Result:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), old and new build alternating, 4 rounds (3 for the
+circuits below the QFTs), each started below 72 °C where the GPU cooled in time. Ratio = median new/old,
+range in brackets.
+
+| Circuit | K | passes old → new | old | new | ratio |
+|---|---|---|---|---|---|
+| QFT-25 f32 | no fusion | | 177 ms | 67 ms | **0.38** [0.37–0.38] |
+| QFT-25 f32 | 3 | 104 → 42 | 154 ms | 62 ms | **0.40** [0.40–0.41] |
+| QFT-25 f32 | 4 | 91 → 39 | 134 ms | 58 ms | **0.43** [0.43–0.44] |
+| QFT-25 f32 | 5 | 81 → 37 | 122 ms | 56 ms | **0.45** [0.45–0.46] |
+| QFT-22 f64 | no fusion | | 36 ms | 19 ms | **0.54** [0.50–0.56] |
+| QFT-22 f64 | 3 | 83 → 37 | 82 ms | 19 ms | **0.25** [0.20–0.26] |
+| QFT-22 f64 | 5 | 63 → 32 | 196 ms | 45 ms | **0.23** [0.18–0.28] |
+| random-25 f32 | 5 | 52 → 52 | 77 ms | 76 ms | 0.99 [0.99–1.01] |
+| QAOA-25 f32 | 5 | 28 → 28 | 51 ms | 50 ms | 0.97 [0.95–1.05] |
+| layered-25 f32 | 5 | 67 → 67 | 109 ms | 110 ms | 1.01 [1.00–1.03] |
+| GHZ-25 f32 | 5 | 6 → 6 | 12 ms | 12 ms | 1.00 [1.00–1.26] |
+
+- QFT-25 at K = 5 now takes 37 passes, and 37 × 1.49 ms = 55 ms: the cost model and the clock agree.
+- Chains do most of the work: without any fusion the QFT is already within 20% of the best time.
+- In f64, K = 5 is slower than no fusion at all. `pass_cost` counts a dense block as one pass whatever the
+  precision, and here a 5-qubit block in f64 costs several.
+- The GPU looks for chains by itself and takes the longest at each gate, so it can miss the fusion plan. In
+  18 of 1,600 random circuits built to provoke this, the result cost up to half a pass more than the best.
+- No AMD timings yet. The 28-qubit comparison with Aer and cuStateVec (M4) is older than this change.
+
 ## 2027-01-01 — Fusion leaves cheap gates alone
 
 Fusion used to merge every run of gates that fit in K qubits. Since phase gates and swaps have their own

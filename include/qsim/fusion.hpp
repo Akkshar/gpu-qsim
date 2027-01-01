@@ -21,6 +21,9 @@
 //     state, which is cheaper than a dense 4x4 over all of it).
 //   * So is a block whose ops cost less one by one than as one dense pass: two cp gates are 1/4 pass each.
 //     Fusion therefore never raises the estimated cost of a circuit.
+//   * With `chains`, Best also tries cutting the circuit, in order, into single ops, dense blocks and phase
+//     chains (phase_chain.hpp), at the lowest total cost. A dense block that swallows part of a chain is
+//     often a bad deal: the cp ladders of a QFT cost half a pass each, whatever their length.
 //   * Fused ops are named "fused", have no controls, and targets in ascending qubit order.
 
 #include <cstddef>
@@ -32,13 +35,14 @@ namespace qsim {
 enum class FusionStrategy { InOrder, Commuting, Best };
 
 Circuit fuse_circuit(const Circuit& c, int max_qubits,  // max_qubits in 1..6
-                     FusionStrategy strategy = FusionStrategy::Best);
+                     FusionStrategy strategy = FusionStrategy::Best,
+                     bool chains = false);  // the backend runs phase chains in one launch (GPU only)
 
 // Estimated cost in full passes over the state. Each control halves it, and so do a phase gate's target and
 // a swap, because the GPU kernels skip the amplitudes that don't change. Qubits 0 and 1 save nothing:
 // memory moves in 32-byte sectors of 4 f32 amplitudes, and each sector holds some that change. (In f64 only
 // qubit 0 is that low, so there the estimate is a little high for qubit 1.)
 double pass_cost(const Op& op);
-double pass_cost(const Circuit& c);
+double pass_cost(const Circuit& c, bool chains = false);  // chains: count each phase chain as one step
 
 }  // namespace qsim

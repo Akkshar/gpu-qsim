@@ -19,6 +19,7 @@
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 #include "qsim/cuda_statevector.hpp"
+#include "qsim/fusion.hpp"
 
 using qsim::CpuStateVector;
 using qsim::CudaStateVector;
@@ -403,4 +404,113 @@ TEMPLATE_TEST_CASE("GPU amplitude copies one value and checks the range", "[cuda
   for (std::uint64_t i : {0u, 1u, 100u, 255u}) CHECK(sv.amplitude(i) == all[i]);
   CHECK_THROWS_AS(sv.amplitude(256), std::invalid_argument);
   CHECK_FALSE(CudaStateVector<TestType>::device_name().empty());
+}
+
+// --- Phase chains: runs of phase gates that share a qubit, applied by one kernel ---
+
+namespace {
+
+// Gates that leave every amplitude different from zero and from the others.
+std::string spread(int n) {
+  std::string text = "qubits " + std::to_string(n) + "\n";
+  for (int q = 0; q < n; ++q)
+    text += "u3 " + num(0.9 + 0.11 * q) + " " + num(0.2 + 0.31 * q) + " -0.4 " + std::to_string(q) + "\n";
+  for (int q = 0; q + 1 < n; ++q) text += "cx " + std::to_string(q) + " " + std::to_string(q + 1) + "\n";
+  return text;
+}
+
+// cp gates between `shared` and each of `others`, target and control swapped every other time.
+std::string ladder(int shared, const std::vector<int>& others) {
+  std::string text;
+  for (std::size_t i = 0; i < others.size(); ++i) {
+    const std::string a = std::to_string(shared), b = std::to_string(others[i]);
+    text += "cp " + num(0.3 + 0.41 * double(i)) + " " + (i % 2 ? a + " " + b : b + " " + a) + "\n";
+  }
+  return text;
+}
+
+// Runs the gates on a spread-out state with chains on and compares with the CPU. They must form exactly
+// one chain.
+template <class T>
+void check_chain(int n, const std::string& gates, unsigned max_blocks = 0) {
+  const auto c = qsim::parse_circuit("qubits " + std::to_string(n) + "\n" + gates);
+  CpuStateVector<double> ref(n);
+  ref.run(qsim::parse_circuit(spread(n)));
+  const std::vector<std::complex<T>> start(ref.amps().begin(), ref.amps().end());
+  ref.run(c);
+  CudaStateVector<T> gpu(n);
+  gpu.set_phase_chains(true);
+  gpu.set_max_blocks(max_blocks);
+  REQUIRE(gpu.touched_share(c) == 0.5);
+  gpu.upload(start);
+  gpu.run(c);
+  CHECK(max_diff(gpu.download(), ref.amps()) < tol<T>());
+}
+
+std::string qft(int n) {
+  std::string text = "qubits " + std::to_string(n) + "\n";
+  for (int q = n - 1; q >= 0; --q) {
+    text += "h " + std::to_string(q) + "\n";
+    for (int j = q - 1; j >= 0; --j)
+      text += "cp " + num(3.14159265358979323846 / double(1 << (q - j))) + " " + std::to_string(j) + " " +
+              std::to_string(q) + "\n";
+  }
+  for (int q = 0; q < n / 2; ++q) text += "swap " + std::to_string(q) + " " + std::to_string(n - 1 - q) + "\n";
+  return text;
+}
+
+}  // namespace
+
+TEMPLATE_TEST_CASE("GPU phase chain on every shared qubit", "[cuda][chain]", float, double) {
+  constexpr int n = 15;  // qubit 14 is in the third table
+  for (int shared = 0; shared < n; ++shared) {
+    INFO("shared qubit " << shared);
+    std::vector<int> others;
+    for (int q = 0; q < n; ++q)
+      if (q != shared) others.push_back(q);
+    check_chain<TestType>(n, ladder(shared, others));
+  }
+}
+
+TEMPLATE_TEST_CASE("GPU phase chain with some tables unused", "[cuda][chain]", float, double) {
+  check_chain<TestType>(16, ladder(9, {0, 3, 5}));        // table 0 only
+  check_chain<TestType>(16, ladder(2, {7, 10, 13}));      // table 1 only
+  check_chain<TestType>(16, ladder(4, {14, 15, 14}));     // table 2 only, one pair twice
+  check_chain<TestType>(16, ladder(8, {1, 6, 15}));       // tables 0 and 2
+  check_chain<TestType>(16, ladder(5, {7, 8, 14}) + "p 0.7 5\nz 5\n");
+  check_chain<TestType>(16, "p 0.7 11\ns 11\n");          // no second qubit at all
+  check_chain<TestType>(2, "p 0.7 1\ncp 0.4 0 1\n");      // fewer amplitudes than threads in a block
+}
+
+TEMPLATE_TEST_CASE("GPU phase chain with fewer blocks than it needs", "[cuda][chain]", float, double) {
+  for (unsigned blocks : {1u, 3u}) check_chain<TestType>(14, ladder(6, {0, 1, 5, 7, 12, 13}), blocks);
+}
+
+TEMPLATE_TEST_CASE("GPU phase chains inside whole circuits", "[cuda][chain]", float, double) {
+  const auto c = qsim::parse_circuit(spread(13) + qft(13).substr(std::string("qubits 13\n").size()));
+  CpuStateVector<double> ref(13);
+  ref.run(c);
+  for (int k : {0, 2, 3, 5})
+    for (bool planned : {false, true}) {  // fusion that plans around chains, or that breaks them up
+      const auto run = k ? qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, planned) : c;
+      CudaStateVector<TestType> gpu(13);
+      gpu.set_phase_chains(true);
+      gpu.run(run);
+      INFO("fusion " << k << ", planned " << planned);
+      CHECK(max_diff(gpu.download(), ref.amps()) < tol<TestType>());
+    }
+}
+
+TEST_CASE("GPU phase chains are on by default and can be turned off", "[cuda][chain]") {
+  const auto c = qsim::parse_circuit(qft(10));
+  CudaStateVector<float> gpu(10);
+  // 10 h, 5 swaps, a chain for each of qubits 9..2, and the one cp gate left on qubit 1.
+  CHECK(gpu.touched_share(c) == 10 + 5 * 0.5 + 8 * 0.5 + 0.25);
+  gpu.set_phase_chains(false);
+  double apart = 0;
+  for (const auto& op : c.ops) apart += gpu.touched_share(op);
+  CHECK(gpu.touched_share(c) == apart);
+  gpu.set_phase_chains(true);
+  gpu.set_multi_target_kernel(qsim::MultiTargetKernel::Direct);  // matrix kernels for everything
+  CHECK(gpu.touched_share(c) == 10 + 5 + 45 * 0.5);
 }
