@@ -48,6 +48,12 @@ inline constexpr int kMaxQubits = 40;  // largest circuit the parsers accept
 // and all different, at most 6 targets, a 4^k matrix. Both backends call it before applying.
 void validate_op(const Op& op, int num_qubits);
 
+// Ops that leave part of the state unchanged; the GPU backend has cheaper kernels for them. The op must be
+// valid (see above). Exact comparisons on purpose: the parser builds these matrices from exact 0s and 1s,
+// and a matrix that is only close to one of them has to go through the matrix kernels.
+bool is_phase(const Op& op);  // one target, diag(1, anything): z, s, t, p. Not rz: its first entry isn't 1
+bool is_swap(const Op& op);   // two targets, exactly the swap matrix
+
 // Throw std::runtime_error("line N: ...") on malformed input.
 Circuit parse_circuit(std::string_view text);
 

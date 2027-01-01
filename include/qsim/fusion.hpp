@@ -14,11 +14,13 @@
 //            touches are merged while they fit. Exact (no approximations), just fewer passes.
 //            3-4x fewer passes on layered/random circuits, but its keep-the-biggest-blocks heuristic
 //            does slightly worse than InOrder on QFT/QAOA ladders.
-//   Best (default): run both, keep the one with the lower estimated cost (one full pass per op,
-//            1/2^c of a pass for an op with c controls). Fusion is host-side and takes milliseconds.
+//   Best (default): run both, keep the one with the lower estimated cost (pass_cost below). Fusion is
+//            host-side and takes milliseconds.
 //
 //   * A block with a single op is emitted unchanged (a lone cx keeps its control and touches half the
 //     state, which is cheaper than a dense 4x4 over all of it).
+//   * So is a block whose ops cost less one by one than as one dense pass: two cp gates are 1/4 pass each.
+//     Fusion therefore never raises the estimated cost of a circuit.
 //   * Fused ops are named "fused", have no controls, and targets in ascending qubit order.
 
 #include <cstddef>
@@ -32,7 +34,11 @@ enum class FusionStrategy { InOrder, Commuting, Best };
 Circuit fuse_circuit(const Circuit& c, int max_qubits,  // max_qubits in 1..6
                      FusionStrategy strategy = FusionStrategy::Best);
 
-// Estimated cost in full passes over the state: 1 per op, 1/2^c for an op with c controls.
+// Estimated cost in full passes over the state. Each control halves it, and so do a phase gate's target and
+// a swap, because the GPU kernels skip the amplitudes that don't change. Qubits 0 and 1 save nothing:
+// memory moves in 32-byte sectors of 4 f32 amplitudes, and each sector holds some that change. (In f64 only
+// qubit 0 is that low, so there the estimate is a little high for qubit 1.)
+double pass_cost(const Op& op);
 double pass_cost(const Circuit& c);
 
 }  // namespace qsim

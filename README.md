@@ -124,8 +124,9 @@ The same function drives the CPU reference and every CUDA kernel.
 | `apply_kt` | 6 targets | generic fallback |
 
 **Fusion** (`src/fusion/fuse.cpp`). Each op costs one pass over the 2–4 GB state whatever its size,
-so dense 5-qubit blocks are almost free compared with doing their gates one by one. The pass is exact:
-it multiplies the gates' matrices on the host in double precision.
+so dense 5-qubit blocks are almost free compared with doing their gates one by one. Controlled gates,
+phase gates and swaps cost only part of a pass, so a block whose gates add up to less than one pass is
+left unfused. Fusion is exact: it multiplies the gates' matrices on the host in double precision.
 
 ## What didn't work (details in [BENCH.md](BENCH.md))
 
