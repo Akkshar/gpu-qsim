@@ -148,12 +148,12 @@ def test_cli_norm_amps_and_json(tmp_path):
 
     report = json.loads(out.read_text(encoding="utf-8"))
     assert set(report) == {"circuit", "qubits", "input_ops", "ops", "precision", "backend", "device", "kernel", "chains",
-                           "fuse", "fuse_mode", "pass_cost", "fusion_ms", "max_blocks", "times_ms", "bytes", "gbs", "norm",
+                           "reversal", "fuse", "fuse_mode", "pass_cost", "fusion_ms", "max_blocks", "times_ms", "bytes", "gbs", "norm",
                            "amps"}
     assert report["circuit"] == "bell pair.qc"
     assert (report["qubits"], report["input_ops"], report["ops"]) == (2, 2, 2)
     assert (report["precision"], report["backend"], report["kernel"], report["fuse"]) == ("f64", "cpu", "smem", 0)
-    assert report["chains"] is False  # the CPU backend has none
+    assert report["chains"] is False and report["reversal"] is False  # the CPU backend has neither
     assert len(report["times_ms"]) == 3
     assert report["bytes"] == 2 * 4 * 16 * 1.5
     assert report["norm"] == norm[0]

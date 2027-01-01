@@ -37,11 +37,11 @@ Method, caveats and the full optimisation log (including what didn't work) are i
 
 ## What's in it
 
-- **CUDA backend**: one kernel launch per op or per run of phase gates that share a qubit, every kernel
-  measured against the memory-bandwidth floor. 1-qubit gates and dense 2–4-qubit blocks run at 95–100%
-  of the measured 358 GB/s at most target positions. 5-qubit blocks reach 82–98% on higher qubits but
-  only about half on the lowest ones, and average about 62% in the layered circuit. Without fusion it is
-  within 2% of cuStateVec at 24–28 qubits.
+- **CUDA backend**: one kernel launch per op, per run of phase gates that share a qubit, or per full qubit
+  reversal, every kernel measured against the memory-bandwidth floor. 1-qubit gates and dense 2–4-qubit
+  blocks run at 95–100% of the measured 358 GB/s at most target positions. 5-qubit blocks reach 82–98% on
+  higher qubits but only about half on the lowest ones, and average about 62% in the layered circuit.
+  Without fusion it is within 2% of cuStateVec at 24–28 qubits.
 - **Gate fusion**: merges gates into dense blocks of up to K qubits, with a commutation-aware strategy
   (gates on disjoint qubits commute, so blocks can stay open past unrelated gates) and an in-order one;
   the default keeps whichever needs fewer passes. 2.0–6.6× faster than per-gate application at 28 qubits.
@@ -120,6 +120,7 @@ The same function drives the CPU reference and every CUDA kernel.
 | `apply_phase` | `z`, `s`, `t`, `p`, `cz`, `cp`, ... | only amplitudes whose target bit is 1 change, so the rest are never loaded |
 | `apply_phase_chain` | runs of `cp`, `cz`, `p`, ... that share a qubit | one pass over half the state for the whole run; each amplitude's factor comes from up to five 128-entry tables, one per 7 index bits |
 | `apply_swap` | `swap`, `cswap` | only members 01 and 10 of each group trade places, no arithmetic |
+| `apply_reversal` | swaps that together reverse all the qubits, as at the end of a QFT | one pass for all of them: each block trades two 16×16 tiles through shared memory, so loads and stores stay coalesced |
 | `apply_kt_fixed<T,K>` | 2–4 targets | K is a template parameter, so loops unroll and the group stays in registers; matrix in the argument block (`__grid_constant__`, constant-cache broadcast) |
 | `apply_kt_smem<T,5>` | 5 targets | matrix too big for the constant cache: copied to shared memory, inner loop unrolled only (full unrolling spilled 7.5 KB/thread) |
 | `apply_kt_shfl<T,K>` | targets packed in the lowest qubits | one lane per amplitude, group members exchange values with warp shuffles, so loads stay coalesced |
@@ -129,8 +130,9 @@ The same function drives the CPU reference and every CUDA kernel.
 so dense 5-qubit blocks are almost free compared with doing their gates one by one. Controlled gates,
 phase gates and swaps cost only part of a pass, so a block whose gates add up to less than one pass is
 left unfused. On the GPU, fusion also plans around runs of phase gates that share a qubit, such as the
-ladders of a QFT: a whole run costs half a pass (25-qubit QFT: 122 → 56 ms). Fusion is exact: it
-multiplies the gates' matrices on the host in double precision.
+ladders of a QFT (half a pass for a whole run), and around the swaps that close one (one pass for all).
+Together they took a 25-qubit QFT from 122 to 48 ms. Fusion is exact: it multiplies the gates' matrices on
+the host in double precision.
 
 ## What didn't work (details in [BENCH.md](BENCH.md))
 

@@ -14,6 +14,7 @@
 
 #include "qsim/fusion.hpp"
 #include "qsim/phase_chain.hpp"
+#include "qsim/reversal.hpp"
 
 namespace qsim {
 namespace {
@@ -180,13 +181,15 @@ Circuit fuse_commuting(const Circuit& c, int K) {
   return out;
 }
 
-// The cheapest way to cut the op list, in order, into single ops, phase chains and dense blocks of at most K
-// qubits. Dropping the first op of a piece never makes it dearer, so the cost of the ops from i on never
-// rises with i, and only the longest chain and the longest block starting at each op need a look.
+// The cheapest way to cut the op list, in order, into single ops, phase chains, reversals and dense blocks of
+// at most K qubits. Dropping the first op of a chain or block never makes it dearer, so only the longest of
+// each starting at an op need a look. A reversal is different: without its first swap it is no reversal. So
+// blocks that stop just before one are tried too.
 // The backend finds the chains again by itself and takes the longest at each op, so now and then the result
 // costs a fraction of a pass more than planned. fuse_circuit compares what will really run.
-Circuit fuse_around_chains(const Circuit& c, int K) {
+Circuit fuse_around_runs(const Circuit& c, int K, RunKernels runs) {
   const std::size_t n = c.ops.size();
+  const auto from = [&](std::size_t i) { return std::span<const Op>(c.ops).subspan(i); };
 
   // block_end[i]: how far a block starting at op i reaches. Both ends of the window only move forward.
   std::vector<std::size_t> block_end(n);
@@ -218,15 +221,24 @@ Circuit fuse_around_chains(const Circuit& c, int K) {
     bool dense = false;
   };
   std::vector<Plan> best(n + 1);
+  std::vector<std::size_t> reversals;  // where one starts, the last first
   for (std::size_t i = n; i-- > 0;) {
     auto offer = [&](double cost, std::size_t next, bool dense) {
       const Plan p{cost + best[next].cost, 1 + best[next].launches, next, dense};
       if (best[i].next == 0 || std::tie(p.cost, p.launches) < std::tie(best[i].cost, best[i].launches)) best[i] = p;
     };
     offer(pass_cost(c.ops[i]), i + 1, false);
-    const PhaseSpan chain = find_phase_span(std::span<const Op>(c.ops).subspan(i), c.num_qubits);
+    PhaseSpan chain;
+    if (runs.chains) chain = find_phase_span(from(i), c.num_qubits);
     if (chain.length > 0) offer(chain.cost, i + chain.length, false);
     if (block_end[i] > i + 1) offer(1, block_end[i], true);
+    for (auto r = reversals.rbegin(); r != reversals.rend() && *r < block_end[i]; ++r)
+      if (*r > i + 1) offer(1, *r, true);
+    const std::size_t swaps = runs.reversal ? find_reversal(from(i), c.num_qubits) : 0;
+    if (swaps > 0) {
+      offer(kReversalCost, i + swaps, false);
+      reversals.push_back(i);
+    }
   }
 
   Circuit out;
@@ -258,27 +270,33 @@ double pass_cost(const Op& op) {
   return 1.0 / static_cast<double>(std::uint64_t{1} << halvings);
 }
 
-double pass_cost(const Circuit& c, bool chains) {
+double pass_cost(const Circuit& c, RunKernels runs) {
   double cost = 0;
   for (std::size_t i = 0; i < c.ops.size();) {
+    const auto rest = std::span<const Op>(c.ops).subspan(i);
+    if (const std::size_t swaps = runs.reversal ? find_reversal(rest, c.num_qubits) : 0; swaps > 0) {
+      cost += kReversalCost;
+      i += swaps;
+      continue;
+    }
     PhaseSpan chain;
-    if (chains) chain = find_phase_span(std::span<const Op>(c.ops).subspan(i), c.num_qubits);
+    if (runs.chains) chain = find_phase_span(rest, c.num_qubits);
     cost += chain.length > 0 ? chain.cost : pass_cost(c.ops[i]);
     i += std::max<std::size_t>(chain.length, 1);
   }
   return cost;
 }
 
-Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy, bool chains) {
+Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy, RunKernels runs) {
   if (max_qubits < 1 || max_qubits > 6)
     throw std::invalid_argument("fuse_circuit: max_qubits must be 1..6, got " + std::to_string(max_qubits));
   if (strategy == FusionStrategy::Best) {
     Circuit a = fuse_circuit(c, max_qubits, FusionStrategy::Commuting);
     Circuit b = fuse_circuit(c, max_qubits, FusionStrategy::InOrder);
-    if (pass_cost(b, chains) < pass_cost(a, chains)) a = std::move(b);
-    if (!chains) return a;
-    b = fuse_around_chains(c, max_qubits);
-    return pass_cost(b, chains) < pass_cost(a, chains) ? b : a;
+    if (pass_cost(b, runs) < pass_cost(a, runs)) a = std::move(b);
+    if (!runs.chains && !runs.reversal) return a;
+    b = fuse_around_runs(c, max_qubits, runs);
+    return pass_cost(b, runs) < pass_cost(a, runs) ? b : a;
   }
   if (strategy == FusionStrategy::Commuting) return fuse_commuting(c, max_qubits);
 

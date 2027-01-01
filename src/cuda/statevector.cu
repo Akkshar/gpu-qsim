@@ -26,6 +26,7 @@
 #include "qsim/gpu_runtime.hpp"  // CUDA, or HIP under the same names; after Thrust
 #include "qsim/phase_chain.hpp"
 #include "qsim/random.hpp"
+#include "qsim/reversal.hpp"
 
 namespace qsim {
 namespace {
@@ -133,6 +134,61 @@ __global__ void apply_swap(cplx<T>* __restrict__ a, std::uint64_t groups, FixedB
     const cplx<T> a0 = a[i0], a1 = a[i1];
     a[i0] = a1;
     a[i1] = a0;
+  }
+}
+
+// All the swaps of a qubit reversal at once (see reversal.hpp): the amplitudes at i and at the index with the
+// same n bits in reverse order trade places. size is 2^n. An index is [4 high bits | mid | 4 low bits], and
+// one block holds the 16x16 tile of one mid, plus the tile of the reversed mid, where its amplitudes go. So
+// every load and store covers whole rows of 16 neighbours.
+template <class T>
+__global__ void apply_reversal(cplx<T>* __restrict__ a, std::uint64_t size, int n) {
+  if (n < 8) {
+    GRID_STRIDE(i, size) {
+      const std::uint64_t j = __brevll(static_cast<unsigned long long>(i)) >> (64 - n);
+      if (i < j) {
+        const cplx<T> tmp = a[i];
+        a[i] = a[j];
+        a[j] = tmp;
+      }
+    }
+    return;
+  }
+
+  // Pad to 17 columns so transposed column reads avoid 16-way shared-memory bank conflicts.
+  __shared__ cplx<T> sA[16][17];
+  __shared__ cplx<T> sB[16][17];
+
+  const int r = static_cast<int>(threadIdx.x >> 4);
+  const int c = static_cast<int>(threadIdx.x & 15);
+  const int rr = static_cast<int>(__brev(static_cast<unsigned>(r)) >> 28);
+  const int rc = static_cast<int>(__brev(static_cast<unsigned>(c)) >> 28);
+
+  const int m = n - 8;
+  const int hi_shift = n - 4;
+  const std::uint64_t num_tiles = size >> 8;
+
+  for (std::uint64_t mid = blockIdx.x; mid < num_tiles; mid += gridDim.x) {
+    const std::uint64_t mid_rev =
+        (m > 0) ? (__brevll(static_cast<unsigned long long>(mid)) >> (64 - m)) : 0;
+    if (mid > mid_rev) continue;
+
+    const std::uint64_t idxA = (static_cast<std::uint64_t>(r) << hi_shift) | (mid << 4) | c;
+    if (mid == mid_rev) {
+      // Self-partner tile: reverse within the same tile.
+      sA[r][c] = a[idxA];
+      __syncthreads();
+      a[idxA] = sA[rc][rr];
+      __syncthreads();
+    } else {
+      const std::uint64_t idxB = (static_cast<std::uint64_t>(r) << hi_shift) | (mid_rev << 4) | c;
+      sA[r][c] = a[idxA];
+      sB[r][c] = a[idxB];
+      __syncthreads();
+      a[idxA] = sB[rc][rr];
+      a[idxB] = sA[rc][rr];
+      __syncthreads();
+    }
   }
 }
 
@@ -370,6 +426,11 @@ void CudaStateVector<T>::run(const Circuit& c) {
     throw std::invalid_argument("circuit has " + std::to_string(c.num_qubits) + " qubits, state has " +
                                 std::to_string(n_));
   for (std::size_t i = 0; i < c.ops.size();) {
+    if (const std::size_t swaps = next_reversal(c, i); swaps > 0) {
+      reverse_qubits();
+      i += swaps;
+      continue;
+    }
     const PhaseRun chain = next_chain(c, i);
     if (chain.length > 0) {
       apply_chain(chain);
@@ -404,6 +465,19 @@ void CudaStateVector<T>::apply_chain(const PhaseRun& run) {
   const std::uint64_t groups = size() / 2;
   (void)cudaGetLastError();  // as in apply()
   apply_phase_chain<T><<<grid_for(groups, grid_cap_), kBlock>>>(static_cast<cplx<T>*>(d_amps_), groups, f, chain);
+  QSIM_CUDA(cudaGetLastError());
+}
+
+template <class T>
+std::size_t CudaStateVector<T>::next_reversal(const Circuit& c, std::size_t i) const {
+  if (!reversal_ || mt_kernel_ != MultiTargetKernel::Auto) return 0;
+  return find_reversal(std::span<const Op>(c.ops).subspan(i), n_);
+}
+
+template <class T>
+void CudaStateVector<T>::reverse_qubits() {
+  (void)cudaGetLastError();  // as in apply()
+  apply_reversal<T><<<grid_for(size(), grid_cap_), kBlock>>>(static_cast<cplx<T>*>(d_amps_), size(), n_);
   QSIM_CUDA(cudaGetLastError());
 }
 
@@ -445,6 +519,12 @@ template <class T>
 double CudaStateVector<T>::touched_share(const Circuit& c) const {
   double share = 0;
   for (std::size_t i = 0; i < c.ops.size();) {
+    if (const std::size_t swaps = next_reversal(c, i); swaps > 0) {
+      // An index whose bits read the same both ways stays put. Half the bits, rounded up, decide it.
+      share += 1.0 - double(std::uint64_t{1} << ((n_ + 1) / 2)) / double(size());
+      i += swaps;
+      continue;
+    }
     const PhaseRun chain = next_chain(c, i);
     share += chain.length > 0 ? 0.5 : touched_share(c.ops[i]);
     i += std::max<std::size_t>(chain.length, 1);

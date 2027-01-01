@@ -27,6 +27,58 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-02 — One pass for a qubit reversal
+
+A QFT ends with swaps that reverse the order of all the qubits: 0 with n−1, 1 with n−2, and so on. Together
+they move each amplitude to the index with the same n bits in reverse order, so one kernel can do them all.
+`find_reversal` spots such swaps while a circuit runs (`--reversal off` turns this off).
+
+**All 12 swaps of a 25-qubit reversal**, median of 15, two rounds within 1%:
+
+| | f32 | f64 |
+|---|---|---|
+| one launch per swap | 10.5 ms | 19.2 ms |
+| one thread per amplitude, swaps `i` with its partner if `i` is lower | 11.9 ms | 12.8 ms |
+| `apply_reversal`: 16×16 tiles in shared memory | **1.56 ms** | **2.98 ms** |
+| for scale: one pass over the state | 1.49 ms | 2.98 ms |
+
+- One thread per amplitude isn't enough. Neighbouring indices have partners far apart, so every partner
+  access moves a whole 32-byte sector for one amplitude. In f32 that is slower than the swaps.
+- So `apply_reversal` splits an index into [4 high bits | middle | 4 low bits]. A block loads the 16×16
+  tile of one middle value and the tile of the reversed middle, where its amplitudes go, and writes each
+  back transposed and bit-reversed. Every load and store then covers whole rows of 16 neighbours.
+
+**Fusion** counts a reversal as one pass and keeps its swaps together when that is cheaper.
+
+**Result:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), old and new alternating. Old = the reversal off and
+fusion unaware of it, as in the entry below. f32: 5 rounds (3 for the circuits below the QFTs). f64: medians
+of 15 runs, 2 rounds (3 for K = 5).
+
+| Circuit | K | passes old → new | old | new | ratio |
+|---|---|---|---|---|---|
+| QFT-25 f32 | no fusion | | 67.1 ms | 58.4 ms | **0.86** |
+| QFT-25 f32 | 2 | 43 → 37 | 64.8 ms | 56.0 ms | **0.87** |
+| QFT-25 f32 | 3 | 42 → 36 | 62.7 ms | 53.9 ms | **0.87** |
+| QFT-25 f32 | 4 | 39 → 34 | 58.8 ms | 51.3 ms | **0.89** |
+| QFT-25 f32 | 5 | 37 → 32 | 55.9 ms | 48.1 ms | **0.86** |
+| QFT-22 f64 | no fusion | | 16.0 ms | 13.9 ms | **0.87** |
+| QFT-22 f64 | 3 | 37 → 31 | 15.9 ms | 14.1 ms | **0.88** |
+| QFT-22 f64 | 4 | 34 → 30 | 27.5 ms | 17.3 ms | **0.63** |
+| QFT-22 f64 | 5 | 32 → 28 | 35.3 ms | 25.0 ms | **0.71** |
+| random-25 f32 | 5 | 52 → 52 | 77 ms | 76 ms | 0.99 |
+| QAOA-25 f32 | 5 | 28 → 28 | 51 ms | 49 ms | 0.95 (0.94–1.05) |
+| layered-25 f32 | 5 | 67 → 67 | 110 ms | 110 ms | 1.00 |
+| GHZ-25 f32 | 5 | 6 → 6 | 12 ms | 12 ms | 1.00 |
+
+- The last four circuits have no reversal, so their plans are the same and any difference is noise.
+- f64 gains more at K = 4 and 5 because fusion used to pair the swaps up in dense 4-qubit blocks (8 dense
+  blocks at K = 4, now 3), and a dense block in f64 is limited by arithmetic.
+- In f64, fusion with K = 4 or 5 is still slower than none, for the reason given in the entry below.
+- The f64 times here are lower than in the entry below. Each run here repeats the circuit 15 times, not 3,
+  which probably gives the GPU time to raise its clocks.
+- A QFT on random 9-, 16- and 19-qubit states matches NumPy's FFT: largest error 8e-8 in f32, 2e-16 in f64.
+- No AMD timings yet.
+
 ## 2027-01-02 — One pass for a whole chain of phase gates
 
 Most of a QFT is ladders of `cp` gates that share a qubit. Each gate had its own launch over 1/4 of the

@@ -55,7 +55,8 @@ add_library(qsim_core STATIC
   src/cpu/gates.cpp
   src/cpu/statevector.cpp
   src/fusion/fuse.cpp
-  src/fusion/phase_chain.cpp)
+  src/fusion/phase_chain.cpp
+  src/fusion/reversal.cpp)
 target_include_directories(qsim_core PUBLIC include)
 if(MSVC)
   target_compile_options(qsim_core PRIVATE /W4 /permissive- /utf-8)
@@ -139,7 +140,8 @@ if(QSIM_BUILD_TESTS)
     tests/test_qasm.cpp
     tests/test_statevector.cpp
     tests/test_fusion.cpp
-    tests/test_phase_chain.cpp)
+    tests/test_phase_chain.cpp
+    tests/test_reversal.cpp)
   if(QSIM_ENABLE_CUDA OR QSIM_ENABLE_HIP)
     target_sources(qsim_tests PRIVATE tests/test_cuda.cpp)  # [cuda] tests need a GPU
   endif()
