@@ -96,7 +96,8 @@ NB_MODULE(_qsim, m) {
       .def_ro("num_qubits", &qsim::Circuit::num_qubits)
       .def("__len__", [](const qsim::Circuit& c) { return c.ops.size(); })
       .def("pass_cost", [](const qsim::Circuit& c) { return qsim::pass_cost(c); },
-           "Estimated full passes over the state (1 per op, 1/2^c for an op with c controls).")
+           "Estimated full passes over the state: 1 per op, halved by each control, phase-gate target or swap "
+           "on qubits 2 and up.")
       .def("__repr__", [](const qsim::Circuit& c) {
         return "<CompiledCircuit " + std::to_string(c.num_qubits) + " qubits, " + std::to_string(c.ops.size()) +
                " ops>";

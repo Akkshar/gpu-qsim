@@ -107,6 +107,19 @@ void validate_op(const Op& op, int num_qubits) {
     bad("matrix has " + std::to_string(op.matrix.size()) + " entries, expected " + std::to_string(want));
 }
 
+bool is_phase(const Op& op) {
+  return op.arity() == 1 && op.matrix[0] == 1.0 && op.matrix[1] == 0.0 && op.matrix[2] == 0.0;
+}
+
+bool is_swap(const Op& op) {
+  if (op.arity() != 2) return false;
+  constexpr int one_in_row[4] = {0, 2, 1, 3};
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      if (op.matrix[static_cast<std::size_t>(r * 4 + c)] != (c == one_in_row[r] ? 1.0 : 0.0)) return false;
+  return true;
+}
+
 Circuit parse_circuit(std::string_view text) {
   Circuit c;
   bool have_header = false;

@@ -11,6 +11,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "max_diff.hpp"
@@ -135,8 +136,44 @@ TEST_CASE("Best picks the cheaper of the two strategies", "[fusion]") {
       CHECK(best == std::min(in, co));
     }
   }
-  // Cost model: a lone controlled op costs half a pass per control's worth of skipped state.
-  CHECK(qsim::pass_cost(qsim::parse_circuit("qubits 3\nh 0\ncx 0 1\nccx 0 1 2")) == 1.0 + 0.5 + 0.25);
+}
+
+TEST_CASE("cost model: controls, phase gates and swaps skip state, but not on qubits 0 and 1", "[fusion]") {
+  const std::pair<const char*, double> cases[] = {
+      {"h 4", 1.0},       {"rz 0.3 4", 1.0},  {"cx 2 0", 0.5},   {"ccx 2 3 4", 0.25}, {"cx 1 4", 1.0},
+      {"ccx 0 3 4", 0.5}, {"z 2", 0.5},       {"t 1", 1.0},      {"cz 2 3", 0.25},    {"cp 0.3 0 3", 0.5},
+      {"cp 0.3 3 0", 0.5}, {"cz 0 1", 1.0},   {"swap 2 3", 0.5}, {"swap 1 3", 1.0},   {"cswap 4 2 3", 0.25},
+      {"crz 0.3 2 3", 0.5}};
+  double sum = 0;
+  std::string all = "qubits 5\n";
+  for (const auto& [line, want] : cases) {
+    INFO(line);
+    CHECK(qsim::pass_cost(qsim::parse_circuit("qubits 5\n" + std::string(line)).ops[0]) == want);
+    sum += want;
+    all += std::string(line) + "\n";
+  }
+  CHECK(qsim::pass_cost(qsim::parse_circuit(all)) == sum);
+}
+
+TEST_CASE("fusion keeps ops apart when one dense pass would cost more", "[fusion]") {
+  using S = qsim::FusionStrategy;
+  auto names = [](const std::string& text, S s) {
+    std::string out;
+    for (const auto& op : qsim::fuse_circuit(qsim::parse_circuit("qubits 7\n" + text), 5, s).ops) out += op.name + " ";
+    return out;
+  };
+  for (S s : {S::InOrder, S::Commuting, S::Best}) {
+    CHECK(names("cp 0.3 2 3\ncp 0.4 2 4", s) == "cp cp ");                                   // 1/2 pass < 1
+    CHECK(names("cp 0.3 2 3\ncp 0.4 2 4\ncp 0.5 2 5\ncp 0.6 2 6", s) == "fused ");         // a tie: one launch
+    CHECK(names("cp 0.3 0 3\ncp 0.4 0 4", s) == "fused ");                                   // 1/2 each: a tie
+    CHECK(names("h 3\ncp 0.3 2 3", s) == "fused ");
+  }
+  // Never worse than not fusing, whatever the circuit.
+  for (unsigned seed = 1; seed <= 8; ++seed) {
+    const auto c = qsim::parse_circuit(circuit_text(9, 120, seed));
+    for (S s : {S::InOrder, S::Commuting, S::Best})
+      for (int k = 1; k <= 6; ++k) CHECK(qsim::pass_cost(qsim::fuse_circuit(c, k, s)) <= qsim::pass_cost(c));
+  }
 }
 
 TEST_CASE("fusion merges what it should and leaves the rest alone", "[fusion]") {

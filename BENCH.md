@@ -27,6 +27,46 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-01 — Fusion leaves cheap gates alone
+
+Fusion used to merge every run of gates that fit in K qubits. Since phase gates and swaps have their own
+kernels (next entry), that can lose: two `cp` gates on high qubits move 1/4 of the state each, a dense
+block all of it. Now a block stays unfused when its gates add up to less than one pass, and `pass_cost`
+uses the measured costs.
+
+**Measured cost of one op**, 25 q f32, 1 pass = 1.49 ms:
+
+| Op | passes |
+|---|---|
+| `h`, dense blocks on 2–5 qubits | 1 (a 5-qubit block on exactly qubits 0–4: 1.8) |
+| `cx` | 1/2, or 1 with the control on qubit 0 or 1 |
+| `cp` with its other qubit high | 1/4, or 1/2 with the target on qubit 0 or 1 |
+| `swap` | 1/2, or 1 with either qubit on 0 or 1 |
+
+`pass_cost` follows this table except for the 1.8.
+
+**Result:** same setup as the next entry, old and new build alternating, each round started below 72 °C
+where the GPU cooled in time. Ratio = median new/old, range in brackets.
+
+| Circuit | K | ops old → new | old | new | ratio |
+|---|---|---|---|---|---|
+| QFT-25 f32 | 3 | 167 → 267 | 229 ms | 156 ms | **0.68** [0.68–0.68] |
+| QFT-25 f32 | 4 | 112 → 238 | 166 ms | 136 ms | **0.82** [0.82–0.82] |
+| QFT-25 f32 | 5 | 82 → 106 | 126 ms | 123 ms | 0.97 [0.95–0.99] |
+| QFT-22 f64 | 3 | 131 → 203 | 118 ms | 66 ms | **0.56** [0.48–0.71] |
+| QFT-22 f64 | 5 | 65 → 86 | 239 ms | 198 ms | **0.83** [0.83–0.83] |
+| random-25 f32 | 3 | 99 → 103 | 116 ms | 114 ms | 0.99 [0.89–1.02] |
+| random-25 f32 | 5 | 55 → 59 | 80 ms | 78 ms | 0.98 [0.96–1.00] |
+
+- With K = 3 the old rule was slower than no fusion at all (229 against 218 ms). At the best K, 5, the gain
+  is only 3%: most blocks there already hold more than one pass of work.
+- QAOA, layered and GHZ circuits fuse as before (same number of ops, times within noise).
+- f64 gains more because arithmetic is the limit on this GPU, and a dense block needs a lot of it.
+- The CPU backend shares this code but has no kernels for phase gates and swaps. It didn't get slower:
+  random-18 f32 0.98 / 0.93 / 0.86 for K = 2 / 3 / 5 (10 rounds, noisy).
+- No AMD timings. The MI300X has 128-byte cache lines, so qubits 2 and 3 may save nothing there either.
+  Counting passes on that assumption, QFT-25 still gains for K = 3 and 4 and loses 0.5 of 82 passes for K = 5.
+
 ## 2027-01-01 — Fused multiply-adds, and kernels for phase gates and swaps
 
 **Setup:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), old and new build in alternating order
@@ -74,7 +114,8 @@ On high qubits that halves the memory traffic. 25 q f32, 6 rounds:
 | no fusion | 356 ms | 218 ms | 0.62 [0.61–0.63] |
 | `--fuse 5` | 148 ms | 135 ms | 0.91 [0.84–0.94] |
 
-- Fusion doesn't know yet that these ops are cheaper: `pass_cost` still counts them as full passes.
+- Fusion didn't know yet that these ops are cheaper: `pass_cost` still counted them as full passes (changed in
+  the entry above).
 - No AMD timings yet.
 
 ## 2026-12-22 — HIP port: the CUDA build is not slower

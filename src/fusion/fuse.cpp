@@ -5,6 +5,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "qsim/fusion.hpp"
@@ -80,8 +81,18 @@ Op fuse_block(const std::vector<const Op*>& block, const std::vector<int>& qs) {
 
 namespace {
 
-Op emit_block(const std::vector<const Op*>& ops, const std::vector<int>& qs) {
-  return ops.size() == 1 ? *ops[0] : fuse_block(ops, qs);
+// Appends the block to `out`: as one dense op, or op by op when that costs less.
+void emit_block(Circuit& out, const std::vector<const Op*>& ops, const std::vector<int>& qs) {
+  double apart = 0;
+  for (const Op* op : ops) apart += pass_cost(*op);
+  if (ops.size() > 1) {
+    Op dense = fuse_block(ops, qs);
+    if (pass_cost(dense) <= apart) {  // on a tie, fewer launches
+      out.ops.push_back(std::move(dense));
+      return;
+    }
+  }
+  for (const Op* op : ops) out.ops.push_back(*op);
 }
 
 // Commutation-aware fusion (M3.4). Keeps several open blocks on pairwise-disjoint qubit sets; a gate
@@ -104,7 +115,7 @@ Circuit fuse_commuting(const Circuit& c, int K) {
     Block& blk = blocks[static_cast<std::size_t>(b)];
     std::vector<const Op*> ops;
     for (std::size_t i : blk.ops) ops.push_back(&c.ops[i]);
-    out.ops.push_back(emit_block(ops, blk.qs));
+    emit_block(out, ops, blk.qs);
     for (int q : blk.qs) owner[static_cast<std::size_t>(q)] = -1;
     blk.open = false;
   };
@@ -166,9 +177,18 @@ Circuit fuse_commuting(const Circuit& c, int K) {
 
 }  // namespace
 
+double pass_cost(const Op& op) {
+  constexpr int kSectorQubits = 2;  // a 32-byte sector holds 2^2 f32 amplitudes
+  auto high = [](int q) { return q >= kSectorQubits; };
+  auto halvings = std::count_if(op.controls.begin(), op.controls.end(), high);
+  if (is_phase(op) && high(op.targets[0])) ++halvings;
+  if (is_swap(op) && high(op.targets[0]) && high(op.targets[1])) ++halvings;
+  return 1.0 / static_cast<double>(std::uint64_t{1} << halvings);
+}
+
 double pass_cost(const Circuit& c) {
   double cost = 0;
-  for (const Op& op : c.ops) cost += 1.0 / static_cast<double>(std::uint64_t{1} << op.controls.size());
+  for (const Op& op : c.ops) cost += pass_cost(op);
   return cost;
 }
 
@@ -189,8 +209,7 @@ Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy) 
   std::vector<int> qs;
 
   auto flush = [&] {
-    if (block.size() == 1) out.ops.push_back(*block[0]);
-    else if (block.size() > 1) out.ops.push_back(fuse_block(block, qs));
+    emit_block(out, block, qs);
     block.clear();
     qs.clear();
   };
