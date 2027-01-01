@@ -492,7 +492,7 @@ TEMPLATE_TEST_CASE("GPU phase chains inside whole circuits", "[cuda][chain]", fl
   ref.run(c);
   for (int k : {0, 2, 3, 5})
     for (bool planned : {false, true}) {  // fusion that plans around chains, or that breaks them up
-      const auto run = k ? qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, planned) : c;
+      const auto run = k ? qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, {.chains = planned}) : c;
       CudaStateVector<TestType> gpu(13);
       gpu.set_phase_chains(true);
       gpu.run(run);
@@ -504,6 +504,7 @@ TEMPLATE_TEST_CASE("GPU phase chains inside whole circuits", "[cuda][chain]", fl
 TEST_CASE("GPU phase chains are on by default and can be turned off", "[cuda][chain]") {
   const auto c = qsim::parse_circuit(qft(10));
   CudaStateVector<float> gpu(10);
+  gpu.set_reversal(false);
   // 10 h, 5 swaps, a chain for each of qubits 9..2, and the one cp gate left on qubit 1.
   CHECK(gpu.touched_share(c) == 10 + 5 * 0.5 + 8 * 0.5 + 0.25);
   gpu.set_phase_chains(false);
@@ -513,4 +514,82 @@ TEST_CASE("GPU phase chains are on by default and can be turned off", "[cuda][ch
   gpu.set_phase_chains(true);
   gpu.set_multi_target_kernel(qsim::MultiTargetKernel::Direct);  // matrix kernels for everything
   CHECK(gpu.touched_share(c) == 10 + 5 + 45 * 0.5);
+}
+
+// --- Qubit reversal: the swaps that close a QFT, applied by one kernel ---
+
+namespace {
+
+std::string reversal_swaps(int n) {
+  std::string text;
+  for (int q = 0; q < n / 2; ++q) text += "swap " + std::to_string(q) + " " + std::to_string(n - 1 - q) + "\n";
+  return text;
+}
+
+std::uint64_t reverse_bits(std::uint64_t i, int n) {
+  std::uint64_t r = 0;
+  for (int b = 0; b < n; ++b) r |= ((i >> b) & 1) << (n - 1 - b);
+  return r;
+}
+
+// Every amplitude starts as its own index, so a wrong one says where it came from. Moving amplitudes does no
+// arithmetic: the comparison is exact.
+template <class T>
+void check_reversal(int n, unsigned max_blocks = 0) {
+  const auto c = qsim::parse_circuit("qubits " + std::to_string(n) + "\n" + reversal_swaps(n));
+  const std::uint64_t size = std::uint64_t{1} << n;
+  std::vector<std::complex<T>> start(size);
+  for (std::uint64_t i = 0; i < size; ++i) start[i] = {T(i), -T(i) - T(0.5)};
+  CudaStateVector<T> gpu(n);
+  gpu.set_reversal(true);
+  gpu.set_max_blocks(max_blocks);
+  REQUIRE(gpu.touched_share(c) < 1);  // one launch: the swaps alone add up to a whole pass or more
+  gpu.upload(start);
+  gpu.run(c);
+  const auto got = gpu.download();
+  std::uint64_t wrong = 0, first = 0;
+  for (std::uint64_t i = size; i-- > 0;)
+    if (got[i] != start[reverse_bits(i, n)]) ++wrong, first = i;
+  INFO(n << " qubits, " << wrong << " of " << size << " amplitudes wrong. The first is at index " << first
+         << ": expected the one from " << reverse_bits(first, n) << ", found the one from " << got[first].real());
+  CHECK(wrong == 0);
+}
+
+}  // namespace
+
+TEMPLATE_TEST_CASE("GPU qubit reversal moves every amplitude to its reversed index", "[cuda][reversal]", float,
+                   double) {
+  for (int n : {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 21}) check_reversal<TestType>(n);
+}
+
+TEMPLATE_TEST_CASE("GPU qubit reversal with fewer blocks than it needs", "[cuda][reversal]", float, double) {
+  for (unsigned blocks : {1u, 3u})
+    for (int n : {14, 15}) check_reversal<TestType>(n, blocks);
+}
+
+TEMPLATE_TEST_CASE("GPU qubit reversal inside whole circuits", "[cuda][reversal]", float, double) {
+  // Gates before and after it, and a second reversal at the end.
+  const std::string head = "qubits 13\n";
+  const auto c = qsim::parse_circuit(spread(13) + qft(13).substr(head.size()) + "h 3\ncx 3 9\nt 12\n" +
+                                     reversal_swaps(13));
+  CpuStateVector<double> ref(13);
+  ref.run(c);
+  for (int k : {0, 2, 3, 5}) {
+    CudaStateVector<TestType> gpu(13);
+    gpu.set_reversal(true);
+    gpu.run(k ? qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, {.chains = true, .reversal = true}) : c);
+    INFO("fusion " << k);
+    CHECK(max_diff(gpu.download(), ref.amps()) < tol<TestType>());
+  }
+}
+
+TEST_CASE("GPU qubit reversal is on by default and can be turned off", "[cuda][reversal]") {
+  const auto c = qsim::parse_circuit("qubits 10\n" + reversal_swaps(10));
+  CudaStateVector<float> gpu(10);
+  CHECK(gpu.touched_share(c) == 1.0 - 32.0 / 1024.0);  // 32 indices read the same both ways
+  gpu.set_reversal(false);
+  CHECK(gpu.touched_share(c) == 5 * 0.5);
+  gpu.set_reversal(true);
+  gpu.set_multi_target_kernel(qsim::MultiTargetKernel::Direct);  // matrix kernels for everything
+  CHECK(gpu.touched_share(c) == 5);
 }

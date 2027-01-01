@@ -95,10 +95,13 @@ NB_MODULE(_qsim, m) {
   nb::class_<qsim::Circuit>(m, "CompiledCircuit", "A parsed circuit: qubit count plus a list of ops.")
       .def_ro("num_qubits", &qsim::Circuit::num_qubits)
       .def("__len__", [](const qsim::Circuit& c) { return c.ops.size(); })
-      .def("pass_cost", [](const qsim::Circuit& c, bool chains) { return qsim::pass_cost(c, chains); },
-           "chains"_a = false,
+      .def("pass_cost", [](const qsim::Circuit& c, bool chains, bool reversal) {
+             return qsim::pass_cost(c, {.chains = chains, .reversal = reversal});
+           },
+           "chains"_a = false, "reversal"_a = false,
            "Estimated full passes over the state: 1 per op, halved by each control, phase-gate target or swap "
-           "on qubits 2 and up. chains=True counts each phase chain once, as the GPU runs it.")
+           "on qubits 2 and up. chains=True counts each phase chain once, and reversal=True "
+           "the swaps that reverse all the qubits, as the GPU runs them.")
       .def("__repr__", [](const qsim::Circuit& c) {
         return "<CompiledCircuit " + std::to_string(c.num_qubits) + " qubits, " + std::to_string(c.ops.size()) +
                " ops>";
@@ -111,16 +114,17 @@ NB_MODULE(_qsim, m) {
   m.def("load", &qsim::load_circuit, "path"_a, "Load a .qc or OpenQASM 2.0 file (detected by content).");
   m.def(
       "fuse",
-      [](const qsim::Circuit& c, int max_qubits, const std::string& mode, bool chains) {
+      [](const qsim::Circuit& c, int max_qubits, const std::string& mode, bool chains, bool reversal) {
         qsim::FusionStrategy s = qsim::FusionStrategy::Best;
         if (mode == "commute") s = qsim::FusionStrategy::Commuting;
         else if (mode == "inorder") s = qsim::FusionStrategy::InOrder;
         else if (mode != "best") throw std::invalid_argument("mode must be 'best', 'commute' or 'inorder'");
-        return qsim::fuse_circuit(c, max_qubits, s, chains);
+        return qsim::fuse_circuit(c, max_qubits, s, {.chains = chains, .reversal = reversal});
       },
-      "circuit"_a, "max_qubits"_a = 5, "mode"_a = "best", "chains"_a = false,
+      "circuit"_a, "max_qubits"_a = 5, "mode"_a = "best", "chains"_a = false, "reversal"_a = false,
       "Merge gates into dense blocks of at most max_qubits qubits (exact; fewer passes over the state). "
-      "chains=True plans around phase chains: use it for the GPU simulator.");
+      "chains=True plans around phase chains and reversal=True around qubit reversals: use both for the GPU "
+      "simulator.");
 
   bind_statevector<qsim::CpuStateVector<float>>(m, "CpuStateVectorF32", "CPU reference simulator, complex64.");
   bind_statevector<qsim::CpuStateVector<double>>(m, "CpuStateVectorF64", "CPU reference simulator, complex128.");

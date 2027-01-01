@@ -130,7 +130,7 @@ def _run(circuit, device, precision, fuse_qubits):
     c = _compiled(circuit)
     device = device or ("gpu" if has_cuda else "cpu")
     if fuse_qubits:
-        c = fuse(c, fuse_qubits, chains=device == "gpu")
+        c = fuse(c, fuse_qubits, chains=device == "gpu", reversal=device == "gpu")
     sv = simulator(c.num_qubits, device, precision)
     sv.run(c)
     return sv

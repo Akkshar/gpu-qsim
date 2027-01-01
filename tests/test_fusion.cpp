@@ -24,6 +24,7 @@
 #endif
 #include "qsim/fusion.hpp"
 #include "qsim/phase_chain.hpp"
+#include "qsim/reversal.hpp"
 
 using qsim::Circuit;
 using qsim::CpuStateVector;
@@ -255,7 +256,7 @@ TEMPLATE_TEST_CASE("GPU runs fused circuits correctly", "[fusion][cuda]", float,
 }
 #endif  // QSIM_HAS_CUDA
 
-// --- Fusion around phase chains ---
+// --- Fusion around phase chains and qubit reversals ---
 
 namespace {
 
@@ -279,18 +280,25 @@ std::string chain_circuit(int n, int ops, unsigned seed) {
   return text;
 }
 
-// The lowest cost of any way to cut ops[i..] into single ops, phase chains and dense blocks, by trying all.
-double cheapest(const Circuit& c, int K, std::size_t i) {
+constexpr qsim::RunKernels kChains{.chains = true};
+constexpr qsim::RunKernels kBoth{.chains = true, .reversal = true};
+
+// The lowest cost of any way to cut ops[i..] into single ops, phase chains, reversals and dense blocks, by
+// trying all.
+double cheapest(const Circuit& c, int K, std::size_t i, qsim::RunKernels runs) {
   if (i == c.ops.size()) return 0;
-  double best = qsim::pass_cost(c.ops[i]) + cheapest(c, K, i + 1);
+  double best = qsim::pass_cost(c.ops[i]) + cheapest(c, K, i + 1, runs);
   std::vector<bool> seen(static_cast<std::size_t>(c.num_qubits), false);
   for (std::size_t j = i; j < c.ops.size(); ++j) {
     for (int q : c.ops[j].targets) seen[static_cast<std::size_t>(q)] = true;
     for (int q : c.ops[j].controls) seen[static_cast<std::size_t>(q)] = true;
-    const double rest = cheapest(c, K, j + 1);
+    const double rest = cheapest(c, K, j + 1, runs);
     if (j > i && std::count(seen.begin(), seen.end(), true) <= K) best = std::min(best, 1 + rest);
-    const auto span = qsim::find_phase_span(std::span<const qsim::Op>(c.ops).subspan(i, j + 1 - i), c.num_qubits);
-    if (span.length == j + 1 - i) best = std::min(best, span.cost + rest);
+    const auto piece = std::span<const qsim::Op>(c.ops).subspan(i, j + 1 - i);
+    if (runs.reversal && qsim::find_reversal(piece, c.num_qubits) == piece.size())
+      best = std::min(best, qsim::kReversalCost + rest);
+    const auto span = qsim::find_phase_span(piece, c.num_qubits);
+    if (span.length == piece.size()) best = std::min(best, span.cost + rest);
   }
   return best;
 }
@@ -300,7 +308,7 @@ double cheapest(const Circuit& c, int K, std::size_t i) {
 TEST_CASE("cost model counts a phase chain once when asked to", "[fusion][chain]") {
   const auto c = qsim::parse_circuit("qubits 9\nh 6\ncp 0.1 2 6\ncp 0.1 3 6\ncp 0.1 4 6\ncp 0.1 5 6\nh 5\ncp 0.1 2 5\n");
   CHECK(qsim::pass_cost(c) == 2 + 5 * 0.25);
-  CHECK(qsim::pass_cost(c, true) == 2 + 0.5 + 0.25);
+  CHECK(qsim::pass_cost(c, kChains) == 2 + 0.5 + 0.25);
 }
 
 TEST_CASE("fusion around phase chains finds the cheapest cut", "[fusion][chain]") {
@@ -310,8 +318,8 @@ TEST_CASE("fusion around phase chains finds the cheapest cut", "[fusion][chain]"
     const auto c = qsim::parse_circuit(chain_circuit(7, 9, seed));
     for (int k : {1, 2, 3, 5}) {
       INFO("seed " << seed << ", K " << k);
-      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, true);
-      const double over = qsim::pass_cost(f, true) - cheapest(c, k, 0);
+      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kChains);
+      const double over = qsim::pass_cost(f, kChains) - cheapest(c, k, 0, kChains);
       CHECK(over <= 0.25);
       if (over > 0) ++missed;
     }
@@ -326,12 +334,12 @@ TEST_CASE("fusion around phase chains is exact and never costs more", "[fusion][
     ref.run(c);
     for (int k = 1; k <= 6; ++k) {
       INFO("seed " << seed << ", K " << k);
-      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, true);
+      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kChains);
       CpuStateVector<double> got(9);
       got.run(f);
       CHECK(max_diff(got.amps(), ref.amps()) < 1e-12);
-      CHECK(qsim::pass_cost(f, true) <= qsim::pass_cost(c, true));
-      CHECK(qsim::pass_cost(f, true) <= qsim::pass_cost(qsim::fuse_circuit(c, k), true));
+      CHECK(qsim::pass_cost(f, kChains) <= qsim::pass_cost(c, kChains));
+      CHECK(qsim::pass_cost(f, kChains) <= qsim::pass_cost(qsim::fuse_circuit(c, k), kChains));
       for (const auto& op : f.ops)
         if (op.name == "fused") CHECK(op.arity() <= k);
     }
@@ -347,8 +355,49 @@ TEST_CASE("fusion keeps the ladders of a QFT whole when the backend runs chains"
       text += "cp " + num(0.1 + 0.01 * j) + " " + std::to_string(j) + " " + std::to_string(q) + "\n";
   }
   const auto c = qsim::parse_circuit(text);
-  CHECK(qsim::pass_cost(c, true) == 25 + 23 * 0.5 + 1);  // h, the ladders of qubits 24..2, one cp on 0 and 1
+  CHECK(qsim::pass_cost(c, kChains) == 25 + 23 * 0.5 + 1);  // h, the ladders of qubits 24..2, one cp on 0 and 1
   // At worst, 20 h and 20 ladders stay as they are and the last five qubits share a block.
-  CHECK(qsim::pass_cost(qsim::fuse_circuit(c, 5, qsim::FusionStrategy::Best, true), true) <= 20 + 20 * 0.5 + 1);
+  CHECK(qsim::pass_cost(qsim::fuse_circuit(c, 5, qsim::FusionStrategy::Best, kChains), kChains) <= 20 + 20 * 0.5 + 1);
   CHECK(qsim::pass_cost(qsim::fuse_circuit(c, 5)) > 60);  // without chains
+}
+
+TEST_CASE("fusion around qubit reversals finds the cheapest cut and stays exact", "[fusion][reversal]") {
+  // 5 qubits: swaps 0-4 and 1-3 reverse them. Gates on all sides give dense blocks a reason to take a swap.
+  int whole = 0;
+  for (unsigned seed = 1; seed <= 40; ++seed) {
+    const std::string other = chain_circuit(5, 4, seed + 100);
+    const auto c = qsim::parse_circuit(chain_circuit(5, 4, seed) + "swap 0 4\nswap 1 3\n" +
+                                       other.substr(other.find('\n') + 1));
+    CpuStateVector<double> ref(5);
+    ref.run(c);
+    for (int k : {1, 2, 3, 4}) {
+      INFO("seed " << seed << ", K " << k);
+      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kBoth);
+      CHECK(qsim::pass_cost(f, kBoth) <= cheapest(c, k, 0, kBoth) + 0.25);
+      CpuStateVector<double> got(5);
+      got.run(f);
+      CHECK(max_diff(got.amps(), ref.amps()) < 1e-12);
+      if (qsim::pass_cost(f, kBoth) < qsim::pass_cost(f, kChains)) ++whole;
+    }
+  }
+  CHECK(whole > 20);  // it does keep reversals
+}
+
+TEST_CASE("fusion keeps the closing swaps of a QFT whole", "[fusion][reversal]") {
+  constexpr int n = 25;
+  std::string text = "qubits 25\n", swaps;
+  for (int q = n - 1; q >= 0; --q) {
+    text += "h " + std::to_string(q) + "\n";
+    for (int j = q - 1; j >= 0; --j)
+      text += "cp " + num(0.1 + 0.01 * j) + " " + std::to_string(j) + " " + std::to_string(q) + "\n";
+  }
+  for (int q = 0; q < n / 2; ++q) swaps += "swap " + std::to_string(q) + " " + std::to_string(n - 1 - q) + "\n";
+  const auto c = qsim::parse_circuit(text + swaps), no_swaps = qsim::parse_circuit(text);
+  CHECK(qsim::pass_cost(c, kChains) == qsim::pass_cost(no_swaps, kChains) + 7);
+  CHECK(qsim::pass_cost(c, kBoth) == qsim::pass_cost(no_swaps, kChains) + 1);
+  for (int k : {2, 3, 4, 5, 6}) {
+    const auto with = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kBoth);
+    const auto without = qsim::fuse_circuit(no_swaps, k, qsim::FusionStrategy::Best, kChains);
+    CHECK(qsim::pass_cost(with, kBoth) <= qsim::pass_cost(without, kChains) + 1);
+  }
 }
