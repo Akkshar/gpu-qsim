@@ -1,14 +1,19 @@
 // Greedy order-preserving gate fusion (see include/qsim/fusion.hpp).
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <iterator>
 #include <stdexcept>
+#include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "qsim/fusion.hpp"
+#include "qsim/phase_chain.hpp"
 
 namespace qsim {
 namespace {
@@ -175,6 +180,73 @@ Circuit fuse_commuting(const Circuit& c, int K) {
   return out;
 }
 
+// The cheapest way to cut the op list, in order, into single ops, phase chains and dense blocks of at most K
+// qubits. Dropping the first op of a piece never makes it dearer, so the cost of the ops from i on never
+// rises with i, and only the longest chain and the longest block starting at each op need a look.
+// The backend finds the chains again by itself and takes the longest at each op, so now and then the result
+// costs a fraction of a pass more than planned. fuse_circuit compares what will really run.
+Circuit fuse_around_chains(const Circuit& c, int K) {
+  const std::size_t n = c.ops.size();
+
+  // block_end[i]: how far a block starting at op i reaches. Both ends of the window only move forward.
+  std::vector<std::size_t> block_end(n);
+  std::array<int, kMaxQubits> uses{};
+  std::uint64_t window = 0;
+  auto mask_of = [](const Op& op) {
+    std::uint64_t m = 0;
+    for (int q : qubits_of(op)) m |= std::uint64_t{1} << q;
+    return m;
+  };
+  for (std::size_t i = 0, end = 0; i < n; ++i) {
+    for (; end < n && std::popcount(window | mask_of(c.ops[end])) <= K; ++end) {
+      window |= mask_of(c.ops[end]);
+      for (int q : qubits_of(c.ops[end])) ++uses[static_cast<std::size_t>(q)];
+    }
+    block_end[i] = end;
+    if (end == i) {  // too wide for a block
+      block_end[i] = end = i + 1;
+      continue;
+    }
+    for (int q : qubits_of(c.ops[i]))
+      if (--uses[static_cast<std::size_t>(q)] == 0) window &= ~(std::uint64_t{1} << q);
+  }
+
+  struct Plan {  // for the ops from i on
+    double cost = 0;
+    int launches = 0;
+    std::size_t next = 0;  // where the second piece starts
+    bool dense = false;
+  };
+  std::vector<Plan> best(n + 1);
+  for (std::size_t i = n; i-- > 0;) {
+    auto offer = [&](double cost, std::size_t next, bool dense) {
+      const Plan p{cost + best[next].cost, 1 + best[next].launches, next, dense};
+      if (best[i].next == 0 || std::tie(p.cost, p.launches) < std::tie(best[i].cost, best[i].launches)) best[i] = p;
+    };
+    offer(pass_cost(c.ops[i]), i + 1, false);
+    const PhaseSpan chain = find_phase_span(std::span<const Op>(c.ops).subspan(i), c.num_qubits);
+    if (chain.length > 0) offer(chain.cost, i + chain.length, false);
+    if (block_end[i] > i + 1) offer(1, block_end[i], true);
+  }
+
+  Circuit out;
+  out.num_qubits = c.num_qubits;
+  for (std::size_t i = 0; i < n; i = best[i].next) {
+    if (!best[i].dense) {
+      for (std::size_t j = i; j < best[i].next; ++j) out.ops.push_back(c.ops[j]);
+      continue;
+    }
+    std::vector<const Op*> ops;
+    std::vector<int> qs;
+    for (std::size_t j = i; j < best[i].next; ++j) {
+      ops.push_back(&c.ops[j]);
+      qs = merged(qs, qubits_of(c.ops[j]));
+    }
+    out.ops.push_back(fuse_block(ops, qs));
+  }
+  return out;
+}
+
 }  // namespace
 
 double pass_cost(const Op& op) {
@@ -186,19 +258,27 @@ double pass_cost(const Op& op) {
   return 1.0 / static_cast<double>(std::uint64_t{1} << halvings);
 }
 
-double pass_cost(const Circuit& c) {
+double pass_cost(const Circuit& c, bool chains) {
   double cost = 0;
-  for (const Op& op : c.ops) cost += pass_cost(op);
+  for (std::size_t i = 0; i < c.ops.size();) {
+    PhaseSpan chain;
+    if (chains) chain = find_phase_span(std::span<const Op>(c.ops).subspan(i), c.num_qubits);
+    cost += chain.length > 0 ? chain.cost : pass_cost(c.ops[i]);
+    i += std::max<std::size_t>(chain.length, 1);
+  }
   return cost;
 }
 
-Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy) {
+Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy, bool chains) {
   if (max_qubits < 1 || max_qubits > 6)
     throw std::invalid_argument("fuse_circuit: max_qubits must be 1..6, got " + std::to_string(max_qubits));
   if (strategy == FusionStrategy::Best) {
     Circuit a = fuse_circuit(c, max_qubits, FusionStrategy::Commuting);
     Circuit b = fuse_circuit(c, max_qubits, FusionStrategy::InOrder);
-    return pass_cost(b) < pass_cost(a) ? b : a;
+    if (pass_cost(b, chains) < pass_cost(a, chains)) a = std::move(b);
+    if (!chains) return a;
+    b = fuse_around_chains(c, max_qubits);
+    return pass_cost(b, chains) < pass_cost(a, chains) ? b : a;
   }
   if (strategy == FusionStrategy::Commuting) return fuse_commuting(c, max_qubits);
 

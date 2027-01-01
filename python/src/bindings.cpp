@@ -95,9 +95,10 @@ NB_MODULE(_qsim, m) {
   nb::class_<qsim::Circuit>(m, "CompiledCircuit", "A parsed circuit: qubit count plus a list of ops.")
       .def_ro("num_qubits", &qsim::Circuit::num_qubits)
       .def("__len__", [](const qsim::Circuit& c) { return c.ops.size(); })
-      .def("pass_cost", [](const qsim::Circuit& c) { return qsim::pass_cost(c); },
+      .def("pass_cost", [](const qsim::Circuit& c, bool chains) { return qsim::pass_cost(c, chains); },
+           "chains"_a = false,
            "Estimated full passes over the state: 1 per op, halved by each control, phase-gate target or swap "
-           "on qubits 2 and up.")
+           "on qubits 2 and up. chains=True counts each phase chain once, as the GPU runs it.")
       .def("__repr__", [](const qsim::Circuit& c) {
         return "<CompiledCircuit " + std::to_string(c.num_qubits) + " qubits, " + std::to_string(c.ops.size()) +
                " ops>";
@@ -110,15 +111,16 @@ NB_MODULE(_qsim, m) {
   m.def("load", &qsim::load_circuit, "path"_a, "Load a .qc or OpenQASM 2.0 file (detected by content).");
   m.def(
       "fuse",
-      [](const qsim::Circuit& c, int max_qubits, const std::string& mode) {
+      [](const qsim::Circuit& c, int max_qubits, const std::string& mode, bool chains) {
         qsim::FusionStrategy s = qsim::FusionStrategy::Best;
         if (mode == "commute") s = qsim::FusionStrategy::Commuting;
         else if (mode == "inorder") s = qsim::FusionStrategy::InOrder;
         else if (mode != "best") throw std::invalid_argument("mode must be 'best', 'commute' or 'inorder'");
-        return qsim::fuse_circuit(c, max_qubits, s);
+        return qsim::fuse_circuit(c, max_qubits, s, chains);
       },
-      "circuit"_a, "max_qubits"_a = 5, "mode"_a = "best",
-      "Merge gates into dense blocks of at most max_qubits qubits (exact; fewer passes over the state).");
+      "circuit"_a, "max_qubits"_a = 5, "mode"_a = "best", "chains"_a = false,
+      "Merge gates into dense blocks of at most max_qubits qubits (exact; fewer passes over the state). "
+      "chains=True plans around phase chains: use it for the GPU simulator.");
 
   bind_statevector<qsim::CpuStateVector<float>>(m, "CpuStateVectorF32", "CPU reference simulator, complex64.");
   bind_statevector<qsim::CpuStateVector<double>>(m, "CpuStateVectorF64", "CPU reference simulator, complex128.");

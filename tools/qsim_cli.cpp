@@ -2,13 +2,16 @@
 //
 //   qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]
 //            [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N] [--dump out.bin]
-//            [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N] [--ceiling GBS] [--json out.json]
+//            [--chains on|off] [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N] [--ceiling GBS]
+//            [--json out.json]
 //
 // --shots samples N measurements of all qubits from the final state and prints the counts as
 // bitstrings, qubit n-1 first (Qiskit's order). --dump writes the final state as raw little-endian
 // complex128 (2^n values, real then imaginary), which tests/qiskit_check.py compares against Qiskit.
 // Timing is the median over --reps runs; on the GPU it covers launching every op and waiting for the
 // last one (state reset excluded).
+// --chains off launches every phase gate by itself, instead of each run of them that shares a qubit as one.
+// Chains are for the GPU with --kernel auto; fusion then plans around them.
 // --norm prints the final state's sum of |amp|^2 and --amps single amplitudes, neither of which
 // downloads the state. --json writes the run's settings, timings and any asked-for norm/amps as one
 // JSON object.
@@ -47,12 +50,15 @@ struct Options {
   int reps = 1, shots = 0;
   std::uint64_t seed = 1;
   KernelChoice kernel = KernelChoice::Auto;
+  bool chains = true;  // asked for; see uses_chains
   bool norm = false;
   std::vector<std::uint64_t> amps;
   unsigned max_blocks = 0;  // 0: the backend's default
   double ceiling = 0;       // 0: not given
   const char* json = nullptr;
 };
+
+bool uses_chains(const Options& o) { return o.gpu && o.chains && o.kernel == KernelChoice::Auto; }
 
 // The parts of the JSON report known before the run.
 struct Source {
@@ -70,6 +76,11 @@ template <class T> unsigned blocks_of(const qsim::CpuStateVector<T>&) { return 0
 template <class T> double touched_share(const qsim::CpuStateVector<T>&, const qsim::Op& op) {
   return 1.0 / double(std::uint64_t{1} << op.controls.size());
 }
+template <class T> double touched_share(const qsim::CpuStateVector<T>& sv, const qsim::Circuit& c) {
+  double share = 0;
+  for (const auto& op : c.ops) share += touched_share(sv, op);
+  return share;
+}
 // The percentage is left out unless there is a ceiling to compare with.
 template <class T> double ceiling_of(const qsim::CpuStateVector<T>&, const Options& o) { return o.ceiling; }
 template <class T>
@@ -85,12 +96,16 @@ template <class T> void configure(qsim::CudaStateVector<T>& sv, const Options& o
                              : k == KernelChoice::Direct ? qsim::MultiTargetKernel::Direct
                              : k == KernelChoice::Smem   ? qsim::MultiTargetKernel::DirectShared
                                                          : qsim::MultiTargetKernel::Auto);
+  sv.set_phase_chains(o.chains);
   sv.set_max_blocks(o.max_blocks);
 }
 template <class T> std::string device_of(const qsim::CudaStateVector<T>& sv) { return sv.device_name(); }
 template <class T> unsigned blocks_of(const qsim::CudaStateVector<T>& sv) { return sv.max_blocks(); }
 template <class T> double touched_share(const qsim::CudaStateVector<T>& sv, const qsim::Op& op) {
   return sv.touched_share(op);
+}
+template <class T> double touched_share(const qsim::CudaStateVector<T>& sv, const qsim::Circuit& c) {
+  return sv.touched_share(c);
 }
 template <class T> double ceiling_of(const qsim::CudaStateVector<T>& sv, const Options& o) {
   if (o.ceiling > 0) return o.ceiling;
@@ -104,7 +119,8 @@ std::vector<std::complex<T>> amplitudes(const qsim::CudaStateVector<T>& sv) {
 
 // --profile-ops: run the circuit once more, waiting after every op, and report where the time goes,
 // grouped by op shape (name, targets, controls). Each op's time includes one host-device round trip
-// (~10-20 us), negligible next to the multi-millisecond ops this is meant for.
+// (~10-20 us), negligible next to the multi-millisecond ops this is meant for. Phase chains don't show up
+// here: every op runs by itself.
 template <class SV>
 void profile_ops(SV& sv, const qsim::Circuit& c) {
   using amp_t = typename SV::amp_t;
@@ -220,10 +236,8 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
   std::printf("time   %.3f ms (median of %d, min %.3f, max %.3f)\n", med, o.reps, ms.front(), ms.back());
   // Bytes each op must move: read + write of every amplitude it touches. An op with c controls
   // touches only the 1/2^c of the state where all controls are 1, and the GPU's phase and swap kernels
-  // half of that.
-  double bytes = 0;
-  for (const auto& op : c.ops)
-    bytes += 2.0 * double(sv.size()) * sizeof(amp_t) * touched_share(sv, op);
+  // half of that. A phase chain counts once, for half the state.
+  const double bytes = 2.0 * double(sv.size()) * sizeof(amp_t) * touched_share(sv, c);
   const double gbs = c.ops.empty() ? 0.0 : bytes / (med * 1e-3) / 1e9;
   if (!c.ops.empty()) {
     const double per_op = med / double(c.ops.size());
@@ -254,8 +268,9 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
       << ", \"input_ops\": " << input_ops << ", \"ops\": " << c.ops.size() << ", \"precision\": "
       << (sizeof(amp_t) == 8 ? "\"f32\"" : "\"f64\"") << ", \"backend\": " << (o.gpu ? "\"gpu\"" : "\"cpu\"")
       << ", \"device\": " << json_string(device_of(sv)) << ", \"kernel\": "
-      << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"fuse\": " << src.fuse << ", \"fuse_mode\": "
-      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c))
+      << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"chains\": " << (uses_chains(o) ? "true" : "false")
+      << ", \"fuse\": " << src.fuse << ", \"fuse_mode\": "
+      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c, uses_chains(o)))
       << ", \"fusion_ms\": " << json_number(src.fusion_ms) << ", \"max_blocks\": " << blocks_of(sv)
       << ", \"times_ms\": [";
     for (std::size_t i = 0; i < in_order.size(); ++i) f << (i ? ", " : "") << json_number(in_order[i]);
@@ -290,14 +305,15 @@ int usage() {
   std::fprintf(stderr,
                "usage: qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]\n"
                "                [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N]\n"
-               "                [--dump out.bin] [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N]\n"
-               "                [--ceiling GBS] [--json out.json]\n"
+               "                [--chains on|off] [--dump out.bin] [--profile-ops] [--norm] [--amps i,j,k]\n"
+               "                [--max-blocks N] [--ceiling GBS] [--json out.json]\n"
                "  --gpu        run on the GPU backend (default: CPU reference)\n"
                "  --fuse K     merge gates into dense blocks of at most K qubits (1..6)\n"
                "  --fuse-mode  best (default) | commute | inorder\n"
                "  --kernel     GPU kernel for 2-5 target ops: warp-shuffle, direct, or smem (direct with the\n"
                "               matrix in shared memory); default auto, which also runs phase gates and swaps on\n"
                "               kernels that touch only the amplitudes that change\n"
+               "  --chains     on (default): one GPU launch per run of phase gates that share a qubit\n"
                "  --shots N    sample N measurements of all qubits and print the counts\n"
                "  --profile-ops  also time every op individually, grouped by shape\n"
                "  --norm       print the sum of |amp|^2 of the final state\n"
@@ -349,6 +365,10 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(v, "commute")) fuse_mode = qsim::FusionStrategy::Commuting;
       else if (!std::strcmp(v, "inorder")) fuse_mode = qsim::FusionStrategy::InOrder;
       else return usage();
+    } else if (!std::strcmp(argv[i], "--chains") && has_value) {
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off") return usage();
+      o.chains = v == "on";
     } else if (!std::strcmp(argv[i], "--amps") && has_value) {
       o.amps.clear();
       if (!parse_indices(argv[++i], o.amps)) return usage();
@@ -383,14 +403,14 @@ int main(int argc, char** argv) {
                                                                     : "inorder";
     if (fuse > 0) {
       const auto t0 = std::chrono::steady_clock::now();
-      c = qsim::fuse_circuit(c, fuse, fuse_mode);
+      c = qsim::fuse_circuit(c, fuse, fuse_mode, uses_chains(o));
       const auto t1 = std::chrono::steady_clock::now();
       const char* mode = fuse_mode == qsim::FusionStrategy::Best        ? "best of both"
                          : fuse_mode == qsim::FusionStrategy::Commuting ? "commute"
                                                                          : "inorder";
       src.fusion_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
       std::printf("fusion %zu ops -> %zu ops (blocks of <= %d qubits, %s, cost %.1f passes), %.2f ms on the host\n",
-                  input_ops, c.ops.size(), fuse, mode, qsim::pass_cost(c),
+                  input_ops, c.ops.size(), fuse, mode, qsim::pass_cost(c, uses_chains(o)),
                   src.fusion_ms);
     }
     if (o.gpu) {

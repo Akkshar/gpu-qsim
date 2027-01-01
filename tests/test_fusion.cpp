@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <numeric>
 #include <random>
+#include <cstddef>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "qsim/cuda_statevector.hpp"
 #endif
 #include "qsim/fusion.hpp"
+#include "qsim/phase_chain.hpp"
 
 using qsim::Circuit;
 using qsim::CpuStateVector;
@@ -251,3 +254,101 @@ TEMPLATE_TEST_CASE("GPU runs fused circuits correctly", "[fusion][cuda]", float,
   }
 }
 #endif  // QSIM_HAS_CUDA
+
+// --- Fusion around phase chains ---
+
+namespace {
+
+// Phase-heavy circuits: short ladders on random qubits, with other gates thrown in.
+std::string chain_circuit(int n, int ops, unsigned seed) {
+  std::mt19937 rng(seed);
+  auto qubit = [&] { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  std::string text = "qubits " + std::to_string(n) + "\n";
+  for (int made = 0, shared = qubit(); made < ops; ++made) {
+    if (rng() % 4 == 0) shared = qubit();
+    int other = qubit();
+    while (other == shared) other = qubit();
+    const std::string s = std::to_string(shared), o = std::to_string(other);
+    switch (rng() % 8) {
+      case 0: text += "h " + s + "\n"; break;
+      case 1: text += "swap " + s + " " + o + "\n"; break;
+      case 2: text += "p " + num(0.1 + 0.2 * made) + " " + s + "\n"; break;
+      default: text += "cp " + num(0.3 + 0.2 * made) + " " + (made % 2 ? s + " " + o : o + " " + s) + "\n";
+    }
+  }
+  return text;
+}
+
+// The lowest cost of any way to cut ops[i..] into single ops, phase chains and dense blocks, by trying all.
+double cheapest(const Circuit& c, int K, std::size_t i) {
+  if (i == c.ops.size()) return 0;
+  double best = qsim::pass_cost(c.ops[i]) + cheapest(c, K, i + 1);
+  std::vector<bool> seen(static_cast<std::size_t>(c.num_qubits), false);
+  for (std::size_t j = i; j < c.ops.size(); ++j) {
+    for (int q : c.ops[j].targets) seen[static_cast<std::size_t>(q)] = true;
+    for (int q : c.ops[j].controls) seen[static_cast<std::size_t>(q)] = true;
+    const double rest = cheapest(c, K, j + 1);
+    if (j > i && std::count(seen.begin(), seen.end(), true) <= K) best = std::min(best, 1 + rest);
+    const auto span = qsim::find_phase_span(std::span<const qsim::Op>(c.ops).subspan(i, j + 1 - i), c.num_qubits);
+    if (span.length == j + 1 - i) best = std::min(best, span.cost + rest);
+  }
+  return best;
+}
+
+}  // namespace
+
+TEST_CASE("cost model counts a phase chain once when asked to", "[fusion][chain]") {
+  const auto c = qsim::parse_circuit("qubits 9\nh 6\ncp 0.1 2 6\ncp 0.1 3 6\ncp 0.1 4 6\ncp 0.1 5 6\nh 5\ncp 0.1 2 5\n");
+  CHECK(qsim::pass_cost(c) == 2 + 5 * 0.25);
+  CHECK(qsim::pass_cost(c, true) == 2 + 0.5 + 0.25);
+}
+
+TEST_CASE("fusion around phase chains finds the cheapest cut", "[fusion][chain]") {
+  // The backend takes the longest chain at each op, not always the one the plan had in mind.
+  int missed = 0;
+  for (unsigned seed = 1; seed <= 40; ++seed) {
+    const auto c = qsim::parse_circuit(chain_circuit(7, 9, seed));
+    for (int k : {1, 2, 3, 5}) {
+      INFO("seed " << seed << ", K " << k);
+      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, true);
+      const double over = qsim::pass_cost(f, true) - cheapest(c, k, 0);
+      CHECK(over <= 0.25);
+      if (over > 0) ++missed;
+    }
+  }
+  CHECK(missed <= 2);  // of 160
+}
+
+TEST_CASE("fusion around phase chains is exact and never costs more", "[fusion][chain]") {
+  for (unsigned seed = 1; seed <= 12; ++seed) {
+    const auto c = qsim::parse_circuit(seed % 3 ? chain_circuit(9, 80, seed) : circuit_text(9, 80, seed));
+    CpuStateVector<double> ref(9);
+    ref.run(c);
+    for (int k = 1; k <= 6; ++k) {
+      INFO("seed " << seed << ", K " << k);
+      const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, true);
+      CpuStateVector<double> got(9);
+      got.run(f);
+      CHECK(max_diff(got.amps(), ref.amps()) < 1e-12);
+      CHECK(qsim::pass_cost(f, true) <= qsim::pass_cost(c, true));
+      CHECK(qsim::pass_cost(f, true) <= qsim::pass_cost(qsim::fuse_circuit(c, k), true));
+      for (const auto& op : f.ops)
+        if (op.name == "fused") CHECK(op.arity() <= k);
+    }
+  }
+}
+
+TEST_CASE("fusion keeps the ladders of a QFT whole when the backend runs chains", "[fusion][chain]") {
+  constexpr int n = 25;
+  std::string text = "qubits 25\n";
+  for (int q = n - 1; q >= 0; --q) {
+    text += "h " + std::to_string(q) + "\n";
+    for (int j = q - 1; j >= 0; --j)
+      text += "cp " + num(0.1 + 0.01 * j) + " " + std::to_string(j) + " " + std::to_string(q) + "\n";
+  }
+  const auto c = qsim::parse_circuit(text);
+  CHECK(qsim::pass_cost(c, true) == 25 + 23 * 0.5 + 1);  // h, the ladders of qubits 24..2, one cp on 0 and 1
+  // At worst, 20 h and 20 ladders stay as they are and the last five qubits share a block.
+  CHECK(qsim::pass_cost(qsim::fuse_circuit(c, 5, qsim::FusionStrategy::Best, true), true) <= 20 + 20 * 0.5 + 1);
+  CHECK(qsim::pass_cost(qsim::fuse_circuit(c, 5)) > 60);  // without chains
+}

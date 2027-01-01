@@ -24,6 +24,7 @@
 #include "qsim/bits.hpp"
 #include "qsim/cuda_statevector.hpp"
 #include "qsim/gpu_runtime.hpp"  // CUDA, or HIP under the same names; after Thrust
+#include "qsim/phase_chain.hpp"
 #include "qsim/random.hpp"
 
 namespace qsim {
@@ -94,6 +95,32 @@ __global__ void apply_phase(cplx<T>* __restrict__ a, std::uint64_t groups, Fixed
   GRID_STRIDE(g, groups) {
     const std::uint64_t i = group_base(g, f);
     a[i] = cmul(phase, a[i]);
+  }
+}
+
+// A whole run of phase gates that share one qubit (see phase_chain.hpp), in one pass over half the state.
+// f holds only the shared qubit, in ctrl_mask too, so group_base returns the index to multiply, as in
+// apply_phase. Its factor is the product, over the active tables c, of table[c][bits 7c..7c+6 of the index].
+template <class T>
+struct PhaseChain {
+  cplx<T> table[kChainTables][kChainEntries];  // 10 KB in double
+  std::uint32_t active;                        // bit c set: table c is needed
+};
+
+template <class T>
+__global__ void apply_phase_chain(cplx<T>* __restrict__ a, std::uint64_t groups, FixedBits f,
+                                  const __grid_constant__ PhaseChain<T> chain) {
+  GRID_STRIDE(g, groups) {
+    const std::uint64_t i = group_base(g, f);
+    cplx<T> factor{T(1), T(0)};
+#pragma unroll
+    for (int c = 0; c < kChainTables; ++c) {
+      if (chain.active & (1u << c)) {
+        const auto entry = (i >> (c * kChainBits)) & (kChainEntries - 1);
+        factor = cmul(factor, chain.table[c][entry]);
+      }
+    }
+    a[i] = cmul(factor, a[i]);
   }
 }
 
@@ -342,7 +369,42 @@ void CudaStateVector<T>::run(const Circuit& c) {
   if (c.num_qubits != n_)
     throw std::invalid_argument("circuit has " + std::to_string(c.num_qubits) + " qubits, state has " +
                                 std::to_string(n_));
-  for (const Op& op : c.ops) apply(op);
+  for (std::size_t i = 0; i < c.ops.size();) {
+    const PhaseRun chain = next_chain(c, i);
+    if (chain.length > 0) {
+      apply_chain(chain);
+      i += chain.length;
+    } else {
+      apply(c.ops[i++]);
+    }
+  }
+}
+
+template <class T>
+PhaseRun CudaStateVector<T>::next_chain(const Circuit& c, std::size_t i) const {
+  if (!phase_chains_ || mt_kernel_ != MultiTargetKernel::Auto) return {};
+  return find_phase_run(std::span<const Op>(c.ops).subspan(i), n_);
+}
+
+template <class T>
+void CudaStateVector<T>::apply_chain(const PhaseRun& run) {
+  FixedBits f{};
+  f.count = 1;
+  f.pos[0] = run.shared;
+  f.ctrl_mask = std::uint64_t{1} << run.shared;
+
+  PhaseChain<T> chain{};
+  for (int c = 0; c < kChainTables; ++c)
+    for (int v = 0; v < kChainEntries; ++v) {
+      const cdouble x = run.table[static_cast<std::size_t>(c)][static_cast<std::size_t>(v)];
+      chain.table[c][v] = {T(x.real()), T(x.imag())};
+    }
+  chain.active = run.active;
+
+  const std::uint64_t groups = size() / 2;
+  (void)cudaGetLastError();  // as in apply()
+  apply_phase_chain<T><<<grid_for(groups, grid_cap_), kBlock>>>(static_cast<cplx<T>*>(d_amps_), groups, f, chain);
+  QSIM_CUDA(cudaGetLastError());
 }
 
 template <class T>
@@ -377,6 +439,17 @@ double CudaStateVector<T>::touched_share(const Op& op) const {
   validate_op(op, n_);
   const double controlled = 1.0 / double(std::uint64_t{1} << op.controls.size());
   return use_reduced(op) ? controlled / 2 : controlled;
+}
+
+template <class T>
+double CudaStateVector<T>::touched_share(const Circuit& c) const {
+  double share = 0;
+  for (std::size_t i = 0; i < c.ops.size();) {
+    const PhaseRun chain = next_chain(c, i);
+    share += chain.length > 0 ? 0.5 : touched_share(c.ops[i]);
+    i += std::max<std::size_t>(chain.length, 1);
+  }
+  return share;
 }
 
 template <class T>
