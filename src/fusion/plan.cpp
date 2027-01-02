@@ -78,7 +78,9 @@ Plan plan_runs(std::span<const Op> ops, int num_qubits, RunKernels runs, int den
       const Step& rest = best[i + length];
       const double total = cost + rest.cost;
       const std::size_t launches = 1 + rest.launches;
-      if (here.launches == 0 || total < here.cost || (total == here.cost && launches < here.launches))
+      // Sums of the same costs in another order differ by rounding. That's still a tie: take fewer launches.
+      constexpr double kTie = 1e-12;
+      if (here.launches == 0 || total < here.cost - kTie || (total <= here.cost + kTie && launches < here.launches))
         here = {total, launches, {kind, i, length}};
     };
     offer(PieceKind::Single, 1, pass_cost(ops[i], runs.slow_doubles));

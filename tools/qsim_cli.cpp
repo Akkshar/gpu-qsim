@@ -16,7 +16,8 @@
 // --diagonal off for runs of diagonal gates, and --tiles off for runs of 1-target gates on ten qubits.
 // --norm prints the final state's sum of |amp|^2, --amps single amplitudes and --expect the expectation
 // value of a Pauli string; none of them downloads the state. Give --expect once per string. --json writes
-// the run's settings, timings and any asked-for norm/amps/expectation values as one JSON object.
+// the run's settings, timings and any asked-for norm/amps/expectation values as one JSON object. In it,
+// launches and pass_cost are the GPU's plan (plan.hpp), and sample_ms and expect_ms are medians over --reps.
 
 #include <algorithm>
 #include <charconv>
@@ -36,6 +37,7 @@
 #include "qsim/circuit.hpp"
 #include "qsim/cpu_statevector.hpp"
 #include "qsim/fusion.hpp"
+#include "qsim/plan.hpp"
 #ifdef QSIM_HAS_CUDA
 #include "qsim/cuda_statevector.hpp"
 #endif
@@ -183,10 +185,10 @@ void profile_ops(SV& sv, const qsim::Circuit& c) {
   }
 }
 
-template <class SV>
-void print_counts(const SV& sv, int n, int shots, std::uint64_t seed) {
+void print_counts(const std::vector<std::uint64_t>& samples, int n, std::uint64_t seed) {
+  const int shots = static_cast<int>(samples.size());
   std::map<std::uint64_t, int> counts;
-  for (std::uint64_t x : sv.sample(shots, seed)) ++counts[x];
+  for (std::uint64_t x : samples) ++counts[x];
   std::vector<std::pair<std::uint64_t, int>> rows(counts.begin(), counts.end());
   std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
     return a.second != b.second ? a.second > b.second : a.first < b.first;
@@ -224,6 +226,19 @@ std::string json_number(double x) {
   char buf[40];
   std::snprintf(buf, sizeof buf, "%.17g", x);
   return buf;
+}
+
+// Calls f `reps` times and gives the median time in ms.
+template <class F>
+double median_ms(int reps, F f) {
+  std::vector<double> ms;
+  for (int r = 0; r < reps; ++r) {
+    const auto t0 = std::chrono::steady_clock::now();
+    f();
+    ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  }
+  std::sort(ms.begin(), ms.end());
+  return ms[ms.size() / 2];
 }
 
 template <class SV>
@@ -278,25 +293,32 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
   }
 
   std::vector<double> expectation;
-  if (!paulis.empty()) expectation = sv.expectation(std::span<const qsim::PauliString>(paulis));
+  double expect_ms = 0, sample_ms = 0;
+  if (!paulis.empty())
+    expect_ms = median_ms(o.reps, [&] { expectation = sv.expectation(std::span<const qsim::PauliString>(paulis)); });
   for (std::size_t i = 0; i < expectation.size(); ++i)
     std::printf("expect %s = %.17g\n", o.expect[i].c_str(), expectation[i]);
 
+  std::vector<std::uint64_t> samples;
+  if (o.shots > 0) sample_ms = median_ms(o.reps, [&] { samples = sv.sample(o.shots, o.seed); });
+
   if (o.json) {
     const qsim::RunKernels runs = run_kernels(o);
+    const qsim::Plan plan = qsim::plan_runs(c.ops, c.num_qubits, runs);
     const auto flag = [](bool on) { return on ? "true" : "false"; };
     std::ofstream f(o.json, std::ios::binary);
     const std::u8string name = std::filesystem::path(src.path).filename().u8string();  // no directory
     static constexpr const char* kKernels[] = {"auto", "shuffle", "direct", "smem"};
     f << "{\"circuit\": " << json_string({name.begin(), name.end()}) << ", \"qubits\": " << c.num_qubits
-      << ", \"input_ops\": " << input_ops << ", \"ops\": " << c.ops.size() << ", \"precision\": "
+      << ", \"input_ops\": " << input_ops << ", \"ops\": " << c.ops.size()
+      << ", \"launches\": " << plan.pieces.size() << ", \"precision\": "
       << (sizeof(amp_t) == 8 ? "\"f32\"" : "\"f64\"") << ", \"backend\": " << (o.gpu ? "\"gpu\"" : "\"cpu\"")
       << ", \"device\": " << json_string(device_of(sv)) << ", \"kernel\": "
       << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"chains\": " << flag(runs.chains)
       << ", \"reversal\": " << flag(runs.reversal) << ", \"diagonal\": " << flag(runs.diagonal)
       << ", \"tiles\": " << flag(runs.tiles)
       << ", \"fuse\": " << src.fuse << ", \"fuse_mode\": "
-      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c, runs))
+      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(plan.cost)
       << ", \"fusion_ms\": " << json_number(src.fusion_ms) << ", \"max_blocks\": " << blocks_of(sv)
       << ", \"times_ms\": [";
     for (std::size_t i = 0; i < in_order.size(); ++i) f << (i ? ", " : "") << json_number(in_order[i]);
@@ -309,8 +331,9 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
           << ", \"im\": " << json_number(amps[i].imag()) << "}";
       f << "]";
     }
+    if (o.shots > 0) f << ", \"sample_ms\": " << json_number(sample_ms);
     if (!expectation.empty()) {
-      f << ", \"expectation\": [";
+      f << ", \"expect_ms\": " << json_number(expect_ms) << ", \"expectation\": [";
       for (std::size_t i = 0; i < expectation.size(); ++i)
         f << (i ? ", " : "") << "{\"pauli\": " << json_string(o.expect[i]) << ", \"value\": "
           << json_number(expectation[i]) << "}";
@@ -330,7 +353,7 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
     }
     if (!f) throw std::runtime_error(std::string("failed writing ") + o.dump);
   }
-  if (o.shots > 0) print_counts(sv, c.num_qubits, o.shots, o.seed);
+  if (o.shots > 0) print_counts(samples, c.num_qubits, o.seed);
   if (o.prof) profile_ops(sv, c);
 }
 

@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOTS: list[dict] = []  # every gpu_snapshot() of this process; write_results() saves them
 GENERIC_NAMES = {"root", "ubuntu", "user", "localhost"}  # image defaults: nothing private in them
 ID_LINE = re.compile(r"^[\s\-]*[A-Za-z_ ]*(serial|uuid|unique[_ ]id|fru[_ ]id)[A-Za-z_ ]*:", re.IGNORECASE)
+RUNS = ("chains", "reversal", "diagonal", "tiles")  # qsim_cli's switches for runs of ops in one launch
 PATH_ARGS = ("exe", "exe_b", "baseline_python", "json", "out")
 _provenance: dict | None = None
 
@@ -276,6 +277,14 @@ def run_cli(exe: Path, circuit: Path, flags: list[str]) -> dict:
     if amps:
         result["amps"] = [[int(i), _float(re_), _float(im)] for i, re_, im in amps]
     return result
+
+
+def only_run(kind: str) -> list[str]:
+    """qsim_cli's flags for only this kind of run, or none of them: ""."""
+    return [x for r in RUNS for x in (f"--{r}", "on" if r == kind else "off")]
+
+
+NO_RUNS = only_run("")  # every op is a launch of its own
 
 
 def median(times: list[float]) -> float:

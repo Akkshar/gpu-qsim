@@ -6,14 +6,14 @@
 #
 #   --out DIR     results directory (default bench/results/mi300x-<UTC time>). Give the same one again
 #                 to resume: stages that finished there are skipped.
-#   --stage a,b   only these of: env,build,correct,bandwidth,untuned,large,kernels (run in that order)
+#   --stage a,b   only these of: env,build,correct,bandwidth,costs,untuned,large,kernels (run in that order)
 #   --smoke       tiny sizes, to rehearse the script (for example in AMD's emulator); not measurements
 #   --exe PATH    use this qsim_cli and skip the build; qsim_tests and bwprobe are taken from beside it
 #
 # It installs nothing with apt and never shuts the machine down.
 set -euo pipefail
 
-ALL_STAGES="env build correct bandwidth untuned large kernels"
+ALL_STAGES="env build correct bandwidth costs untuned large kernels"
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -87,6 +87,8 @@ fi
 if [ "$SMOKE" = 1 ]; then
   CHECK_ARGS=(--circuits 5 --max-qubits 8)
   BW_QUBITS=(14 15 16)
+  COST_ARGS=(--qubits 12 --seconds 0)
+  RUNS_ARGS=(--qubits 10 --circuits qaoa --fuse 0 --reps 1 --rounds 1)
   SWEEP_ARGS=(--qubits 12 --targets "0,11" --count 4 --reps 1)
   AB_ARGS=(--qubits 12 --targets "0,11" --count 4 --reps 1 --rounds 2)
   FUSION_ARGS=(--qubits 10 --reps 1)
@@ -96,6 +98,8 @@ if [ "$SMOKE" = 1 ]; then
 else
   CHECK_ARGS=(--circuits 200)
   BW_QUBITS=(28 30 32)
+  COST_ARGS=(--qubits 30)
+  RUNS_ARGS=(--qubits 30 --circuits qft,layered,qaoa --fuse 0,5 --reps 3 --rounds 5)
   SWEEP_ARGS=(--qubits 30)
   AB_ARGS=(--qubits 30 --targets "0,3,8,15,22,29" --reps 3 --rounds 10)
   FUSION_ARGS=(--qubits 30)
@@ -244,6 +248,19 @@ ceiling_args() { # sets CEILING from the bandwidth stage, if it has run
   if [ -f "$OUT/ceiling.txt" ]; then
     CEILING=(--ceiling "$(cat "$OUT/ceiling.txt")")
   fi
+}
+
+stage_costs() { # are the planner's costs right on this GPU, and do the runs it plans pay off?
+  local precision kind name
+  for precision in f32 f64; do
+    name=costs_$precision
+    run "$name" python3 bench/run_costs.py --exe "$EXE" "${COST_ARGS[@]}" --precision "$precision" --json "$OUT/$name.json"
+    for kind in runs tiles diagonal; do
+      name=ab_${precision}_$kind
+      run "$name" python3 bench/fusion_bench.py --exe "$EXE" "${RUNS_ARGS[@]}" --precision "$precision" \
+        --ab on,off --ab-what "$kind" --json "$OUT/$name.json"
+    done
+  done
 }
 
 stage_untuned() {
