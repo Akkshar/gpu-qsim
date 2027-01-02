@@ -1,5 +1,6 @@
 #include "qsim/cpu_statevector.hpp"
 
+#include <bit>
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -263,6 +264,27 @@ int CpuStateVector<T>::measure(int qubit, std::mt19937_64& rng) {
   }
 
   return outcome;
+}
+
+// The definition, term by term: the sum over j of conj(a[j ^ x_mask]) * phase(j) * a[j].
+template <class T>
+double CpuStateVector<T>::expectation(const PauliString& p) const {
+  if ((p.x_mask | p.z_mask) >= size()) throw std::invalid_argument("CpuStateVector::expectation: qubit out of range");
+  constexpr cdouble kPowersOfI[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+  const cdouble ys = kPowersOfI[std::popcount(p.x_mask & p.z_mask) % 4];
+  cdouble sum = 0;
+  for (std::uint64_t j = 0; j < size(); ++j) {
+    const cdouble term = std::conj(cdouble(amps_[j ^ p.x_mask])) * cdouble(amps_[j]);
+    sum += std::popcount(j & p.z_mask) % 2 ? -term : term;
+  }
+  return (ys * sum).real();
+}
+
+template <class T>
+std::vector<double> CpuStateVector<T>::expectation(std::span<const PauliString> strings) const {
+  std::vector<double> result;
+  for (const PauliString& p : strings) result.push_back(expectation(p));
+  return result;
 }
 
 template class CpuStateVector<float>;

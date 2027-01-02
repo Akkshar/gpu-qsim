@@ -3,7 +3,7 @@
 //   qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]
 //            [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N] [--dump out.bin]
 //            [--chains on|off] [--profile-ops] [--norm] [--amps i,j,k] [--max-blocks N] [--ceiling GBS]
-//            [--json out.json] [--reversal on|off]
+//            [--json out.json] [--reversal on|off] [--diagonal on|off] [--tiles on|off] [--expect "Z0 Z1"]
 //
 // --shots samples N measurements of all qubits from the final state and prints the counts as
 // bitstrings, qubit n-1 first (Qiskit's order). --dump writes the final state as raw little-endian
@@ -12,10 +12,11 @@
 // last one (state reset excluded).
 // --chains off launches every phase gate by itself, instead of each run of them that shares a qubit as one.
 // Chains are for the GPU with --kernel auto; fusion then plans around them.
-// --reversal off does the same for swaps that together reverse all the qubits, as at the end of a QFT.
-// --norm prints the final state's sum of |amp|^2 and --amps single amplitudes, neither of which
-// downloads the state. --json writes the run's settings, timings and any asked-for norm/amps as one
-// JSON object.
+// --reversal off does the same for swaps that together reverse all the qubits, as at the end of a QFT,
+// --diagonal off for runs of diagonal gates, and --tiles off for runs of 1-target gates on ten qubits.
+// --norm prints the final state's sum of |amp|^2, --amps single amplitudes and --expect the expectation
+// value of a Pauli string; none of them downloads the state. Give --expect once per string. --json writes
+// the run's settings, timings and any asked-for norm/amps/expectation values as one JSON object.
 
 #include <algorithm>
 #include <charconv>
@@ -51,18 +52,25 @@ struct Options {
   int reps = 1, shots = 0;
   std::uint64_t seed = 1;
   KernelChoice kernel = KernelChoice::Auto;
-  bool chains = true;  // asked for; see uses_chains
+  bool chains = true;  // asked for; see run_kernels
   bool reversal = true;  // the same
+  bool diagonal = true;
+  bool tiles = true;
+  bool slow_doubles = false;  // see qsim::RunKernels; only set for --gpu --f64
   bool norm = false;
   std::vector<std::uint64_t> amps;
+  std::vector<std::string> expect;  // Pauli strings, as typed
   unsigned max_blocks = 0;  // 0: the backend's default
   double ceiling = 0;       // 0: not given
   const char* json = nullptr;
 };
 
-bool uses_chains(const Options& o) { return o.gpu && o.chains && o.kernel == KernelChoice::Auto; }
-bool uses_reversal(const Options& o) { return o.gpu && o.reversal && o.kernel == KernelChoice::Auto; }
-qsim::RunKernels run_kernels(const Options& o) { return {.chains = uses_chains(o), .reversal = uses_reversal(o)}; }
+// What the run will use of them: only the GPU has these kernels, and only --kernel auto picks them.
+qsim::RunKernels run_kernels(const Options& o) {
+  if (!o.gpu || o.kernel != KernelChoice::Auto) return {};
+  return {.chains = o.chains, .reversal = o.reversal, .diagonal = o.diagonal, .tiles = o.tiles,
+          .slow_doubles = o.slow_doubles};
+}
 
 // The parts of the JSON report known before the run.
 struct Source {
@@ -102,6 +110,8 @@ template <class T> void configure(qsim::CudaStateVector<T>& sv, const Options& o
                                                          : qsim::MultiTargetKernel::Auto);
   sv.set_phase_chains(o.chains);
   sv.set_reversal(o.reversal);
+  sv.set_diagonal_runs(o.diagonal);
+  sv.set_tiles(o.tiles);
   sv.set_max_blocks(o.max_blocks);
 }
 template <class T> std::string device_of(const qsim::CudaStateVector<T>& sv) { return sv.device_name(); }
@@ -124,8 +134,8 @@ std::vector<std::complex<T>> amplitudes(const qsim::CudaStateVector<T>& sv) {
 
 // --profile-ops: run the circuit once more, waiting after every op, and report where the time goes,
 // grouped by op shape (name, targets, controls). Each op's time includes one host-device round trip
-// (~10-20 us), negligible next to the multi-millisecond ops this is meant for. Phase chains and
-// reversals don't show up here: every op runs by itself.
+// (~10-20 us), negligible next to the multi-millisecond ops this is meant for. Runs that
+// share a launch don't show up here: every op runs by itself.
 template <class SV>
 void profile_ops(SV& sv, const qsim::Circuit& c) {
   using amp_t = typename SV::amp_t;
@@ -220,6 +230,8 @@ template <class SV>
 void run(const qsim::Circuit& c, const Options& o, const Source& src) {
   const std::size_t input_ops = src.input_ops;
   using amp_t = typename SV::amp_t;
+  std::vector<qsim::PauliString> paulis;  // parsed first, so that a typing mistake doesn't cost a run
+  for (const std::string& text : o.expect) paulis.push_back(qsim::parse_pauli(text, c.num_qubits));
   SV sv(c.num_qubits);
   configure(sv, o);
   std::vector<double> ms;
@@ -265,7 +277,14 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
     std::printf("amp %llu %.17g %.17g\n", static_cast<unsigned long long>(i), amps.back().real(), amps.back().imag());
   }
 
+  std::vector<double> expectation;
+  if (!paulis.empty()) expectation = sv.expectation(std::span<const qsim::PauliString>(paulis));
+  for (std::size_t i = 0; i < expectation.size(); ++i)
+    std::printf("expect %s = %.17g\n", o.expect[i].c_str(), expectation[i]);
+
   if (o.json) {
+    const qsim::RunKernels runs = run_kernels(o);
+    const auto flag = [](bool on) { return on ? "true" : "false"; };
     std::ofstream f(o.json, std::ios::binary);
     const std::u8string name = std::filesystem::path(src.path).filename().u8string();  // no directory
     static constexpr const char* kKernels[] = {"auto", "shuffle", "direct", "smem"};
@@ -273,10 +292,11 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
       << ", \"input_ops\": " << input_ops << ", \"ops\": " << c.ops.size() << ", \"precision\": "
       << (sizeof(amp_t) == 8 ? "\"f32\"" : "\"f64\"") << ", \"backend\": " << (o.gpu ? "\"gpu\"" : "\"cpu\"")
       << ", \"device\": " << json_string(device_of(sv)) << ", \"kernel\": "
-      << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"chains\": " << (uses_chains(o) ? "true" : "false")
-      << ", \"reversal\": " << (uses_reversal(o) ? "true" : "false")
+      << json_string(kKernels[static_cast<int>(o.kernel)]) << ", \"chains\": " << flag(runs.chains)
+      << ", \"reversal\": " << flag(runs.reversal) << ", \"diagonal\": " << flag(runs.diagonal)
+      << ", \"tiles\": " << flag(runs.tiles)
       << ", \"fuse\": " << src.fuse << ", \"fuse_mode\": "
-      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c, run_kernels(o)))
+      << json_string(src.fuse_mode) << ", \"pass_cost\": " << json_number(qsim::pass_cost(c, runs))
       << ", \"fusion_ms\": " << json_number(src.fusion_ms) << ", \"max_blocks\": " << blocks_of(sv)
       << ", \"times_ms\": [";
     for (std::size_t i = 0; i < in_order.size(); ++i) f << (i ? ", " : "") << json_number(in_order[i]);
@@ -287,6 +307,13 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
       for (std::size_t i = 0; i < amps.size(); ++i)
         f << (i ? ", " : "") << "{\"index\": " << o.amps[i] << ", \"re\": " << json_number(amps[i].real())
           << ", \"im\": " << json_number(amps[i].imag()) << "}";
+      f << "]";
+    }
+    if (!expectation.empty()) {
+      f << ", \"expectation\": [";
+      for (std::size_t i = 0; i < expectation.size(); ++i)
+        f << (i ? ", " : "") << "{\"pauli\": " << json_string(o.expect[i]) << ", \"value\": "
+          << json_number(expectation[i]) << "}";
       f << "]";
     }
     f << "}\n";
@@ -307,12 +334,22 @@ void run(const qsim::Circuit& c, const Options& o, const Source& src) {
   if (o.prof) profile_ops(sv, c);
 }
 
+// The setting behind an on|off option, or nullptr.
+bool* switch_of(Options& o, const std::string& name) {
+  if (name == "--chains") return &o.chains;
+  if (name == "--reversal") return &o.reversal;
+  if (name == "--diagonal") return &o.diagonal;
+  if (name == "--tiles") return &o.tiles;
+  return nullptr;
+}
+
 int usage() {
   std::fprintf(stderr,
                "usage: qsim_cli <circuit.qc|circuit.qasm> [--gpu] [--f32 | --f64] [--fuse K] [--fuse-mode M]\n"
                "                [--kernel auto|shuffle|direct|smem] [--shots N] [--seed S] [--reps N]\n"
                "                [--chains on|off] [--dump out.bin] [--profile-ops] [--norm] [--amps i,j,k]\n"
                "                [--max-blocks N] [--ceiling GBS] [--json out.json] [--reversal on|off]\n"
+               "                [--diagonal on|off] [--tiles on|off] [--expect \"Z0 Z1\"]\n"
                "  --gpu        run on the GPU backend (default: CPU reference)\n"
                "  --fuse K     merge gates into dense blocks of at most K qubits (1..6)\n"
                "  --fuse-mode  best (default) | commute | inorder\n"
@@ -321,10 +358,13 @@ int usage() {
                "               kernels that touch only the amplitudes that change\n"
                "  --chains     on (default): one GPU launch per run of phase gates that share a qubit\n"
                "  --reversal   on (default): one GPU launch for swaps that together reverse all the qubits\n"
+               "  --diagonal   on (default): one GPU launch per run of diagonal gates\n"
+               "  --tiles      on (default): one GPU launch per run of 1-target gates on ten qubits\n"
                "  --shots N    sample N measurements of all qubits and print the counts\n"
                "  --profile-ops  also time every op individually, grouped by shape\n"
                "  --norm       print the sum of |amp|^2 of the final state\n"
                "  --amps LIST  print the amplitudes at these indices, comma separated\n"
+               "  --expect P   print the expectation value of a Pauli string such as \"X0 Y2 Z5\" (can be repeated)\n"
                "  --max-blocks N  cap the GPU blocks per kernel launch (0 = default)\n"
                "  --ceiling GBS   bandwidth to quote a percentage of (default 358 with CUDA, none with HIP)\n"
                "  --json FILE  write the settings and results as one JSON object\n");
@@ -372,17 +412,15 @@ int main(int argc, char** argv) {
       else if (!std::strcmp(v, "commute")) fuse_mode = qsim::FusionStrategy::Commuting;
       else if (!std::strcmp(v, "inorder")) fuse_mode = qsim::FusionStrategy::InOrder;
       else return usage();
-    } else if (!std::strcmp(argv[i], "--chains") && has_value) {
+    } else if (bool* on = switch_of(o, argv[i]); on && has_value) {
       const std::string v = argv[++i];
       if (v != "on" && v != "off") return usage();
-      o.chains = v == "on";
-    } else if (!std::strcmp(argv[i], "--reversal") && has_value) {
-      const std::string v = argv[++i];
-      if (v != "on" && v != "off") return usage();
-      o.reversal = v == "on";
+      *on = v == "on";
     } else if (!std::strcmp(argv[i], "--amps") && has_value) {
       o.amps.clear();
       if (!parse_indices(argv[++i], o.amps)) return usage();
+    } else if (!std::strcmp(argv[i], "--expect") && has_value) {
+      o.expect.emplace_back(argv[++i]);
     } else if (!std::strcmp(argv[i], "--max-blocks") && has_value) {
       if (!parse_number(argv[++i], o.max_blocks)) return usage();
     } else if (!std::strcmp(argv[i], "--ceiling") && has_value) {
@@ -408,6 +446,9 @@ int main(int argc, char** argv) {
   try {
     qsim::Circuit c = qsim::load_circuit(path);
     const std::size_t input_ops = c.ops.size();
+#ifdef QSIM_HAS_CUDA
+    if (o.gpu && !f32) o.slow_doubles = qsim::CudaStateVector<double>::slow_doubles();
+#endif
     Source src{path, input_ops, fuse > 0 ? fuse : 0};
     src.fuse_mode = fuse_mode == qsim::FusionStrategy::Best        ? "best"
                     : fuse_mode == qsim::FusionStrategy::Commuting ? "commute"

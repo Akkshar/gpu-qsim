@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "qsim/fusion.hpp"
-#include "qsim/phase_chain.hpp"
-#include "qsim/reversal.hpp"
+#include "qsim/plan.hpp"
+#include "scan.hpp"
 
 namespace qsim {
 namespace {
@@ -106,7 +106,8 @@ void emit_block(Circuit& out, const std::vector<const Op*>& ops, const std::vect
 // Gates on disjoint qubits commute, so letting unrelated blocks stay open while others grow is exact.
 // Invariant: for every qubit, the blocks that touch it are emitted in input order (a block is only
 // closed when a later gate on one of its qubits can't join it, and that gate's block is emitted after).
-Circuit fuse_commuting(const Circuit& c, int K) {
+// With reorder_only, it puts the gates of each block next to each other and multiplies nothing.
+Circuit fuse_commuting(const Circuit& c, int K, bool reorder_only = false) {
   struct Block {
     std::vector<int> qs;          // sorted
     std::vector<std::size_t> ops; // indices into c.ops, ascending
@@ -121,7 +122,8 @@ Circuit fuse_commuting(const Circuit& c, int K) {
     Block& blk = blocks[static_cast<std::size_t>(b)];
     std::vector<const Op*> ops;
     for (std::size_t i : blk.ops) ops.push_back(&c.ops[i]);
-    emit_block(out, ops, blk.qs);
+    if (!reorder_only) emit_block(out, ops, blk.qs);
+    else for (const Op* op : ops) out.ops.push_back(*op);
     for (int q : blk.qs) owner[static_cast<std::size_t>(q)] = -1;
     blk.open = false;
   };
@@ -181,122 +183,66 @@ Circuit fuse_commuting(const Circuit& c, int K) {
   return out;
 }
 
-// The cheapest way to cut the op list, in order, into single ops, phase chains, reversals and dense blocks of
-// at most K qubits. Dropping the first op of a chain or block never makes it dearer, so only the longest of
-// each starting at an op need a look. A reversal is different: without its first swap it is no reversal. So
-// blocks that stop just before one are tried too.
-// The backend finds the chains again by itself and takes the longest at each op, so now and then the result
-// costs a fraction of a pass more than planned. fuse_circuit compares what will really run.
+// The circuit with the dense pieces of the cheapest plan multiplied out.
 Circuit fuse_around_runs(const Circuit& c, int K, RunKernels runs) {
-  const std::size_t n = c.ops.size();
-  const auto from = [&](std::size_t i) { return std::span<const Op>(c.ops).subspan(i); };
-
-  // block_end[i]: how far a block starting at op i reaches. Both ends of the window only move forward.
-  std::vector<std::size_t> block_end(n);
-  std::array<int, kMaxQubits> uses{};
-  std::uint64_t window = 0;
-  auto mask_of = [](const Op& op) {
-    std::uint64_t m = 0;
-    for (int q : qubits_of(op)) m |= std::uint64_t{1} << q;
-    return m;
-  };
-  for (std::size_t i = 0, end = 0; i < n; ++i) {
-    for (; end < n && std::popcount(window | mask_of(c.ops[end])) <= K; ++end) {
-      window |= mask_of(c.ops[end]);
-      for (int q : qubits_of(c.ops[end])) ++uses[static_cast<std::size_t>(q)];
-    }
-    block_end[i] = end;
-    if (end == i) {  // too wide for a block
-      block_end[i] = end = i + 1;
-      continue;
-    }
-    for (int q : qubits_of(c.ops[i]))
-      if (--uses[static_cast<std::size_t>(q)] == 0) window &= ~(std::uint64_t{1} << q);
-  }
-
-  struct Plan {  // for the ops from i on
-    double cost = 0;
-    int launches = 0;
-    std::size_t next = 0;  // where the second piece starts
-    bool dense = false;
-  };
-  std::vector<Plan> best(n + 1);
-  std::vector<std::size_t> reversals;  // where one starts, the last first
-  for (std::size_t i = n; i-- > 0;) {
-    auto offer = [&](double cost, std::size_t next, bool dense) {
-      const Plan p{cost + best[next].cost, 1 + best[next].launches, next, dense};
-      if (best[i].next == 0 || std::tie(p.cost, p.launches) < std::tie(best[i].cost, best[i].launches)) best[i] = p;
-    };
-    offer(pass_cost(c.ops[i]), i + 1, false);
-    PhaseSpan chain;
-    if (runs.chains) chain = find_phase_span(from(i), c.num_qubits);
-    if (chain.length > 0) offer(chain.cost, i + chain.length, false);
-    if (block_end[i] > i + 1) offer(1, block_end[i], true);
-    for (auto r = reversals.rbegin(); r != reversals.rend() && *r < block_end[i]; ++r)
-      if (*r > i + 1) offer(1, *r, true);
-    const std::size_t swaps = runs.reversal ? find_reversal(from(i), c.num_qubits) : 0;
-    if (swaps > 0) {
-      offer(kReversalCost, i + swaps, false);
-      reversals.push_back(i);
-    }
-  }
-
   Circuit out;
   out.num_qubits = c.num_qubits;
-  for (std::size_t i = 0; i < n; i = best[i].next) {
-    if (!best[i].dense) {
-      for (std::size_t j = i; j < best[i].next; ++j) out.ops.push_back(c.ops[j]);
-      continue;
-    }
+  for (const Piece& p : plan_runs(c.ops, c.num_qubits, runs, K).pieces) {
     std::vector<const Op*> ops;
     std::vector<int> qs;
-    for (std::size_t j = i; j < best[i].next; ++j) {
+    for (std::size_t j = p.first; j < p.first + p.length; ++j) {
       ops.push_back(&c.ops[j]);
-      qs = merged(qs, qubits_of(c.ops[j]));
+      if (p.kind == PieceKind::Dense) qs = merged(qs, qubits_of(c.ops[j]));
     }
-    out.ops.push_back(fuse_block(ops, qs));
+    if (p.kind == PieceKind::Dense) out.ops.push_back(fuse_block(ops, qs));
+    else for (const Op* op : ops) out.ops.push_back(*op);
   }
   return out;
 }
 
 }  // namespace
 
-double pass_cost(const Op& op) {
+double dense_cost(std::size_t targets, bool slow_doubles) {
+  // Measured at 25 qubits on an RTX 3070 Ti Laptop (BENCH.md).
+  constexpr double kSlow[] = {1, 1, 1.4, 2.75, 5.5, 9.4, 32.5};
+  return slow_doubles && targets < std::size(kSlow) ? kSlow[targets] : 1;
+}
+
+double pass_cost(const Op& op, bool slow_doubles) {
   constexpr int kSectorQubits = 2;  // a 32-byte sector holds 2^2 f32 amplitudes
   auto high = [](int q) { return q >= kSectorQubits; };
   auto halvings = std::count_if(op.controls.begin(), op.controls.end(), high);
   if (is_phase(op) && high(op.targets[0])) ++halvings;
   if (is_swap(op) && high(op.targets[0]) && high(op.targets[1])) ++halvings;
-  return 1.0 / static_cast<double>(std::uint64_t{1} << halvings);
+  const double share = 1.0 / static_cast<double>(std::uint64_t{1} << halvings);
+  return is_swap(op) ? share : share * dense_cost(op.targets.size(), slow_doubles);
 }
 
-double pass_cost(const Circuit& c, RunKernels runs) {
-  double cost = 0;
-  for (std::size_t i = 0; i < c.ops.size();) {
-    const auto rest = std::span<const Op>(c.ops).subspan(i);
-    if (const std::size_t swaps = runs.reversal ? find_reversal(rest, c.num_qubits) : 0; swaps > 0) {
-      cost += kReversalCost;
-      i += swaps;
-      continue;
-    }
-    PhaseSpan chain;
-    if (runs.chains) chain = find_phase_span(rest, c.num_qubits);
-    cost += chain.length > 0 ? chain.cost : pass_cost(c.ops[i]);
-    i += std::max<std::size_t>(chain.length, 1);
-  }
-  return cost;
+double pass_cost(const Circuit& c, RunKernels runs) { return pass_cost(c.ops, c.num_qubits, runs); }
+
+double pass_cost(std::span<const Op> ops, int num_qubits, RunKernels runs) {
+  return plan_runs(ops, num_qubits, runs).cost;
 }
 
 Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy, RunKernels runs) {
   if (max_qubits < 1 || max_qubits > 6)
     throw std::invalid_argument("fuse_circuit: max_qubits must be 1..6, got " + std::to_string(max_qubits));
   if (strategy == FusionStrategy::Best) {
-    Circuit a = fuse_circuit(c, max_qubits, FusionStrategy::Commuting);
-    Circuit b = fuse_circuit(c, max_qubits, FusionStrategy::InOrder);
-    if (pass_cost(b, runs) < pass_cost(a, runs)) a = std::move(b);
-    if (!runs.chains && !runs.reversal) return a;
-    b = fuse_around_runs(c, max_qubits, runs);
-    return pass_cost(b, runs) < pass_cost(a, runs) ? b : a;
+    Circuit best = fuse_commuting(c, max_qubits);
+    double lowest = pass_cost(best, runs);
+    auto offer = [&](Circuit other) {
+      const double cost = pass_cost(other, runs);
+      if (cost < lowest) best = std::move(other), lowest = cost;
+    };
+    offer(fuse_circuit(c, max_qubits, FusionStrategy::InOrder));
+    if (!runs.chains && !runs.reversal && !runs.diagonal && !runs.tiles && !runs.slow_doubles) return best;
+    // The cheapest cut of the ops in several orders. Smaller blocks are only worth a look if they cost less.
+    offer(fuse_around_runs(c, max_qubits, runs));
+    for (int k = runs.slow_doubles ? 2 : max_qubits; k <= max_qubits; ++k)
+      offer(fuse_around_runs(fuse_commuting(c, k, true), max_qubits, runs));
+    if (runs.tiles && c.num_qubits >= kTileQubits)
+      offer(fuse_around_runs({c.num_qubits, order_for_tiles(c.ops, c.num_qubits)}, max_qubits, runs));
+    return best;
   }
   if (strategy == FusionStrategy::Commuting) return fuse_commuting(c, max_qubits);
 

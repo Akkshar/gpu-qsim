@@ -37,8 +37,9 @@ Method, caveats and the full optimisation log (including what didn't work) are i
 
 ## What's in it
 
-- **CUDA backend**: one kernel launch per op, per run of phase gates that share a qubit, or per full qubit
-  reversal, every kernel measured against the memory-bandwidth floor. 1-qubit gates and dense 2–4-qubit
+- **CUDA backend**: one kernel launch per op, or per run of ops that one pass over the state can do (phase
+  gates that share a qubit, diagonal gates, gates on the same ten qubits, a full qubit reversal), every
+  kernel measured against the memory-bandwidth floor. 1-qubit gates and dense 2–4-qubit
   blocks run at 95–100% of the measured 358 GB/s at most target positions. 5-qubit blocks reach 82–98% on
   higher qubits but only about half on the lowest ones, and average about 62% in the layered circuit.
   Without fusion it is within 2% of cuStateVec at 24–28 qubits.
@@ -47,10 +48,10 @@ Method, caveats and the full optimisation log (including what didn't work) are i
   the default keeps whichever needs fewer passes. 2.0–6.6× faster than per-gate application at 28 qubits.
 - **CPU reference simulator**: simple, single-threaded, the ground truth the GPU is tested against.
 - **Inputs**: OpenQASM 2.0 (qelib1 gates, parameter expressions, register broadcasting) and a small
-  line-based `.qc` format. **Outputs**: final state, probabilities, sampled counts, single-qubit
-  measurement.
+  line-based `.qc` format. **Outputs**: final state, probabilities, sampled counts, expectation
+  values of Pauli strings, single-qubit measurement.
 - **Python bindings** (nanobind) with NumPy output.
-- **Tests**: 67 Catch2 cases plus a Qiskit cross-checker that runs thousands of random circuits
+- **Tests**: 175 Catch2 cases plus a Qiskit cross-checker that runs thousands of random circuits
   (CPU and GPU, f32 and f64, fused and unfused, `.qc` and Qiskit's own QASM export) and compares every
   amplitude: worst error 3e-15 in double precision, 3e-7 in single.
 
@@ -78,6 +79,7 @@ see [docs/dev-notes/HIP.md](docs/dev-notes/HIP.md) for the steps and what has be
 .\build\Release\qsim_cli.exe examples\bell.qasm --shots 1000 --seed 7
 .\build\Release\qsim_cli.exe examples\qft4.qasm --gpu --f32 --fuse 5 --reps 3
 .\build\Release\qsim_cli.exe circuit.qasm --gpu --profile-ops      # time per op shape
+.\build\Release\qsim_cli.exe examples\bell.qasm --expect "X0 X1" --expect "Z0 Z1"   # expectation values
 ```
 
 ```
@@ -95,6 +97,7 @@ import qsim
 c = qsim.Circuit(3).h(0).cx(0, 1).cx(1, 2)
 qsim.statevector(c)                     # NumPy complex64 array, Qiskit qubit order
 qsim.sample_counts(c, shots=1000)       # {'000': 482, '111': 518}
+qsim.expectation(c, "Z0 Z1")            # 1.0; a list of strings gives a list, all from one run
 
 c = qsim.Circuit.from_qasm(open("examples/qft4.qasm").read())
 qsim.statevector(c, device="cpu", precision="f64", fuse_qubits=0)
@@ -119,20 +122,27 @@ The same function drives the CPU reference and every CUDA kernel.
 | `apply_1t` | 1 target | one thread per amplitude pair, 2×2 matrix in kernel arguments |
 | `apply_phase` | `z`, `s`, `t`, `p`, `cz`, `cp`, ... | only amplitudes whose target bit is 1 change, so the rest are never loaded |
 | `apply_phase_chain` | runs of `cp`, `cz`, `p`, ... that share a qubit | one pass over half the state for the whole run; each amplitude's factor comes from up to five 128-entry tables, one per 7 index bits |
+| `apply_diagonal` | runs of diagonal gates on any qubits, also written `cx`, `rz`, `cx` | one pass; each factor comes from up to six overlapping 128-entry tables and a list of up to 16 pairs that share no table |
+| `apply_tile` | runs of 1-target gates on the same ten qubits, any controls | each block loads 2¹⁰ amplitudes into shared memory, applies up to 64 gates there and writes them back: one pass for all |
 | `apply_swap` | `swap`, `cswap` | only members 01 and 10 of each group trade places, no arithmetic |
 | `apply_reversal` | swaps that together reverse all the qubits, as at the end of a QFT | one pass for all of them: each block trades two 16×16 tiles through shared memory, so loads and stores stay coalesced |
 | `apply_kt_fixed<T,K>` | 2–4 targets | K is a template parameter, so loops unroll and the group stays in registers; matrix in the argument block (`__grid_constant__`, constant-cache broadcast) |
 | `apply_kt_smem<T,5>` | 5 targets | matrix too big for the constant cache: copied to shared memory, inner loop unrolled only (full unrolling spilled 7.5 KB/thread) |
 | `apply_kt_shfl<T,K>` | targets packed in the lowest qubits | one lane per amplitude, group members exchange values with warp shuffles, so loads stay coalesced |
 | `apply_kt` | 6 targets | generic fallback |
+| `block_sums_kernel` | sampling | sums of \|amplitude\|² over 4,096 neighbours each, so drawing a few shots reads the state once and then only the blocks that were hit |
+| `pauli_kernel`, `z_strings_kernel` | expectation values | one read-only pass per Pauli string, or per up to eight strings of only Z |
 
 **Fusion** (`src/fusion/fuse.cpp`). Each op costs one pass over the 2–4 GB state whatever its size,
 so dense 5-qubit blocks are almost free compared with doing their gates one by one. Controlled gates,
 phase gates and swaps cost only part of a pass, so a block whose gates add up to less than one pass is
-left unfused. On the GPU, fusion also plans around runs of phase gates that share a qubit, such as the
-ladders of a QFT (half a pass for a whole run), and around the swaps that close one (one pass for all).
-Together they took a 25-qubit QFT from 122 to 48 ms. Fusion is exact: it multiplies the gates' matrices on
-the host in double precision.
+left unfused. Fusion is exact: it multiplies the gates' matrices on the host in double precision.
+
+**Runs** (`src/fusion/plan.cpp`). Most passes don't need a matrix product at all: one kernel launch can do a
+whole ladder of phase gates, a layer of ZZ couplings, or any gates on the same ten qubits. `plan_runs` cuts a
+circuit into such runs, dense blocks and single gates at the lowest total of their measured costs, and the GPU
+backend runs the same plan. It took a 25-qubit QFT from 48 to 23 ms and QAOA from 46 to 22 ms. Each kind of run
+can be switched off (`--chains`, `--reversal`, `--diagonal`, `--tiles`).
 
 ## What didn't work (details in [BENCH.md](BENCH.md))
 

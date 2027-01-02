@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "qsim/circuit.hpp"
+#include "qsim/pauli.hpp"
 
 namespace qsim {
 
@@ -34,6 +35,9 @@ class CpuStateVector {
   std::vector<double> probabilities() const;        // |amp_i|^2 for every basis state i
   std::vector<std::uint64_t> sample(int shots, std::uint64_t seed) const;  // leaves state unchanged
   int measure(int qubit, std::mt19937_64& rng);     // 0 or 1; collapses and renormalises
+
+  double expectation(const PauliString& p) const;   // <psi|P|psi>; the state isn't normalised first
+  std::vector<double> expectation(std::span<const PauliString> strings) const;  // one value per string
 
  private:
   int n_;
