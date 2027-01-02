@@ -123,8 +123,8 @@ NB_MODULE(_qsim, m) {
            },
            "chains"_a = false, "reversal"_a = false, "diagonal"_a = false, "tiles"_a = false,
            "slow_doubles"_a = false,
-           "Estimated full passes over the state: 1 per op, halved by each control, phase-gate target or swap "
-           "on qubits 2 and up. The flags count runs of ops that the GPU does in one launch, if that is "
+           "Estimated full passes over the state: 1 per op (32 with 6 targets), halved by each control, "
+           "phase-gate target or swap on qubits 2 and up. The flags count runs of ops that the GPU does in one launch, if that is "
            "cheaper: phase chains, the swaps that reverse all the qubits, diagonal gates, and 1-target gates "
            "on ten qubits. For the values a simulator object uses, pass **sv.run_kernels().")
       .def("__repr__", [](const qsim::Circuit& c) {

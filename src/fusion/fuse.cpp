@@ -205,7 +205,8 @@ Circuit fuse_around_runs(const Circuit& c, int K, RunKernels runs) {
 double dense_cost(std::size_t targets, bool slow_doubles) {
   // Measured at 25 qubits on an RTX 3070 Ti Laptop (BENCH.md).
   constexpr double kSlow[] = {1, 1, 1.4, 2.75, 5.5, 9.4, 32.5};
-  return slow_doubles && targets < std::size(kSlow) ? kSlow[targets] : 1;
+  if (slow_doubles && targets < std::size(kSlow)) return kSlow[targets];
+  return targets <= kOnePassTargets ? 1 : 32;  // six targets have only the generic kernel, apply_kt
 }
 
 double pass_cost(const Op& op, bool slow_doubles) {
@@ -235,10 +236,13 @@ Circuit fuse_circuit(const Circuit& c, int max_qubits, FusionStrategy strategy, 
       if (cost < lowest) best = std::move(other), lowest = cost;
     };
     offer(fuse_circuit(c, max_qubits, FusionStrategy::InOrder));
-    if (!runs.chains && !runs.reversal && !runs.diagonal && !runs.tiles && !runs.slow_doubles) return best;
+    if (!runs.chains && !runs.reversal && !runs.diagonal && !runs.tiles && !runs.slow_doubles) {
+      if (max_qubits > kOnePassTargets) offer(fuse_circuit(c, kOnePassTargets));
+      return best;
+    }
     // The cheapest cut of the ops in several orders. Smaller blocks are only worth a look if they cost less.
     offer(fuse_around_runs(c, max_qubits, runs));
-    for (int k = runs.slow_doubles ? 2 : max_qubits; k <= max_qubits; ++k)
+    for (int k = runs.slow_doubles ? 2 : std::min(max_qubits, kOnePassTargets); k <= max_qubits; ++k)
       offer(fuse_around_runs(fuse_commuting(c, k, true), max_qubits, runs));
     if (runs.tiles && c.num_qubits >= kTileQubits)
       offer(fuse_around_runs({c.num_qubits, order_for_tiles(c.ops, c.num_qubits)}, max_qubits, runs));

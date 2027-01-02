@@ -27,6 +27,42 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-02 — What 6-target blocks and far pairs really cost in f32
+
+**Setup:** RTX 3070 Ti Laptop on AC, 25 qubits, f32. One pass takes 1.48 ms. The planner had two f32 costs wrong.
+
+**1. Dense blocks of 6 targets.** The planner counted one pass. They take 32 (47.9 ms), because 6 targets still use
+the generic `apply_kt` kernel. So `--fuse 6` made circuits much slower than `--fuse 5`. Now they count as 32, and
+with K = 6 the planner also tries blocks of 5. It makes a block of 6 only where that replaces more than 32 passes.
+
+**2. Pairs of qubits that share no table in a diagonal run.** The planner counted 0.01 of a pass for each. Short
+bursts with the core clock at 1,500 MHz or more, medians of 2 to 5, in passes:
+
+| Tables, pairs | 5, 0 | 5, 4 | 5, 8 | 5, 12 | 5, 16 | 4, 16 | 3, 8 | 3, 16 | 2, 16 | 1, 16 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| measured | 1.06 | 1.04 | 1.18 | 1.34 | 1.50 | 1.38 | 1.08 | 1.41 | 1.45 | 1.23 |
+| planner before | 1.00 | 1.04 | 1.08 | 1.12 | 1.16 | 1.16 | 1.08 | 1.16 | 1.16 | 1.16 |
+| planner now | 1.00 | 1.02 | 1.18 | 1.34 | 1.50 | 1.46 | 1.10 | 1.42 | 1.38 | 1.34 |
+
+- The kernel waits for memory until there are about nine tables and pairs, and after that each costs 0.04 of a
+  pass: `max(1, 0.66 + 0.04 * (tables + pairs))`.
+- Pairs without any table are still counted too high: 16 of them take 1.03 passes, the planner says 1.30.
+
+**Result:** main and this version alternating, 3 rounds, medians. Only circuits whose plan changed, and one check:
+
+| Circuit | before | now |
+|---|---|---|
+| layered, K = 6 | 976 ms | **50 ms** |
+| QAOA on a random graph of degree 3, K = 6 | 558 ms | **49 ms** |
+| QFT, K = 6 | 78 ms | **26 ms** |
+| `rz`, random `cz` and some `h`, no fusion | 40.2 ms | **38.5 ms** |
+| the same, K = 5 | 29.5 ms | 29.7 ms |
+
+- At K = 5, the default in Python, the plans of all six circuits tried kept their number of ops and launches. So this fixes
+  K = 6 and hardly changes anything else. The f64 plans are the same as before.
+- Not modelled: a block on exactly the lowest 5 qubits takes 2 to 3 passes in f32, not 1.
+- A real kernel for 6 targets would do twice the arithmetic of K = 5. Until there is one, K = 6 has no advantage.
+
 ## 2027-01-02 — Tiles, diagonal runs, sampling by blocks, Pauli expectation values
 
 **Setup:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), 25 qubits unless noted. One pass over the state takes

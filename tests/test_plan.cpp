@@ -71,7 +71,8 @@ double cost_of(PieceKind kind, std::span<const Op> ops, int n, qsim::RunKernels 
       const auto run = qsim::find_diagonal_run(ops, n);
       if (!runs.diagonal || run.length != ops.size()) return -1;
       const double pairs = static_cast<double>(run.pairs.size());
-      return runs.slow_doubles ? std::max(1.0, 0.3 + 0.42 * std::popcount(run.active) + 0.35 * pairs) : 1 + 0.01 * pairs;
+      const int tables = std::popcount(run.active);
+      return std::max(1.0, runs.slow_doubles ? 0.3 + 0.42 * tables + 0.35 * pairs : 0.66 + 0.04 * (tables + pairs));
     }
     case PieceKind::Tile: {
       const auto run = qsim::find_tile_run(ops, n);
@@ -165,6 +166,47 @@ TEST_CASE("The planner takes one launch when two cost the same", "[plan]") {
   const auto c = qsim::parse_circuit(text);
   const qsim::RunKernels tiles{.tiles = true};
   CHECK(qsim::plan_runs(c.ops, c.num_qubits, tiles).pieces.size() == 1);
+}
+
+TEST_CASE("Tables and listed pairs of a diagonal run cost something past the first few", "[plan]") {
+  // rz on 25 qubits fills five tables. The cz are on qubits that share no table.
+  auto cost = [](int pairs) {
+    std::string text = "qubits 25\n";
+    for (int q = 0; q < 25; ++q) text += "rz 0.3 " + std::to_string(q) + "\n";
+    for (int i = 0; i < pairs; ++i) text += "cz " + std::to_string(i % 6) + " " + std::to_string(24 - i) + "\n";
+    const auto c = qsim::parse_circuit(text);
+    const auto plan = qsim::plan_runs(c.ops, c.num_qubits, {.diagonal = true});
+    REQUIRE(plan.pieces.size() == 1);
+    return plan.cost;
+  };
+  CHECK(cost(0) == 1);
+  CHECK(std::abs(cost(4) - 1.02) < 1e-9);
+  CHECK(std::abs(cost(16) - 1.50) < 1e-9);
+}
+
+TEST_CASE("Blocks of six qubits are only made where they pay", "[plan][fusion]") {
+  auto sixes = [](const qsim::Circuit& c) {
+    return std::count_if(c.ops.begin(), c.ops.end(), [](const Op& op) { return op.name == "fused" && op.arity() == 6; });
+  };
+  auto layers = [](int n, int count) {
+    std::string text = "qubits " + std::to_string(n) + "\n";
+    for (int i = 0; i < count; ++i)
+      for (int q = 0; q < n; ++q)
+        text += "u3 0.3 0.2 0.1 " + std::to_string(q) + "\ncx " + std::to_string(q) + " " + std::to_string((q + 1) % n) + "\n";
+    return qsim::parse_circuit(text);
+  };
+  // Without tiles, or 40 layers on 6 qubits would be a few tiles.
+  for (const auto runs : {qsim::RunKernels{}, qsim::RunKernels{.chains = true, .reversal = true, .diagonal = true}}) {
+    INFO("runs " << runs.chains);
+    const auto wide = layers(9, 4), deep = layers(6, 40);
+    const auto five = qsim::fuse_circuit(wide, 5, qsim::FusionStrategy::Best, runs);
+    const auto six = qsim::fuse_circuit(wide, 6, qsim::FusionStrategy::Best, runs);
+    CHECK(sixes(six) == 0);
+    CHECK(qsim::pass_cost(six, runs) <= qsim::pass_cost(five, runs));
+    const auto one = qsim::fuse_circuit(deep, 6, qsim::FusionStrategy::Best, runs);
+    CHECK(sixes(one) == 1);
+    CHECK(one.ops.size() == 1);
+  }
 }
 
 TEST_CASE("Slow doubles make large dense blocks a bad deal", "[plan][fusion]") {
