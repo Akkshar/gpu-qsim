@@ -440,6 +440,8 @@ void check_chain(int n, const std::string& gates, unsigned max_blocks = 0) {
   ref.run(c);
   CudaStateVector<T> gpu(n);
   gpu.set_phase_chains(true);
+  gpu.set_diagonal_runs(false);
+  gpu.set_tiles(false);
   gpu.set_max_blocks(max_blocks);
   REQUIRE(gpu.touched_share(c) == 0.5);
   gpu.upload(start);
@@ -505,6 +507,8 @@ TEST_CASE("GPU phase chains are on by default and can be turned off", "[cuda][ch
   const auto c = qsim::parse_circuit(qft(10));
   CudaStateVector<float> gpu(10);
   gpu.set_reversal(false);
+  gpu.set_diagonal_runs(false);
+  gpu.set_tiles(false);
   // 10 h, 5 swaps, a chain for each of qubits 9..2, and the one cp gate left on qubit 1.
   CHECK(gpu.touched_share(c) == 10 + 5 * 0.5 + 8 * 0.5 + 0.25);
   gpu.set_phase_chains(false);
@@ -588,6 +592,7 @@ TEST_CASE("GPU qubit reversal is on by default and can be turned off", "[cuda][r
   CudaStateVector<float> gpu(10);
   CHECK(gpu.touched_share(c) == 1.0 - 32.0 / 1024.0);  // 32 indices read the same both ways
   gpu.set_reversal(false);
+  gpu.set_tiles(false);  // a swap is three flips to a tile
   CHECK(gpu.touched_share(c) == 5 * 0.5);
   gpu.set_reversal(true);
   gpu.set_multi_target_kernel(qsim::MultiTargetKernel::Direct);  // matrix kernels for everything

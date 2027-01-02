@@ -51,12 +51,16 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # ---- core library: circuit IR + parsers + CPU reference simulator + fusion ----
 add_library(qsim_core STATIC
   src/io/circuit_io.cpp
+  src/io/pauli.cpp
   src/io/qasm.cpp
   src/cpu/gates.cpp
   src/cpu/statevector.cpp
+  src/fusion/diagonal.cpp
   src/fusion/fuse.cpp
   src/fusion/phase_chain.cpp
-  src/fusion/reversal.cpp)
+  src/fusion/plan.cpp
+  src/fusion/reversal.cpp
+  src/fusion/tile.cpp)
 target_include_directories(qsim_core PUBLIC include)
 if(MSVC)
   target_compile_options(qsim_core PRIVATE /W4 /permissive- /utf-8)
@@ -141,9 +145,15 @@ if(QSIM_BUILD_TESTS)
     tests/test_statevector.cpp
     tests/test_fusion.cpp
     tests/test_phase_chain.cpp
-    tests/test_reversal.cpp)
+    tests/test_reversal.cpp
+    tests/test_pauli.cpp
+    tests/test_plan.cpp
+    tests/test_diagonal.cpp
+    tests/test_tile.cpp)
   if(QSIM_ENABLE_CUDA OR QSIM_ENABLE_HIP)
-    target_sources(qsim_tests PRIVATE tests/test_cuda.cpp)  # [cuda] tests need a GPU
+    target_sources(qsim_tests PRIVATE  # [cuda] tests need a GPU
+      tests/test_cuda.cpp
+      tests/test_block_sums.cpp)
   endif()
   target_link_libraries(qsim_tests PRIVATE qsim_core ${QSIM_GPU_LIB} Catch2::Catch2WithMain)
 

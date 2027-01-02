@@ -312,19 +312,14 @@ TEST_CASE("cost model counts a phase chain once when asked to", "[fusion][chain]
 }
 
 TEST_CASE("fusion around phase chains finds the cheapest cut", "[fusion][chain]") {
-  // The backend takes the longest chain at each op, not always the one the plan had in mind.
-  int missed = 0;
   for (unsigned seed = 1; seed <= 40; ++seed) {
     const auto c = qsim::parse_circuit(chain_circuit(7, 9, seed));
     for (int k : {1, 2, 3, 5}) {
       INFO("seed " << seed << ", K " << k);
       const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kChains);
-      const double over = qsim::pass_cost(f, kChains) - cheapest(c, k, 0, kChains);
-      CHECK(over <= 0.25);
-      if (over > 0) ++missed;
+      CHECK(qsim::pass_cost(f, kChains) <= cheapest(c, k, 0, kChains) + 1e-9);
     }
   }
-  CHECK(missed <= 2);  // of 160
 }
 
 TEST_CASE("fusion around phase chains is exact and never costs more", "[fusion][chain]") {
@@ -373,7 +368,7 @@ TEST_CASE("fusion around qubit reversals finds the cheapest cut and stays exact"
     for (int k : {1, 2, 3, 4}) {
       INFO("seed " << seed << ", K " << k);
       const auto f = qsim::fuse_circuit(c, k, qsim::FusionStrategy::Best, kBoth);
-      CHECK(qsim::pass_cost(f, kBoth) <= cheapest(c, k, 0, kBoth) + 0.25);
+      CHECK(qsim::pass_cost(f, kBoth) <= cheapest(c, k, 0, kBoth) + 1e-9);
       CpuStateVector<double> got(5);
       got.run(f);
       CHECK(max_diff(got.amps(), ref.amps()) < 1e-12);

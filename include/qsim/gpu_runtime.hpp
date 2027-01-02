@@ -64,6 +64,11 @@ template <class T>
 __device__ inline T __shfl_sync(unsigned /*mask*/, T v, int lane, int width) {
   return __shfl(v, lane, width);
 }
+// The same for __shfl_down_sync, for sums over the 32 lanes of a warp.
+template <class T>
+__device__ inline T __shfl_down_sync(unsigned /*mask*/, T v, unsigned delta, int width = 32) {
+  return __shfl_down(v, delta, width);
+}
 }  // namespace qsim
 #endif
 

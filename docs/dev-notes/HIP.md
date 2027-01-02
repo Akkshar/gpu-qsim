@@ -49,7 +49,7 @@ cmake --build build/Release -j
 things needed more than a rename:
 
 - **`__shfl_sync(0xffffffff, ...)`**: HIP's version rejects a 32-bit mask, because a wave has 64 lanes. The
-  header supplies one that calls `__shfl`. Our shuffles stay inside groups of at most 32 lanes, so a
+  header supplies one that calls `__shfl`, and the same for `__shfl_down_sync`. Our shuffles stay inside groups of at most 32 lanes, so a
   64-lane wave just holds twice as many groups.
 - **`__grid_constant__`** doesn't exist in HIP and is defined as nothing.
 - **`cuda::std::plus`** becomes `thrust::plus`.
@@ -82,7 +82,8 @@ These are leads for a later tuning step, not measurements. The register numbers 
    units, which makes 9,728 blocks. Whether 32 is right for a compute unit is unknown.
 4. **Large kernel arguments.** The k = 5 operator is 8.9 KB (f32) or 17 KB (f64), passed by value. The
    emulator accepts it and the compiler doesn't copy it to scratch memory. What it costs per launch on
-   hardware is unknown.
+   hardware is unknown. The tables of `apply_phase_chain` (5 KB in f32, 10 KB in
+   f64) and `apply_diagonal` (7 and 13 KB) and the gate list of `apply_tile` (4 and 6 KB) go the same way.
 5. **k = 6 uses scratch memory** (528 bytes per thread in f32, 1,040 in f64), like local memory on NVIDIA.
 6. **Double precision is worth using.** A GeForce runs FP64 at 1/64 of FP32 speed; an MI300X is built for it.
 7. **The ceiling from the laptop.** `qsim_cli` and `bench/gpu_sweep.py` compare with a GeForce's 358 GB/s.
@@ -170,6 +171,11 @@ f64. So it costs 2^(k-1) flop per byte in f32 and 2^(k-2) in f64. AMD's
 | 6 | 32 | 16 | arithmetic, just |
 
 So every block up to k = 5 should be limited by memory, not arithmetic.
+
+The planner (`src/fusion/plan.cpp`) chooses between tiles, diagonal runs and dense blocks by costs measured on an
+RTX 3070 Ti. On another GPU the results stay right, but the cuts may not be the cheapest. Its f64 costs are off
+under HIP (`slow_doubles` is false), since the MI300X runs f64 at half the f32 speed. Check with
+`qsim_cli --tiles on|off` and `--diagonal on|off` before trusting the defaults there.
 
 ## Comparisons worth running
 

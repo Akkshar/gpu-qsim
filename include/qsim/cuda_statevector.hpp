@@ -17,6 +17,10 @@
 #include <vector>
 
 #include "qsim/circuit.hpp"
+#include "qsim/diagonal.hpp"
+#include "qsim/fusion.hpp"
+#include "qsim/pauli.hpp"
+#include "qsim/tile.hpp"
 
 namespace qsim {
 
@@ -49,6 +53,8 @@ class CudaStateVector {
   void reset();                // back to |0...0>
   void run(const Circuit& c);  // queue every op in order, some runs of ops in one launch (see below)
   void apply(const Op& op);    // up to 6 targets, any controls
+  void apply(const DiagonalRun& run);  // one launch, whatever it costs; run() decides where it pays
+  void apply(const TileRun& run);      // the same
   void synchronize() const;    // wait for queued work
   void set_multi_target_kernel(MultiTargetKernel k) { mt_kernel_ = k; }
   // Whether run() applies a run of phase gates that share a qubit with one kernel (phase_chain.hpp). Needs
@@ -57,6 +63,16 @@ class CudaStateVector {
   // Whether run() applies swaps that together reverse all the qubits with one kernel (reversal.hpp). Needs
   // MultiTargetKernel::Auto. On by default; off is for comparisons.
   void set_reversal(bool on) { reversal_ = on; }
+  // Whether run() applies a run of diagonal gates with one kernel (diagonal.hpp). Needs
+  // MultiTargetKernel::Auto. On by default; off is for comparisons.
+  void set_diagonal_runs(bool on) { diagonal_runs_ = on; }
+  // Whether run() applies a run of 1-target gates tile by tile with one kernel (tile.hpp). Needs
+  // MultiTargetKernel::Auto. On by default; off is for comparisons.
+  void set_tiles(bool on) { tiles_ = on; }
+  // The runs that run() uses as it is set now. It cuts the circuit with plan_runs (plan.hpp); give fuse_circuit
+  // the same value to fuse around them.
+  RunKernels run_kernels() const;
+  static bool slow_doubles();  // for RunKernels: T is double, and this GPU is at least 16x slower in double
   // Caps the blocks per launch (0 = default): lets a small test make the grid-stride loops wrap; also for tuning.
   void set_max_blocks(unsigned blocks) { grid_cap_ = blocks ? blocks : default_cap_; }
   unsigned max_blocks() const { return grid_cap_; }  // the cap in force
@@ -70,23 +86,37 @@ class CudaStateVector {
   void upload(std::span<const amp_t> amps);
 
   double norm_squared() const;
+  // Sums of |amp|^2 over 2^kSumQubits neighbours each: entry b covers indices b * 2^kSumQubits onwards. One
+  // read-only pass. Needs at least kSumQubits qubits.
+  static constexpr int kSumQubits = 12;
+  std::vector<double> block_sums() const;
+  // Whether sample() may find each shot's block with block_sums() and scan only the blocks that were hit. It
+  // does so when there are no more shots than blocks: with more, one scan over the state is faster. The shots
+  // are the same either way. On by default; off is for comparisons.
+  void set_block_sums(bool on) { block_sums_ = on; }
   // Both work in chunks of 2^chunk_qubits amplitudes, to need at most 8 bytes x chunk of extra GPU memory.
   std::vector<double> probabilities(int chunk_qubits = 26) const;
   std::vector<std::uint64_t> sample(int shots, std::uint64_t seed, int chunk_qubits = 26) const;  // state unchanged
   int measure(int qubit, std::mt19937_64& rng);  // 0 or 1; collapses and renormalises
 
+  // <psi|P|psi> for each string; the state isn't changed, or normalised first. Strings of only Z share a pass.
+  std::vector<double> expectation(std::span<const PauliString> strings) const;
+
  private:
   bool use_shuffle(const Op& op) const;
   bool use_reduced(const Op& op) const;
-  PhaseRun next_chain(const Circuit& c, std::size_t i) const;  // the chain at c.ops[i]; length 0: none
   void apply_chain(const PhaseRun& run);
-  std::size_t next_reversal(const Circuit& c, std::size_t i) const;  // ops in the reversal at c.ops[i]; 0: none
   void reverse_qubits();
+  std::vector<std::uint64_t> sample_blocks(int shots, std::uint64_t seed, int chunk_qubits) const;
 
   int n_;
   MultiTargetKernel mt_kernel_ = MultiTargetKernel::Auto;
   bool phase_chains_ = true;
   bool reversal_ = true;
+  bool diagonal_runs_ = true;
+  bool tiles_ = true;
+  bool block_sums_ = true;
+  bool slow_doubles_ = false;  // slow_doubles(), asked once
   unsigned grid_cap_ = 0;   // max blocks per launch (grid-stride loops cover the rest)
   unsigned default_cap_ = 0;
   void* d_amps_ = nullptr;  // 2^n complex<T>

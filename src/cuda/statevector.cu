@@ -10,11 +10,13 @@
 #include <thrust/device_vector.h>
 #include <thrust/execution_policy.h>
 #include <thrust/iterator/counting_iterator.h>
+#include <thrust/scan.h>
 #include <thrust/transform.h>
 #include <thrust/transform_reduce.h>
 #include <thrust/transform_scan.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -23,10 +25,13 @@
 
 #include "qsim/bits.hpp"
 #include "qsim/cuda_statevector.hpp"
+#include "qsim/diagonal.hpp"
 #include "qsim/gpu_runtime.hpp"  // CUDA, or HIP under the same names; after Thrust
 #include "qsim/phase_chain.hpp"
 #include "qsim/random.hpp"
+#include "qsim/plan.hpp"
 #include "qsim/reversal.hpp"
+#include "qsim/tile.hpp"
 
 namespace qsim {
 namespace {
@@ -122,6 +127,111 @@ __global__ void apply_phase_chain(cplx<T>* __restrict__ a, std::uint64_t groups,
       }
     }
     a[i] = cmul(factor, a[i]);
+  }
+}
+
+// A run of diagonal gates at once (see diagonal.hpp): every amplitude a[i], i < size, is multiplied by one
+// number. That is the product of one entry from each active table, looked up with the kDiagBits bits of i from
+// bit c * kDiagStep upwards, and of phase[p] for each p < pairs where i has both bits of mask[p].
+template <class T>
+struct Diagonal {
+  cplx<T> table[kDiagTables][kDiagEntries];  // 12 KB in double
+  cplx<T> phase[kDiagPairs];
+  std::uint64_t mask[kDiagPairs];
+  std::uint32_t active;  // bit c set: table c is needed
+  int pairs;
+};
+
+template <class T>
+__global__ void apply_diagonal(cplx<T>* __restrict__ a, std::uint64_t size, const __grid_constant__ Diagonal<T> d) {
+  GRID_STRIDE(i, size) {
+    cplx<T> factor{T(1), T(0)};
+#pragma unroll
+    for (int c = 0; c < kDiagTables; ++c) {
+      if (d.active & (1u << c)) {
+        const auto entry = (i >> (c * kDiagStep)) & (kDiagEntries - 1);
+        factor = cmul(factor, d.table[c][entry]);
+      }
+    }
+    for (int p = 0; p < d.pairs; ++p) {
+      if ((i & d.mask[p]) == d.mask[p]) factor = cmul(factor, d.phase[p]);
+    }
+    a[i] = cmul(factor, a[i]);
+  }
+}
+
+// A run of gates, one tile of 1024 amplitudes at a time (see tile.hpp). Tile k, k < tiles, starts at index
+// group_base(k, f). Inside a tile, e = [6 bits: row | 4 bits: column] stands for the amplitude at
+// group_base(k, f) + row[e >> 4] + (e & 15), so a row is 16 neighbours. Gate g acts on the e that have all the
+// bits of its tile_mask, in the tiles whose start has all the bits of its outside_mask.
+constexpr int kTileSize = 1 << kTileQubits;
+constexpr int kTileRows = kTileSize >> kTileLow;
+template <class T>
+struct Tile {
+  struct Gate {
+    TileGateKind kind;
+    int bit;
+    std::uint32_t tile_mask;
+    std::uint64_t outside_mask;
+    cplx<T> m[4];
+  };
+  std::uint64_t row[kTileRows];
+  Gate gate[kTileGates];  // 6 KB in double
+  int gates;
+};
+
+template <class T>
+__global__ void apply_tile(cplx<T>* __restrict__ a, std::uint64_t tiles, FixedBits f,
+                           const __grid_constant__ Tile<T> t) {
+  __shared__ cplx<T> s[kTileSize];
+  constexpr int kLowMask = (1 << kTileLow) - 1;
+
+  for (std::uint64_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
+    const std::uint64_t base = group_base(tile, f);
+
+#pragma unroll
+    for (int e = static_cast<int>(threadIdx.x); e < kTileSize; e += kBlock) {
+      s[e] = a[base + t.row[e >> kTileLow] + (e & kLowMask)];
+    }
+    __syncthreads();
+
+    for (int gi = 0; gi < t.gates; ++gi) {
+      const auto& g = t.gate[gi];
+      if ((base & g.outside_mask) != g.outside_mask) continue;
+
+      if (g.kind == TileGateKind::Matrix) {
+        for (int p = static_cast<int>(threadIdx.x); p < kTileSize / 2; p += kBlock) {
+          const int e0 = static_cast<int>(insert_zero_bit(static_cast<std::uint64_t>(p), g.bit));
+          if ((static_cast<std::uint32_t>(e0) & g.tile_mask) != g.tile_mask) continue;
+          const int e1 = e0 | (1 << g.bit);
+          const cplx<T> a0 = s[e0], a1 = s[e1];
+          s[e0] = cfma(g.m[1], a1, cmul(g.m[0], a0));
+          s[e1] = cfma(g.m[3], a1, cmul(g.m[2], a0));
+        }
+      } else if (g.kind == TileGateKind::Phase) {
+        for (int e = static_cast<int>(threadIdx.x); e < kTileSize; e += kBlock) {
+          if ((static_cast<std::uint32_t>(e) & g.tile_mask) == g.tile_mask) {
+            s[e] = cmul(g.m[0], s[e]);
+          }
+        }
+      } else {  // Flip
+        for (int p = static_cast<int>(threadIdx.x); p < kTileSize / 2; p += kBlock) {
+          const int e0 = static_cast<int>(insert_zero_bit(static_cast<std::uint64_t>(p), g.bit));
+          if ((static_cast<std::uint32_t>(e0) & g.tile_mask) != g.tile_mask) continue;
+          const int e1 = e0 | (1 << g.bit);
+          const cplx<T> tmp = s[e0];
+          s[e0] = s[e1];
+          s[e1] = tmp;
+        }
+      }
+      __syncthreads();
+    }
+
+#pragma unroll
+    for (int e = static_cast<int>(threadIdx.x); e < kTileSize; e += kBlock) {
+      a[base + t.row[e >> kTileLow] + (e & kLowMask)] = s[e];
+    }
+    __syncthreads();
   }
 }
 
@@ -314,6 +424,89 @@ __global__ void collapse(cplx<T>* __restrict__ a, std::uint64_t n, std::uint64_t
   }
 }
 
+// The sum of v over the block's 256 threads, for thread 0; the others get part of it. Every thread of the
+// block has to call it. The barrier at the end makes it safe to call again at once.
+__device__ inline double block_reduce_sum(double v) {
+  __shared__ double smem[kBlock / 32];
+  for (int off = 16; off > 0; off >>= 1) v += __shfl_down_sync(0xffffffffu, v, off);
+  if ((threadIdx.x & 31) == 0) smem[threadIdx.x >> 5] = v;
+  __syncthreads();
+  if (threadIdx.x < 32) {
+    v = (threadIdx.x < kBlock / 32) ? smem[threadIdx.x] : 0.0;
+    for (int off = 4; off > 0; off >>= 1) v += __shfl_down_sync(0xffffffffu, v, off);
+  }
+  __syncthreads();
+  return v;
+}
+
+// out[b] = the sum of |a[i]|^2 over the 4096 amplitudes i = b * 4096 ... b * 4096 + 4095, for b < sums.
+// The launch has 256 threads per block and at most `sums` blocks.
+template <class T>
+__global__ void block_sums_kernel(const cplx<T>* __restrict__ a, std::uint64_t sums, double* __restrict__ out) {
+  for (std::uint64_t b = blockIdx.x; b < sums; b += gridDim.x) {
+    const std::uint64_t base = b * 4096;
+    double sum = 0.0;
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+      const cplx<T> z = a[base + static_cast<std::uint64_t>(k) * kBlock + threadIdx.x];
+      const double re = double(z.re), im = double(z.im);
+      sum = fma(re, re, fma(im, im, sum));
+    }
+    sum = block_reduce_sum(sum);
+    if (threadIdx.x == 0) out[b] = sum;
+  }
+}
+
+// <psi|P|psi> for one Pauli string with at least one X or Y (masks as in pauli.hpp, n_y = its number of Y).
+// Index i and its partner i ^ x_mask form a pair. There are `pairs` = 2^(n-1) of them, and pivot is the
+// highest set bit of x_mask. out has one double per block of the launch, already 0; their sum is the result.
+template <class T>
+__global__ void pauli_kernel(const cplx<T>* __restrict__ a, std::uint64_t pairs, std::uint64_t x_mask,
+                             std::uint64_t z_mask, int pivot, int n_y, double* __restrict__ out) {
+  const int ym = n_y & 3;
+  const bool use_im = (ym & 1) != 0;
+  const double scale = (ym == 1 || ym == 2) ? -2.0 : 2.0;
+
+  double sum = 0.0;
+  GRID_STRIDE(p, pairs) {
+    const std::uint64_t i = insert_zero_bit(p, pivot);
+    const std::uint64_t j = i ^ x_mask;
+    const cplx<T> ai = a[i], aj = a[j];
+    const double v = use_im
+        ? (double(ai.re) * double(aj.im) - double(ai.im) * double(aj.re))
+        : (double(ai.re) * double(aj.re) + double(ai.im) * double(aj.im));
+    sum += (__popcll(static_cast<unsigned long long>(j & z_mask)) & 1) ? -v : v;
+  }
+  sum = block_reduce_sum(sum);
+  if (threadIdx.x == 0) out[blockIdx.x] = sum * scale;
+}
+
+// The same for kZStrings strings of only Z in one pass. String k flips the sign of |a[i]|^2 where i and
+// mask[k] share an odd number of bits. out has kZStrings doubles per block, already 0: block b adds to
+// out[b * kZStrings + k]. The host sums over the blocks, and ignores the strings it didn't ask for.
+constexpr int kZStrings = 8;
+struct ZMasks {
+  std::uint64_t mask[kZStrings];
+};
+template <class T>
+__global__ void z_strings_kernel(const cplx<T>* __restrict__ a, std::uint64_t size, ZMasks z,
+                                 double* __restrict__ out) {
+  double acc[kZStrings] = {};
+  GRID_STRIDE(i, size) {
+    const cplx<T> ai = a[i];
+    const double p = double(ai.re) * double(ai.re) + double(ai.im) * double(ai.im);
+#pragma unroll
+    for (int k = 0; k < kZStrings; ++k) {
+      acc[k] += (__popcll(static_cast<unsigned long long>(i & z.mask[k])) & 1) ? -p : p;
+    }
+  }
+#pragma unroll
+  for (int k = 0; k < kZStrings; ++k) {
+    const double total = block_reduce_sum(acc[k]);
+    if (threadIdx.x == 0) out[static_cast<std::size_t>(blockIdx.x) * kZStrings + k] = total;
+  }
+}
+
 template <class T>
 struct NormSq {
   __host__ __device__ double operator()(const cplx<T>& z) const {
@@ -327,6 +520,42 @@ struct NormSqIfBit {
   std::uint64_t bit;
   __host__ __device__ double operator()(std::uint64_t i) const {
     return (i & bit) ? NormSq<T>{}(a[i]) : 0.0;
+  }
+};
+
+// For sample_blocks: the running sums of |a|^2 inside some 4096-amplitude blocks, back to back in cdf.
+// Entry s of cdf belongs to the amplitude s % 4096 of block ids[s / 4096].
+constexpr std::uint64_t kSumSize = std::uint64_t{1} << 12;
+template <class T>
+struct NormSqInBlocks {
+  const cplx<T>* a;
+  const std::uint64_t* ids;
+  __host__ __device__ double operator()(std::uint64_t s) const {
+    return NormSq<T>{}(a[ids[s / kSumSize] * kSumSize + s % kSumSize]);
+  }
+};
+struct SameSumBlock {
+  __host__ __device__ bool operator()(std::uint64_t s, std::uint64_t t) const { return s / kSumSize == t / kSumSize; }
+};
+struct ShotInBlock {
+  std::uint64_t slot;  // which block of the batch
+  double u;            // what is left of the draw after the blocks before this one
+};
+// The amplitude (0..4095) the shot lands on: the first whose running sum exceeds u. If rounding put u at or
+// past the block's last sum, the last amplitude that added weight.
+struct FindInBlock {
+  const double* cdf;
+  __host__ __device__ std::uint64_t operator()(const ShotInBlock& s) const {
+    const double* c = cdf + s.slot * kSumSize;
+    const double last = c[kSumSize - 1];
+    const bool past = !(s.u < last);
+    std::uint64_t lo = 0, hi = kSumSize - 1;
+    while (lo < hi) {
+      const std::uint64_t mid = (lo + hi) / 2;
+      if (past ? c[mid] >= last : c[mid] > s.u) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
   }
 };
 
@@ -383,6 +612,7 @@ CudaStateVector<T>::CudaStateVector(int num_qubits) : n_(num_qubits) {
   QSIM_CUDA(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
   default_cap_ = static_cast<unsigned>(sms) * 32;  // enough blocks to fill every SM (see tools/bwprobe.cu)
   grid_cap_ = default_cap_;
+  slow_doubles_ = slow_doubles();
 
   const std::size_t bytes = size() * sizeof(cplx<T>);
   cudaError_t e = cudaMalloc(&d_amps_, bytes);
@@ -425,26 +655,37 @@ void CudaStateVector<T>::run(const Circuit& c) {
   if (c.num_qubits != n_)
     throw std::invalid_argument("circuit has " + std::to_string(c.num_qubits) + " qubits, state has " +
                                 std::to_string(n_));
-  for (std::size_t i = 0; i < c.ops.size();) {
-    if (const std::size_t swaps = next_reversal(c, i); swaps > 0) {
-      reverse_qubits();
-      i += swaps;
-      continue;
-    }
-    const PhaseRun chain = next_chain(c, i);
-    if (chain.length > 0) {
-      apply_chain(chain);
-      i += chain.length;
-    } else {
-      apply(c.ops[i++]);
+  const std::span<const Op> all(c.ops);
+  for (const Piece& p : plan_runs(all, n_, run_kernels()).pieces) {
+    const auto ops = all.subspan(p.first, p.length);
+    switch (p.kind) {
+      case PieceKind::Chain: apply_chain(find_phase_run(ops, n_)); break;
+      case PieceKind::Reversal: reverse_qubits(); break;
+      case PieceKind::Diagonal: apply(find_diagonal_run(ops, n_)); break;
+      case PieceKind::Tile: apply(find_tile_run(ops, n_)); break;
+      default: apply(ops[0]);  // a single op: the plan has no dense pieces
     }
   }
 }
 
 template <class T>
-PhaseRun CudaStateVector<T>::next_chain(const Circuit& c, std::size_t i) const {
-  if (!phase_chains_ || mt_kernel_ != MultiTargetKernel::Auto) return {};
-  return find_phase_run(std::span<const Op>(c.ops).subspan(i), n_);
+RunKernels CudaStateVector<T>::run_kernels() const {
+  if (mt_kernel_ != MultiTargetKernel::Auto) return {};
+  return {.chains = phase_chains_, .reversal = reversal_, .diagonal = diagonal_runs_, .tiles = tiles_,
+          .slow_doubles = slow_doubles_};
+}
+
+template <class T>
+bool CudaStateVector<T>::slow_doubles() {
+  if (sizeof(T) == sizeof(float)) return false;
+#ifdef QSIM_GPU_HIP
+  return false;
+#else
+  int dev = 0, ratio = 0;
+  QSIM_CUDA(cudaGetDevice(&dev));
+  QSIM_CUDA(cudaDeviceGetAttribute(&ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, dev));
+  return ratio >= 16;
+#endif
 }
 
 template <class T>
@@ -469,15 +710,54 @@ void CudaStateVector<T>::apply_chain(const PhaseRun& run) {
 }
 
 template <class T>
-std::size_t CudaStateVector<T>::next_reversal(const Circuit& c, std::size_t i) const {
-  if (!reversal_ || mt_kernel_ != MultiTargetKernel::Auto) return 0;
-  return find_reversal(std::span<const Op>(c.ops).subspan(i), n_);
-}
-
-template <class T>
 void CudaStateVector<T>::reverse_qubits() {
   (void)cudaGetLastError();  // as in apply()
   apply_reversal<T><<<grid_for(size(), grid_cap_), kBlock>>>(static_cast<cplx<T>*>(d_amps_), size(), n_);
+  QSIM_CUDA(cudaGetLastError());
+}
+
+template <class T>
+void CudaStateVector<T>::apply(const TileRun& run) {
+  FixedBits f{};
+  f.count = kTileQubits;
+  std::copy(run.qubits.begin(), run.qubits.end(), f.pos);
+
+  Tile<T> t{};
+  for (int r = 0; r < kTileRows; ++r)
+    for (int b = kTileLow; b < kTileQubits; ++b)
+      if (r >> (b - kTileLow) & 1) t.row[r] |= std::uint64_t{1} << run.qubits[static_cast<std::size_t>(b)];
+  for (std::size_t g = 0; g < run.gates.size(); ++g) {
+    const TileGate& from = run.gates[g];
+    auto& to = t.gate[g];
+    to.kind = from.kind;
+    to.bit = from.bit;
+    to.tile_mask = from.tile_mask;
+    to.outside_mask = from.outside_mask;
+    for (std::size_t i = 0; i < 4; ++i) to.m[i] = {T(from.m[i].real()), T(from.m[i].imag())};
+  }
+  t.gates = static_cast<int>(run.gates.size());
+
+  const std::uint64_t tiles = size() >> kTileQubits;
+  (void)cudaGetLastError();  // as in apply()
+  apply_tile<T><<<static_cast<unsigned>(std::min<std::uint64_t>(tiles, grid_cap_)), kBlock>>>(
+      static_cast<cplx<T>*>(d_amps_), tiles, f, t);
+  QSIM_CUDA(cudaGetLastError());
+}
+
+template <class T>
+void CudaStateVector<T>::apply(const DiagonalRun& run) {
+  Diagonal<T> d{};
+  for (std::size_t c = 0; c < run.table.size(); ++c)
+    for (std::size_t v = 0; v < run.table[c].size(); ++v)
+      d.table[c][v] = {T(run.table[c][v].real()), T(run.table[c][v].imag())};
+  for (std::size_t p = 0; p < run.pairs.size(); ++p) {
+    d.mask[p] = run.pairs[p].mask;
+    d.phase[p] = {T(run.pairs[p].phase.real()), T(run.pairs[p].phase.imag())};
+  }
+  d.active = run.active;
+  d.pairs = static_cast<int>(run.pairs.size());
+  (void)cudaGetLastError();  // as in apply()
+  apply_diagonal<T><<<grid_for(size(), grid_cap_), kBlock>>>(static_cast<cplx<T>*>(d_amps_), size(), d);
   QSIM_CUDA(cudaGetLastError());
 }
 
@@ -518,16 +798,15 @@ double CudaStateVector<T>::touched_share(const Op& op) const {
 template <class T>
 double CudaStateVector<T>::touched_share(const Circuit& c) const {
   double share = 0;
-  for (std::size_t i = 0; i < c.ops.size();) {
-    if (const std::size_t swaps = next_reversal(c, i); swaps > 0) {
+  for (const Piece& p : plan_runs(c.ops, n_, run_kernels()).pieces) {
+    switch (p.kind) {
+      case PieceKind::Chain: share += 0.5; break;
       // An index whose bits read the same both ways stays put. Half the bits, rounded up, decide it.
-      share += 1.0 - double(std::uint64_t{1} << ((n_ + 1) / 2)) / double(size());
-      i += swaps;
-      continue;
+      case PieceKind::Reversal: share += 1.0 - double(std::uint64_t{1} << ((n_ + 1) / 2)) / double(size()); break;
+      case PieceKind::Diagonal:
+      case PieceKind::Tile: share += 1.0; break;
+      default: share += touched_share(c.ops[p.first]);
     }
-    const PhaseRun chain = next_chain(c, i);
-    share += chain.length > 0 ? 0.5 : touched_share(c.ops[i]);
-    i += std::max<std::size_t>(chain.length, 1);
   }
   return share;
 }
@@ -657,6 +936,78 @@ std::vector<double> CudaStateVector<T>::probabilities(int chunk_qubits) const {
   return out;
 }
 
+template <class T>
+std::vector<double> CudaStateVector<T>::block_sums() const {
+  static_assert(kSumSize == std::uint64_t{1} << kSumQubits);
+  if (n_ < kSumQubits)
+    throw std::invalid_argument("CudaStateVector::block_sums: needs at least " + std::to_string(kSumQubits) +
+                                " qubits, the state has " + std::to_string(n_));
+  const std::uint64_t sums = size() >> kSumQubits;
+  thrust::device_vector<double> d_out(sums);  // zeros
+  (void)cudaGetLastError();  // as in apply()
+  const auto blocks = static_cast<unsigned>(std::min<std::uint64_t>(sums, grid_cap_));
+  block_sums_kernel<T><<<blocks, kBlock>>>(static_cast<const cplx<T>*>(d_amps_), sums,
+                                           thrust::raw_pointer_cast(d_out.data()));
+  QSIM_CUDA(cudaGetLastError());
+  std::vector<double> out(sums);
+  thrust::copy(d_out.begin(), d_out.end(), out.begin());
+  return out;
+}
+
+// sample() with block_sums() as the first level. The draws and the order of the amplitudes are the same.
+template <class T>
+std::vector<std::uint64_t> CudaStateVector<T>::sample_blocks(int shots, std::uint64_t seed, int chunk_qubits) const {
+  std::vector<double> cum = block_sums();
+  double total = 0.0;
+  for (double& x : cum) x = total += x;
+  if (!std::isfinite(total)) throw std::runtime_error("CudaStateVector::sample: state norm is not finite");
+  if (!(total > 0.0)) throw std::runtime_error("CudaStateVector::sample: state has zero norm");
+
+  std::mt19937_64 rng(seed);
+  std::vector<double> u(static_cast<std::size_t>(shots));
+  std::vector<std::pair<std::uint64_t, std::size_t>> order(u.size());  // (block, shot), sorted by block
+  for (std::size_t s = 0; s < u.size(); ++s) {
+    u[s] = uniform01(rng) * total;
+    auto it = std::upper_bound(cum.begin(), cum.end(), u[s]);
+    if (it == cum.end()) it = std::lower_bound(cum.begin(), cum.end(), total);  // as in sample()
+    order[s] = {static_cast<std::uint64_t>(it - cum.begin()), s};
+  }
+  std::sort(order.begin(), order.end());
+
+  // Scan the blocks that were hit, as many at a time as fit in one chunk.
+  const std::uint64_t batch = std::uint64_t{1} << std::max(0, std::min(chunk_qubits, n_) - kSumQubits);
+  std::vector<std::uint64_t> out(u.size());
+  thrust::device_vector<double> cdf;
+  for (std::size_t lo = 0, hi = 0; lo < order.size(); lo = hi) {
+    std::vector<std::uint64_t> ids;
+    std::vector<ShotInBlock> found;
+    for (; hi < order.size(); ++hi) {
+      const auto [block, shot] = order[hi];
+      if (ids.empty() || ids.back() != block) {
+        if (ids.size() == batch) break;
+        ids.push_back(block);
+      }
+      found.push_back({ids.size() - 1, u[shot] - (block ? cum[block - 1] : 0.0)});
+    }
+    thrust::device_vector<std::uint64_t> d_ids(ids.begin(), ids.end());
+    cdf.resize(ids.size() * kSumSize);
+    const thrust::counting_iterator<std::uint64_t> first(0);
+    const auto last = first + static_cast<std::ptrdiff_t>(cdf.size());
+    thrust::transform(thrust::device, first, last, cdf.begin(),
+                      NormSqInBlocks<T>{static_cast<const cplx<T>*>(d_amps_), thrust::raw_pointer_cast(d_ids.data())});
+    thrust::inclusive_scan_by_key(thrust::device, first, last, cdf.begin(), cdf.begin(), SameSumBlock{},
+                                  gpu::plus<double>{});
+    thrust::device_vector<ShotInBlock> d_shots(found.begin(), found.end());
+    thrust::device_vector<std::uint64_t> d_found(found.size());
+    thrust::transform(thrust::device, d_shots.begin(), d_shots.end(), d_found.begin(),
+                      FindInBlock{thrust::raw_pointer_cast(cdf.data())});
+    std::vector<std::uint64_t> local(found.size());
+    thrust::copy(d_found.begin(), d_found.end(), local.begin());
+    for (std::size_t i = lo; i < hi; ++i) out[order[i].second] = order[i].first * kSumSize + local[i - lo];
+  }
+  return out;
+}
+
 // Same algorithm and the same uniform draws as the CPU: cumulative distribution (a parallel scan
 // here), then one binary search per shot. A state bigger than one chunk does it in two levels: a
 // cumulative sum over chunks on the host picks each shot's chunk, then the scan and search run inside
@@ -666,6 +1017,8 @@ std::vector<std::uint64_t> CudaStateVector<T>::sample(int shots, std::uint64_t s
   if (shots < 0) throw std::invalid_argument("CudaStateVector::sample: shots must be >= 0");
   if (chunk_qubits < 0) throw std::invalid_argument("CudaStateVector::sample: chunk_qubits must be >= 0");
   if (shots == 0) return {};
+  if (block_sums_ && static_cast<std::uint64_t>(shots) <= size() >> kSumQubits)
+    return sample_blocks(shots, seed, chunk_qubits);
 
   const auto* a = static_cast<const cplx<T>*>(d_amps_);
   auto check_total = [](double total) {
@@ -759,6 +1112,51 @@ int CudaStateVector<T>::measure(int qubit, std::mt19937_64& rng) {
                                                        static_cast<T>(1.0 / std::sqrt(p)));
   QSIM_CUDA(cudaGetLastError());
   return outcome;
+}
+
+template <class T>
+std::vector<double> CudaStateVector<T>::expectation(std::span<const PauliString> strings) const {
+  for (const PauliString& p : strings)
+    if ((p.x_mask | p.z_mask) >= size())
+      throw std::invalid_argument("CudaStateVector::expectation: qubit out of range");
+
+  const auto* a = static_cast<const cplx<T>*>(d_amps_);
+  std::vector<double> result(strings.size());
+  // Launches one kernel and adds up its `width` doubles per block.
+  auto sums = [&](std::uint64_t work, int width, auto launch) {
+    const unsigned blocks = grid_for(work, grid_cap_);
+    thrust::device_vector<double> d_out(std::size_t{blocks} * static_cast<std::size_t>(width));  // zeros
+    (void)cudaGetLastError();  // as in apply()
+    launch(blocks, thrust::raw_pointer_cast(d_out.data()));
+    QSIM_CUDA(cudaGetLastError());
+    std::vector<double> per_block(d_out.size()), total(static_cast<std::size_t>(width));
+    thrust::copy(d_out.begin(), d_out.end(), per_block.begin());
+    for (std::size_t i = 0; i < per_block.size(); ++i) total[i % total.size()] += per_block[i];
+    return total;
+  };
+
+  std::vector<std::size_t> z_only;
+  for (std::size_t s = 0; s < strings.size(); ++s) {
+    const PauliString p = strings[s];
+    if (p.x_mask == 0) {
+      z_only.push_back(s);
+      continue;
+    }
+    const int pivot = std::bit_width(p.x_mask) - 1, n_y = std::popcount(p.x_mask & p.z_mask);
+    result[s] = sums(size() / 2, 1, [&](unsigned blocks, double* out) {
+      pauli_kernel<T><<<blocks, kBlock>>>(a, size() / 2, p.x_mask, p.z_mask, pivot, n_y, out);
+    })[0];
+  }
+  for (std::size_t s = 0; s < z_only.size(); s += kZStrings) {
+    const std::size_t count = std::min<std::size_t>(kZStrings, z_only.size() - s);
+    ZMasks z{};
+    for (std::size_t k = 0; k < count; ++k) z.mask[k] = strings[z_only[s + k]].z_mask;
+    const auto total = sums(size(), kZStrings, [&](unsigned blocks, double* out) {
+      z_strings_kernel<T><<<blocks, kBlock>>>(a, size(), z, out);
+    });
+    for (std::size_t k = 0; k < count; ++k) result[z_only[s + k]] = total[k];
+  }
+  return result;
 }
 
 template class CudaStateVector<float>;

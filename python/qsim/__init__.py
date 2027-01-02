@@ -5,6 +5,7 @@
     c = qsim.Circuit(3).h(0).cx(0, 1).rz(0.3, 2)
     psi = qsim.statevector(c)                        # NumPy complex array, Qiskit qubit order
     counts = qsim.sample_counts(c, shots=1000)       # {"011": 512, "000": 488, ...}
+    zz = qsim.expectation(c, "Z0 Z1")                # 1.0; a list of strings gives a list of values
 
     c = qsim.Circuit.from_qasm(open("bell.qasm").read())   # OpenQASM 2.0 works too
 
@@ -23,8 +24,8 @@ import numpy as np
 from . import _qsim
 from ._qsim import CompiledCircuit, fuse, has_cuda, load, parse_qasm, parse_qc
 
-__all__ = ["Circuit", "CompiledCircuit", "statevector", "sample_counts", "simulator", "fuse", "load",
-           "parse_qc", "parse_qasm", "has_cuda"]
+__all__ = ["Circuit", "CompiledCircuit", "statevector", "sample_counts", "expectation", "simulator", "fuse",
+           "load", "parse_qc", "parse_qasm", "has_cuda"]
 
 
 def _num(x: float) -> str:
@@ -128,11 +129,8 @@ def simulator(num_qubits: int, device: str | None = None, precision: str = "f32"
 
 def _run(circuit, device, precision, fuse_qubits):
     c = _compiled(circuit)
-    device = device or ("gpu" if has_cuda else "cpu")
-    if fuse_qubits:
-        c = fuse(c, fuse_qubits, chains=device == "gpu", reversal=device == "gpu")
     sv = simulator(c.num_qubits, device, precision)
-    sv.run(c)
+    sv.run(fuse(c, fuse_qubits, **sv.run_kernels()) if fuse_qubits else c)
     return sv
 
 
@@ -147,3 +145,12 @@ def sample_counts(circuit, shots: int = 1024, seed: int = 1, device: str | None 
     sv = _run(circuit, device, precision, fuse_qubits)
     n = sv.num_qubits
     return dict(Counter(format(int(x), f"0{n}b") for x in sv.sample(shots, seed)))
+
+
+def expectation(circuit, paulis: str | Iterable[str], device: str | None = None, precision: str = "f32",
+                fuse_qubits: int = 5) -> float | list[float]:
+    """<psi|P|psi> of a circuit's final state for a Pauli string such as "X0 Y2 Z5" (qubits not named get the
+    identity). One string gives one value; several give a list, all from one run of the circuit."""
+    values = _run(circuit, device, precision, fuse_qubits).expectation([paulis] if isinstance(paulis, str)
+                                                                       else list(paulis))
+    return values[0] if isinstance(paulis, str) else values

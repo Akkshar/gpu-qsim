@@ -27,6 +27,94 @@ CMake 4.4.2, Visual Studio generator, sm_86. **On battery, Windows "Silent" prof
 
 **Superseded** by the on-AC run further down (358 GB/s).
 
+## 2027-01-02 — Tiles, diagonal runs, sampling by blocks, Pauli expectation values
+
+**Setup:** RTX 3070 Ti Laptop on AC (GPU limit 100 W), 25 qubits unless noted. One pass over the state takes
+1.48 ms in f32 and 2.95 ms in f64.
+
+**1. `apply_tile`.** A block loads 2¹⁰ amplitudes into shared memory: the 4 lowest qubits, so that loads stay
+coalesced, and any 6 others. There it applies up to 64 gates and writes the tile back. Any 1-target gate whose
+target is one of the ten qubits fits; its controls can be anywhere. Time for gates on different qubits:
+
+| Matrices in one launch | 2 | 5 | 10 | 20 | 40 | 64 |
+|---|---|---|---|---|---|---|
+| f32, one launch each | 2.9 ms | 7.3 ms | 15 ms | 29 ms | 59 ms | 94 ms |
+| f32, tile | **1.49** | **1.51** | **1.71** | **2.90** | **5.35** | **9.02** |
+| f64, one launch each | 6.0 ms | 15 ms | 30 ms | 59 ms | 118 ms | 192 ms |
+| f64, tile | **4.94** | **13.5** | **23.5** | **46** | **84** | **144** |
+
+- In f32 about ten matrices are free: the kernel waits for memory until then, and after that each costs a
+  tenth of a pass. In f64 every matrix costs 0.78 of a pass, since this GPU runs f64 at 1/64 of the f32 speed.
+- Flips (`cx`, `ccx`) need no arithmetic: 18 `cx` and 2 `h` take 1.89 ms in f32 (17 ms before) and 6.66 ms in
+  f64 (33 ms).
+
+**2. `apply_diagonal`.** One pass for any run of diagonal gates with at most one control, and for `cx`, `rz`,
+`cx`, the usual way to write a ZZ coupling:
+
+| Run | f32 before → after | f64 before → after |
+|---|---|---|
+| 24 couplings of neighbours | 73.8 → **1.60 ms** | 145 → **6.34 ms** |
+| ring of 25 (one pair is far apart) | 78.2 → **1.61 ms** | 155 → **8.10 ms** |
+| 4 pairs far apart | 14.8 → **1.56 ms** | 27 → **8.18 ms** |
+| 16 pairs far apart | 59.2 → **1.74 ms** | 108 → **19.6 ms** |
+| 3 `rz` | 4.42 → **1.55 ms** | 8.9 → **4.6 ms** |
+| 3 `t` on high qubits | 2.24 → **1.50 ms** | **4.47** → 5.17 ms |
+
+- The last row loses in f64: three half passes are cheaper than one with three tables. So what a run costs
+  depends on the precision, and the next point takes care of it.
+
+**3. One planner.** `plan_runs` cuts the ops, in order, into single launches, chains, reversals, diagonal runs,
+tiles and dense blocks, at the lowest total of the costs measured here. Fusion and the GPU backend both call it,
+so what was planned is what runs. Before, each looked for runs on its own, and 18 of 1,600 random circuits ran up
+to half a pass dearer than planned. Fusion also plans the ops in other orders that give the same result: the
+one of the commuting strategy, and one that moves each gate back into the tile before it where it commutes with
+everything in between. Planning takes under 1 ms for 740 ops.
+
+Dense blocks got a price for f64 too. The entry below this one noted that f64 fusion with K = 5 was slower than
+none, because every dense block counted as one pass:
+
+| Targets of a dense op | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| f32, passes | 1 | 1 | 1 | 1 | 1 (2.8 on the lowest qubits) | 32 |
+| f64, passes | 1 | 1.4 | 2.7 | 5.5 | 9.4 | 33 |
+
+**Result:** main and this version alternating, each from a cooled GPU, medians of 3 rounds of 3 runs.
+
+| Circuit, 25 qubits | f32, K = 5 | f32, no fusion | f64, K = 5 | f64, no fusion |
+|---|---|---|---|---|
+| QFT | 47.9 → **22.8 ms** | 57.7 → **22.6 ms** | 203 → **120 ms** | 139 → **122 ms** |
+| QAOA | 46.3 → **21.6 ms** | 264 → **21.5 ms** | 763 → **168 ms** | 523 → **159 ms** |
+| layered | 110 → **92 ms** | 842 → **128 ms** | 1513 → **781 ms** | 1630 → **1257 ms** |
+| random | 76.5 → **41.1 ms** | 188 → **56 ms** | 939 → **205 ms** | 399 → **221 ms** |
+
+- Without fusion the GPU now nearly matches fusion on the QFT and QAOA: both end up as runs.
+- The layered circuit gains least with fusion, because its layers of `u3` and `cx` also fit 5-qubit blocks well.
+  In f32 its tiles hold some 16 matrices each, so there arithmetic is the limit.
+- f64 with K = 5 used to be slower than no fusion on three of the four. Now only QAOA is, by 6%: the plan for
+  it costs about the same either way, and the weights are not that exact.
+- Three f32 cells without fusion (QFT, QAOA, random) and the layered f64 one come from one process that switched
+  the new runs off and on. The layered f64 times vary by 15% with the GPU's temperature (678 to 784 ms).
+- At 14 qubits, 200 random gates take 0.39 ms instead of 1.24, so planning pays for itself there too.
+
+**4. `block_sums_kernel`.** Sampling summed all 2²⁵ probabilities into a running total. Now one read-only pass
+adds them up in blocks of 4,096, the host finds each shot's block, and only blocks that were hit are read again:
+
+| Shots | before | now |
+|---|---|---|
+| 100 | 12.4 ms | **1.8 ms** |
+| 10,000 | 12.4 ms | **7.5 ms** |
+| 1,000,000 | **24.7 ms** | 172 ms |
+
+- `sample()` therefore uses it up to one shot per block (8,192 at 25 qubits) and the full scan above that. The
+  shots are the same either way, because both add the same f64 numbers.
+
+**5. `pauli_kernel`, `z_strings_kernel`.** ⟨ψ|P|ψ⟩ in one read-only pass per string, or per up to eight strings
+of only Z: 1.0 ms and 3.4 ms in f32.
+
+- No AMD timings yet. All weights above are this GPU's, so the planner may cut worse on another one.
+- On a hot GPU (87 °C) the core clock fell from 1,590 to 510 MHz within seconds. Tiles and 5-qubit blocks then
+  took twice as long, one pass over memory as long as before. So each time above is from a GPU that had cooled.
+
 ## 2027-01-02 — One pass for a qubit reversal
 
 A QFT ends with swaps that reverse the order of all the qubits: 0 with n−1, 1 with n−2, and so on. Together
