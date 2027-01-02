@@ -66,11 +66,12 @@ std::size_t DiagonalScan::add(std::span<const Brief> ops) {
   return 3;
 }
 
-// Measured at 25 qubits on an RTX 3070 Ti Laptop (BENCH.md). In f32 the kernel waits for memory. With slow
-// doubles each table and each pair costs a complex product that takes a good part of a pass.
+// Measured at 25 qubits on an RTX 3070 Ti Laptop (BENCH.md). Each table and each pair costs a complex product.
+// In f32 the kernel waits for memory until there are about nine of them. With slow doubles each takes a good
+// part of a pass.
 double DiagonalScan::cost(bool slow_doubles) const {
-  if (!slow_doubles) return 1.0 + 0.01 * listed_;
-  return std::max(1.0, 0.3 + 0.42 * std::popcount(tables_) + 0.35 * listed_);
+  const int tables = std::popcount(tables_);
+  return std::max(1.0, slow_doubles ? 0.3 + 0.42 * tables + 0.35 * listed_ : 0.66 + 0.04 * (tables + listed_));
 }
 
 DiagonalRun DiagonalScan::finish() const {

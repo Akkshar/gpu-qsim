@@ -54,7 +54,8 @@ Circuit fuse_circuit(const Circuit& c, int max_qubits,  // max_qubits in 1..6
 // Estimated cost in full passes over the state. Each control halves it, and so do a phase gate's target and
 // a swap, because the GPU kernels skip the amplitudes that don't change. Qubits 0 and 1 save nothing:
 // memory moves in 32-byte sectors of 4 f32 amplitudes, and each sector holds some that change. (In f64 only
-// qubit 0 is that low, so there the estimate is a little high for qubit 1.) With slow_doubles (see
+// qubit 0 is that low, so there the estimate is a little high for qubit 1.) A dense op of 6 targets costs 32
+// passes, so blocks that large are only made where they replace more than that. With slow_doubles (see
 // RunKernels), a dense op of 2 or more targets costs as much as its arithmetic.
 double pass_cost(const Op& op, bool slow_doubles = false);
 double pass_cost(const Circuit& c, RunKernels runs = {});  // cut into runs as cheaply as possible (plan.hpp)

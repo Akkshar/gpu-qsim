@@ -60,7 +60,7 @@ Plan plan_runs(std::span<const Op> ops, int num_qubits, RunKernels runs, int den
     std::vector<std::size_t> end;
   };
   std::vector<Blocks> sizes;
-  for (int k = runs.slow_doubles ? 1 : dense_qubits; k > 0 && k <= dense_qubits; ++k)
+  for (int k = runs.slow_doubles ? 1 : std::min(dense_qubits, kOnePassTargets); k > 0 && k <= dense_qubits; ++k)
     sizes.push_back({dense_cost(static_cast<std::size_t>(k), runs.slow_doubles), block_ends(ops, k)});
   std::vector<Brief> briefs;
   if (runs.diagonal || runs.tiles) briefs = briefs_of(ops, num_qubits);

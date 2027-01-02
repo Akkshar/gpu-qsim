@@ -108,6 +108,9 @@ class DiagonalScan {
 // every gate it passes.
 std::vector<Op> order_for_tiles(std::span<const Op> ops, int num_qubits);
 
+// Without slow doubles, dense ops of up to this many targets cost one pass.
+inline constexpr int kOnePassTargets = 5;
+
 // What a dense op costs with this many targets and no controls, in passes.
 double dense_cost(std::size_t targets, bool slow_doubles);
 

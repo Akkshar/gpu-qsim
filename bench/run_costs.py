@@ -58,6 +58,7 @@ def launches(n: int) -> list[tuple[str, list[str], str]]:
     flips = [f"cx {x} {y}" for a, b in pairs for x, y in ((a, b), (b, a))]
     rz = [f"rz 0.3 {q}" for q in range(n)]
     far = [(a, b) for a in range(6) for b in range(7, n)][:: max(1, 6 * (n - 7) // 16)][:16]
+    far_rz = [[f"cx {a} {b}", f"rz 0.3 {b}", f"cx {a} {b}"] for a, b in far]
     rows = [
         ("tile, 10 matrices", matrices[:10], "tiles"),
         ("tile, 40 matrices + 20 flips", matrices, "tiles"),
@@ -65,9 +66,9 @@ def launches(n: int) -> list[tuple[str, list[str], str]]:
         ("tile, 60 flips", flips * 6, "tiles"),
         ("diagonal, 1 table", rz[:7], "diagonal"),
         (f"diagonal, rz on all {n}", rz, "diagonal"),
-        (f"diagonal, rz on all {n} + {len(far)} far pairs",
-         rz + [x for a, b in far for x in (f"cx {a} {b}", f"rz 0.3 {b}", f"cx {a} {b}")], "diagonal"),
     ]
+    for count in (8, 16):
+        rows.append((f"diagonal, rz on all {n} + {count} far pairs", rz + sum(far_rz[:count], []), "diagonal"))
     for k in range(2, 7):
         rows.append((f"dense {k}, spread", [mat_text(k, spread_qubits(n // 2, n, k))], ""))
         rows.append((f"dense {k}, lowest", [mat_text(k, list(range(k)))], ""))
@@ -88,11 +89,9 @@ def weights(cost: dict[str, float], n: int) -> dict[str, tuple[float, bool]]:
             if name in cost:
                 # Flips that cost nothing measurable must not be taken off.
                 out[key] = rest(name, 0 if at_most else flips * flip, count)
-    plain = f"diagonal, rz on all {n}"
-    for name in cost:
-        if name.startswith(plain + " +") and plain in cost:
-            count = int(name.split(" + ")[1].split()[0])
-            out["diagonal: pair"] = rest(name, cost[plain], count)
+    some, many = (f"diagonal, rz on all {n} + {count} far pairs" for count in (8, 16))
+    if some in cost and many in cost:  # too low if the run with 8 was still waiting for memory
+        out["diagonal: pair"] = rest(many, cost[some], 8)
     for k in range(2, 7):
         if f"dense {k}, spread" in cost:
             out[f"dense: {k} targets"] = cost[f"dense {k}, spread"], False

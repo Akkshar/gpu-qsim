@@ -180,6 +180,9 @@ first. `costs_f32.json` and `costs_f64.json` hold the numbers that belong in `Ti
 `DiagonalScan::cost` and `dense_cost`; the log prints them beside the current ones. If a circuit is slower with
 the runs on, run `untuned` again after changing them.
 
+`dense_cost` counts 6 targets as 32 passes, as on the RTX 3070 Ti, so `--fuse 6` mostly gives the same blocks as
+`--fuse 5`. Judge K = 6 by the `dense 6` rows of the `costs` stage, not by `fusion_bench.py`.
+
 ## Comparisons worth running
 
 - [Qiskit Aer built for ROCm](https://github.com/Qiskit/qiskit-aer/blob/main/CONTRIBUTING.md). Then
