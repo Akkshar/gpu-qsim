@@ -129,6 +129,7 @@ It runs under `nohup` or `tmux` just as well, so a dropped connection doesn't st
 | `build` | Finds ROCm (`$ROCM_PATH`, `/opt/rocm`, `/opt/rocm/core-*`, `/opt/rocm-*`) and builds | 3 min |
 | `correct` | `qsim_tests "[cuda]"` and four Qiskit cross-checks of 200 circuits, in a venv it creates. Speed doesn't matter if this fails | 15 min |
 | `bandwidth` | `bwprobe` at 28, 30 and 32 qubits. The best in-place figure is the ceiling for what follows (the specification says 5.3 TB/s) | 2 min |
+| `costs` | `run_costs.py`: what one tile, diagonal run and dense block costs here, next to what the planner assumes. Then whole circuits with those runs on and off | 20 min |
 | `untuned` | The kernels as they are: `gpu_sweep.py` (auto, shuffle, direct) and `fusion_bench.py` (K up to 6), f32 and f64, 30 qubits | 2 h |
 | `large` | `verify_large.py` at 33 and 34 qubits in f32, 32 and 33 in f64, then 1000 shots at 34 in f32 | 10 min |
 | `kernels` | A/B of the direct kernel against smem and against shuffle for 3 to 5 qubits, then 16, 32 and 64 blocks per compute unit | 1 h |
@@ -174,8 +175,10 @@ So every block up to k = 5 should be limited by memory, not arithmetic.
 
 The planner (`src/fusion/plan.cpp`) chooses between tiles, diagonal runs and dense blocks by costs measured on an
 RTX 3070 Ti. On another GPU the results stay right, but the cuts may not be the cheapest. Its f64 costs are off
-under HIP (`slow_doubles` is false), since the MI300X runs f64 at half the f32 speed. Check with
-`qsim_cli --tiles on|off` and `--diagonal on|off` before trusting the defaults there.
+under HIP (`slow_doubles` is false), since the MI300X runs f64 at half the f32 speed. So read the `costs` stage
+first. `costs_f32.json` and `costs_f64.json` hold the numbers that belong in `TileScan::cost`,
+`DiagonalScan::cost` and `dense_cost`; the log prints them beside the current ones. If a circuit is slower with
+the runs on, run `untuned` again after changing them.
 
 ## Comparisons worth running
 

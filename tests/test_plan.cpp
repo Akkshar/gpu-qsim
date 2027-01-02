@@ -155,6 +155,18 @@ TEST_CASE("Runs are only used where they save something", "[plan]") {
   CHECK(kinds("") == Kinds{});
 }
 
+TEST_CASE("The planner takes one launch when two cost the same", "[plan]") {
+  // 60 gates fit in one tile. Cut in two, their costs add up to the same sum but for rounding.
+  std::string text = "qubits 12\n";
+  for (int layer = 0; layer < 4; ++layer) {
+    for (int q = 0; q < 10; ++q) text += "u3 0.3 0.2 0.1 " + std::to_string(q) + "\n";
+    for (int q = 0; q < 5; ++q) text += "cx " + std::to_string(q) + " " + std::to_string(q + 5) + "\n";
+  }
+  const auto c = qsim::parse_circuit(text);
+  const qsim::RunKernels tiles{.tiles = true};
+  CHECK(qsim::plan_runs(c.ops, c.num_qubits, tiles).pieces.size() == 1);
+}
+
 TEST_CASE("Slow doubles make large dense blocks a bad deal", "[plan][fusion]") {
   auto largest = [](const qsim::Circuit& c) {
     std::size_t k = 0;

@@ -140,7 +140,7 @@ jobs:
           rehearse="timeout 1200 bash bench/run_mi300x.sh --smoke --exe emulated/qsim_cli"
           $rehearse --out rehearsal/correct --stage correct > correct.log 2>&1 &
           code=0
-          $rehearse --out rehearsal/rest --stage env,bandwidth,untuned,large,kernels > rest.log 2>&1 || code=$?
+          $rehearse --out rehearsal/rest --stage env,bandwidth,costs,untuned,large,kernels > rest.log 2>&1 || code=$?
           wait $! || code=$?
           grep -hE "^== .*done in|^FAILED|^Stopped" correct.log rest.log || true
           [ $code = 0 ] || tail -n 40 correct.log rest.log

@@ -67,7 +67,8 @@ def op_line(kind: str, t: int, n: int, consecutive: bool = False) -> str:
 
 def run(exe: Path, path: Path, precision: str, reps: int, kernel: str = "auto",
         max_blocks: int | None = None) -> dict:
-    flags = ["--gpu", f"--{precision}", "--reps", str(reps), "--kernel", kernel]
+    # The copies must stay separate launches: 64 h on one qubit would run as one tile.
+    flags = ["--gpu", f"--{precision}", "--reps", str(reps), "--kernel", kernel, *common.NO_RUNS]
     if max_blocks:
         flags += ["--max-blocks", str(max_blocks)]
     return common.run_cli(exe, path, flags)

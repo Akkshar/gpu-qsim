@@ -177,8 +177,8 @@ def test_cli_norm_amps_and_json(tmp_path):
     assert [a[1] for a in amps] == pytest.approx([1 / math.sqrt(2), 1 / math.sqrt(2), 0])
 
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert set(report) == {"circuit", "qubits", "input_ops", "ops", "precision", "backend", "device", "kernel", "chains",
-                           "reversal", "diagonal", "tiles", "fuse", "fuse_mode", "pass_cost", "fusion_ms",
+    assert set(report) == {"circuit", "qubits", "input_ops", "ops", "launches", "precision", "backend", "device", "kernel",
+                           "chains", "reversal", "diagonal", "tiles", "fuse", "fuse_mode", "pass_cost", "fusion_ms",
                            "max_blocks", "times_ms", "bytes", "gbs", "norm", "amps"}
     assert report["circuit"] == "bell pair.qc"
     assert (report["qubits"], report["input_ops"], report["ops"]) == (2, 2, 2)

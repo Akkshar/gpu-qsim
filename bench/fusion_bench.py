@@ -15,6 +15,9 @@ Circuits (all written as .qc into bench/circuits/):
 
 --fuse-mode defaults to best. Numbers recorded before that became the default used commute.
 
+--ab-what compares kernels (the default), fusion strategies, or the runs of gates that qsim_cli can do in one
+launch: --ab on,off --ab-what tiles (or chains, reversal, diagonal; runs: all four).
+
 A/B mode (--ab): each round runs both settings once, in the order AB, BA, AB, ...; "B/A" is the median of
 the per-round time ratios, with their min and max, and "noise" means that range includes 1.0.
 
@@ -74,13 +77,13 @@ def random_mix(n: int, depth: int = 200, seed: int = 7) -> list[str]:
 
 
 def run(exe: Path, path: Path, precision: str, reps: int, fuse: int, kernel: str = "auto",
-        fuse_mode: str = "best", max_blocks: int | None = None) -> dict:
+        fuse_mode: str = "best", max_blocks: int | None = None, more: tuple[str, ...] = ()) -> dict:
     flags = ["--gpu", f"--{precision}", "--reps", str(reps), "--kernel", kernel]
     if fuse:
         flags += ["--fuse", str(fuse), "--fuse-mode", fuse_mode]
     if max_blocks:
         flags += ["--max-blocks", str(max_blocks)]
-    return common.run_cli(exe, path, flags)
+    return common.run_cli(exe, path, [*flags, *more])
 
 
 def main() -> int:
@@ -99,7 +102,7 @@ def main() -> int:
     ap.add_argument("--ab", default=None, metavar="A,B",
                     help="A/B mode: alternate two settings run by run (cancels thermal drift); kernels by "
                          "default, fusion strategies with --ab-what fuse-mode (e.g. --ab inorder,commute)")
-    ap.add_argument("--ab-what", choices=["kernel", "fuse-mode"], default="kernel")
+    ap.add_argument("--ab-what", choices=["kernel", "fuse-mode", "runs", *common.RUNS], default="kernel")
     ap.add_argument("--rounds", type=int, default=5, help="A/B mode: alternating runs per setting")
     args = ap.parse_args()
 
@@ -112,7 +115,7 @@ def main() -> int:
     if any(k < 0 or k > 6 for k in fuses):
         ap.error("--fuse takes 0 to 6")
     if args.ab:
-        allowed = KERNELS if args.ab_what == "kernel" else FUSE_MODES
+        allowed = {"kernel": KERNELS, "fuse-mode": FUSE_MODES}.get(args.ab_what, ["on", "off"])
         if len(args.ab.split(",")) != 2 or any(x not in allowed for x in args.ab.split(",")):
             ap.error(f"--ab takes two of {','.join(allowed)}")
     exe = common.find_exe(args.exe)
@@ -131,13 +134,20 @@ def main() -> int:
         ka, kb = args.ab.split(",")
 
         def run_ab(path, k, setting):
-            kernel, mode = (setting, args.fuse_mode) if args.ab_what == "kernel" else (args.kernel, setting)
-            return run(exe, path, args.precision, 1, k, kernel, mode, args.max_blocks)
+            kernel, mode, more = args.kernel, args.fuse_mode, ()
+            if args.ab_what == "kernel":
+                kernel = setting
+            elif args.ab_what == "fuse-mode":
+                mode = setting
+            else:
+                kinds = common.RUNS if args.ab_what == "runs" else (args.ab_what,)
+                more = tuple(x for kind in kinds for x in (f"--{kind}", setting))
+            return run(exe, path, args.precision, args.reps, k, kernel, mode, args.max_blocks, more)
 
         print(f"{n} qubits, {args.precision}, GPU, A/B interleaved ({args.ab_what}): A = {ka}, B = {kb}, "
-              f"median of {args.rounds} alternating runs each")
+              f"median of {args.rounds} alternating runs each, every run the median of {args.reps}")
         print()
-        print(f"| circuit | K | A ops | B ops | A: {ka} ms | B: {kb} ms | B/A | min | max | |")
+        print(f"| circuit | K | A launches | B launches | A: {ka} ms | B: {kb} ms | B/A | min | max | |")
         print("|---|---|---|---|---|---|---|---|---|---|")
         for name in args.circuits.split(","):
             path = OUT / f"{name}{n}.qc"
@@ -146,7 +156,7 @@ def main() -> int:
                 ra, rb = common.ab_rounds(lambda: run_ab(path, k, ka), lambda: run_ab(path, k, kb), args.rounds)
                 stats = common.ab_stats([common.median(r["times_ms"]) for r in ra],
                                         [common.median(r["times_ms"]) for r in rb])
-                print(f"| {name} | {k or '-'} | {ra[0]['ops']} | {rb[0]['ops']} | {stats['a_ms']:.0f} | "
+                print(f"| {name} | {k or '-'} | {ra[0]['launches']} | {rb[0]['launches']} | {stats['a_ms']:.0f} | "
                       f"{stats['b_ms']:.0f} | {stats['ratio']:.3f} | {stats['ratio_min']:.3f} | "
                       f"{stats['ratio_max']:.3f} | {'noise' if stats['noise'] else ''} |", flush=True)
                 rows.append({"circuit": name, "fuse": k, "a": ka, "b": kb, **stats, "a_runs": ra, "b_runs": rb})
@@ -156,9 +166,9 @@ def main() -> int:
         return 0
 
     print(f"{n} qubits, {args.precision}, GPU, kernel {args.kernel}, fuse mode {args.fuse_mode}, "
-          f"median of {args.reps}; ops = kernel launches after fusion")
+          f"median of {args.reps}")
     print()
-    print("| circuit | gates | " + " | ".join(f"K={k} ops | K={k} ms" if k else "unfused ms" for k in fuses)
+    print("| circuit | gates | " + " | ".join(f"K={k} launches | K={k} ms" if k else "unfused ms" for k in fuses)
           + " | best speedup |")
     print("|---|---|" + "---|" * (sum(2 if k else 1 for k in fuses)) + "---|")
     for name in args.circuits.split(","):
@@ -173,7 +183,7 @@ def main() -> int:
                 base = ms
                 cells.append(f"{ms:.0f}")
             else:
-                cells += [str(result["ops"]), f"{ms:.0f}"]
+                cells += [str(result["launches"]), f"{ms:.0f}"]
             best = ms if best is None else min(best, ms)
             rows.append({"circuit": name, "fuse": k, "gates": len(lines) - 1, "result": result})
             save()
