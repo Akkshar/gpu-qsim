@@ -129,7 +129,7 @@ The same function drives the CPU reference and every CUDA kernel.
 | `apply_kt_fixed<T,K>` | 2–4 targets | K is a template parameter, so loops unroll and the group stays in registers; matrix in the argument block (`__grid_constant__`, constant-cache broadcast) |
 | `apply_kt_smem<T,5>` | 5 targets | matrix too big for the constant cache: copied to shared memory, inner loop unrolled only (full unrolling spilled 7.5 KB/thread) |
 | `apply_kt_shfl<T,K>` | targets packed in the lowest qubits | one lane per amplitude, group members exchange values with warp shuffles, so loads stay coalesced |
-| `apply_kt` | 6 targets | generic fallback: 32 times as slow as one pass, so fusion almost never makes blocks this large |
+| `apply_kt` | 6 targets | generic fallback: one op takes as long as 32 passes (f32, 25 qubits, RTX 3070 Ti Laptop on AC, see [BENCH.md](BENCH.md)), so fusion almost never makes blocks this large |
 | `block_sums_kernel` | sampling | sums of \|amplitude\|² over 4,096 neighbours each, so drawing a few shots reads the state once and then only the blocks that were hit |
 | `pauli_kernel`, `z_strings_kernel` | expectation values | one read-only pass per Pauli string, or per up to eight strings of only Z |
 
